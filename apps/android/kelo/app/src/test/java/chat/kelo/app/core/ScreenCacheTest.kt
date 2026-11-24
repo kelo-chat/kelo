@@ -155,12 +155,12 @@ class ScreenCacheTest {
         assertNull(cache(max = 2_000).get(serverA, words))
     }
 
-    @Test fun chatHistoryKeepsTheNewest200() {
+    @Test fun chatHistoryKeepsEveryMessageItIsGiven() {
         val many = (1L..450L).map { StoredMessage(it, if (it % 2 == 0L) "assistant" else "user", "message $it") }
         cache().put(serverA, Caches.MESSAGES, many)
         val back = cache().get(serverA, Caches.MESSAGES)!!
-        assertEquals(ChatHistoryCache.MAX_MESSAGES, back.size)
-        assertEquals(251L, back.first().id)
+        assertEquals(450, back.size)
+        assertEquals(1L, back.first().id)
         assertEquals(450L, back.last().id)
     }
 

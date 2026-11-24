@@ -9,7 +9,7 @@ import httpx
 from assistant.agent import Tool
 from assistant.providers import Done, TextDelta, ToolCall
 from assistant.server import create_app
-from assistant.tools.browser import CHAT_TAB_IDLE_SECONDS, BrowserSession
+from assistant.tools.browser import CHAT_TAB_IDLE_SECONDS, SITE_TAB_IDLE_SECONDS, BrowserSession, browser_owner
 from assistant.chat_views import VIEW_IDLE_SECONDS
 
 from test_agent_profile import ShotPage, app_settings, approval_tool
@@ -256,3 +256,46 @@ async def test_a_running_turn_keeps_its_one_run_tab_open(tmp_path):
         release.set()
         await follow(c, out["turn_id"])
         assert await until(lambda: made[0].is_closed())
+
+
+async def _open_tab(sess, key):
+    tok = browser_owner.set(key)
+    try:
+        await sess.page()
+    finally:
+        browser_owner.reset(tok)
+
+
+async def test_a_site_tab_left_behind_is_closed_by_the_sweep_after_its_idle_time(tmp_path):
+    sess, tick, made, tool = browsing()
+    app = create_app(app_settings(tmp_path), tools=[tool], stream_fn=tab_then_answer(), browser=sess)
+    async with Running(app) as srv:
+        key = "task:watch-site:example.com"
+        await _open_tab(sess, key)                          # a check that crashed before its own close: the tab stays behind
+        sweep = app.state.sweep_tabs
+        assert await sweep() == [] and sess.open_keys() == [key]
+        tick.t += SITE_TAB_IDLE_SECONDS - 1
+        assert await sweep() == [] and not made[0].is_closed()
+        tick.t += 2
+        assert await sweep() == [key] and made[0].is_closed() and sess.open_keys() == []
+
+
+async def test_a_tab_whose_close_failed_is_closed_by_the_next_sweep(tmp_path):
+    sess, tick, made, tool = browsing()
+    app = create_app(app_settings(tmp_path), tools=[tool], stream_fn=tab_then_answer(), browser=sess)
+    async with Running(app) as srv:
+        key = "task:watch-site:example.com"
+        await _open_tab(sess, key)
+        page, tries = made[0], []
+        real_close = page.close
+
+        async def fails_once():
+            tries.append(1)
+            if len(tries) == 1:
+                raise RuntimeError("the browser did not answer")
+            await real_close()
+        page.close = fails_once
+        await sess.close_check_tab(key)
+        assert sess.open_keys() == [] and not page.is_closed()
+        assert await app.state.sweep_tabs() == [key] and page.is_closed() and len(tries) == 2
+        assert await app.state.sweep_tabs() == []

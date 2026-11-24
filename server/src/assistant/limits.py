@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -39,9 +40,10 @@ OPTIONS: dict[str, tuple[str, str, str]] = {
     "voice_memory": ("VOICE_MEMORY", "size", "speech-to-text RAM"),
     "voice_cpus": ("VOICE_CPUS", "cpus", "speech-to-text CPUs"),
 }
-# The work room runs code the agent wrote, so it is capped even when nothing was chosen (compose.yml has the same defaults).
-# `none` writes 0 for these, which lifts the cap; leaving them unset keeps the default.
-DEFAULTS: dict[str, int] = {"workroom_memory": 2 * 1024**3, "workroom_disk": 2 * 1024**3, "voice_memory": 2 * 1024**3}
+# Speech to text is capped even when nothing was chosen (compose.yml has the same default); `none` writes 0 for it, which lifts the cap; leaving it unset keeps the default.
+DEFAULTS: dict[str, int] = {"voice_memory": 2 * 1024**3}
+# options whose setting `none` writes as 0 instead of removing it: a compose.yml from before 2026-11-22 still caps the work room when the setting is missing
+ZERO_LIFTS = {"workroom_memory", "workroom_disk", *DEFAULTS}
 DOCKER_MIN_MEMORY = 6 * MB
 
 
@@ -114,7 +116,7 @@ def prepare(m: Instances, wanted: dict[str, str | None]) -> tuple[dict[str, str]
         except ValueError as e:
             raise LimitError(f"--{opt.replace('_', '-')}: {e}") from None
         if not value:
-            if opt in DEFAULTS:
+            if opt in ZERO_LIFTS:
                 set_[key] = "0"          # unset would bring the default back
             else:
                 clear.append(key)
@@ -326,6 +328,15 @@ def migrate_all(m: Instances) -> list[tuple[str, str]]:
         if name:
             moved.append((n, profiles.LABEL[name]))
     return moved
+
+
+def lift_unset_workroom_caps(env: Path) -> list[str]:
+    """A copy set up before 2026-11-22 caps the work room at 2 GB through its compose.yml when nothing is set. Writes 0 (no cap)
+    for each work room size the owner never set, so the next start has none; a size the owner chose stays. Returns what was written."""
+    wrote = {k: "0" for k in ("WORKROOM_MEMORY", "WORKROOM_DISK") if not read_env(env, k)}
+    if wrote:
+        write_env(env, wrote)
+    return sorted(wrote)
 
 
 def size_text(inst: Instance) -> str:

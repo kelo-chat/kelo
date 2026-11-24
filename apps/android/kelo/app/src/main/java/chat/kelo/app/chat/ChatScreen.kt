@@ -82,8 +82,6 @@ import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** At most this many photos at once from the photo picker. */
-private const val MAX_PHOTOS = 5
 /** The FileProvider (manifest) the camera app writes its photo through: the package name plus this. */
 private const val FILES_AUTHORITY = ".files"
 
@@ -170,7 +168,7 @@ fun ChatScreen(
     // "+": a photo (the system picker, no permission), the camera, or a file; each goes into the tray and uploads at once
     val resolver = context.contentResolver
     val photoLabel = stringResource(R.string.attach_photo)
-    val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_PHOTOS)) { uris ->
+    val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
         uris.forEach { uri -> vm.attach(image = true, label = photoLabel) { AttachmentReader.photo(resolver, uri) } }
     }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -233,7 +231,7 @@ fun ChatScreen(
     val hooks = ChatScreenHooks(
         addEntries = entries,
         // a picture pasted or tapped in from the keyboard: the same way as one picked with "+"
-        fieldModifier = Modifier.contentReceiver(PastedImages.receiver { uris -> uris.take(MAX_PHOTOS).forEach { uri ->
+        fieldModifier = Modifier.contentReceiver(PastedImages.receiver { uris -> uris.forEach { uri ->
             vm.attach(image = true, label = photoLabel) { AttachmentReader.photo(resolver, uri) } } }),
         voice = voice.composer,
         mic = { _, _ -> chat.kelo.app.voice.MicButton(voice) },

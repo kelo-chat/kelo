@@ -1106,6 +1106,7 @@
 "work_job_line" = "%1$s · Arrière-plan";
 "work_task_in_background" = "En arrière-plan";
 "work_job_steps" = "Étape %1$d sur %2$d";
+"work_job_step_count" = "Étape %1$d";
 "work_job_needs_input" = "Vous attend";
 "work_job_blocked" = "Bloquée";
 "work_job_interrupted" = "Interrompue";
@@ -1820,6 +1821,7 @@
 "device_send_now" = "Envoyer maintenant";
 "device_sending" = "Envoi…";
 "device_send_failed" = "Échec de l’envoi. Nouvel essai dans un instant.";
+"device_send_too_large" = "Trop volumineux pour être envoyé en une fois. Si le serveur Kelo n’est pas à jour, mettez-le à jour.";
 "device_off_failed" = "Désactivé. Ce qui reste sur le serveur sera supprimé à la prochaine connexion.";
 "device_denied" = "Autorisation désactivée. Accordez-la dans les Paramètres pour activer cette option.";
 "device_open_settings" = "Ouvrir les Paramètres";
@@ -2630,6 +2632,7 @@
 "voice_server_offline" = "Impossible de joindre votre serveur Kelo pour convertir la voix en texte.";
 "voice_server_busy" = "Votre serveur Kelo traite un autre enregistrement. Réessayez dans un instant.";
 "voice_server_too_long" = "L'enregistrement est trop long. Restez en dessous de 2 minutes.";
+"voice_server_too_big" = "L'enregistrement était trop volumineux pour atteindre votre serveur Kelo.";
 "voice_page_title" = "Voix";
 "voice_page_intro" = "Votre voix est transcrite sur votre serveur Kelo, puis le texte va dans le champ. Rien n'est envoyé tout seul.";
 "voice_model_in_use" = "Modèle vocal utilisé";

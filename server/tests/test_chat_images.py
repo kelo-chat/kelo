@@ -8,7 +8,7 @@ from PIL import Image
 
 from assistant.agent import ToolOutput
 from assistant.agent.loop import current_call, ui_sink
-from assistant.chat_images import PER_TURN, ChatImages, cover
+from assistant.chat_images import ChatImages, cover
 from assistant.netguard import NetGuardError, Reply
 from assistant.store import Store
 from assistant.tools.image_tools import ImageStore
@@ -185,12 +185,22 @@ async def test_name_or_url_means_exactly_one(tmp_path):
     assert fetch.calls == []
 
 
-async def test_the_per_reply_cap_counts_web_pictures_and_refuses_before_fetching(tmp_path):
+async def test_one_reply_can_show_more_than_six_pictures(tmp_path):
     images = ChatImages(Store(), tmp_path / "chat_images")
     fetch = Fetch(Reply(200, {}, png(), False))
     tool = picture_tool(images, fetch=fetch)
-    for _ in range(PER_TURN):
-        out, _events = await run(tool, {"url": "https://a.example/p.png"})
-        assert isinstance(out, ToolOutput)
-    out, events = await run(tool, {"url": "https://a.example/p.png"})
-    assert out == f"Error: at most {PER_TURN} pictures in one reply." and events == [] and len(fetch.calls) == PER_TURN
+    results = [await run(tool, {"url": f"https://a.example/p{i}.png"}) for i in range(10)]
+    assert all(isinstance(out, ToolOutput) for out, _ in results)
+    assert sum(len(ev) for _, ev in results) == 10 and len(fetch.calls) == 10
+
+
+async def test_one_reply_can_take_more_than_six_screenshots(tmp_path):
+    images = ChatImages(Store(), tmp_path / "chat_images")
+
+    async def grab(selector):
+        jpeg, w, h = cover(png(), [], 400)
+        return jpeg, w, h, ""
+    tool = images.tool(grab, lambda: {"turn_id": "t1"})
+    results = [await run(tool, {}) for _ in range(7)]
+    assert all("in the chat now" in out for out, _ in results) and sum(len(ev) for _, ev in results) == 7
+

@@ -54,6 +54,8 @@ public final class KE2ETransport: HTTPTransport, @unchecked Sendable {
     public static let plaintextPaths: Set<String> = ["/healthz", KE2E.infoPath]
     /// This app's own code (never from a server) for "the pinned server does not speak KE2E": it must be updated (no fallback).
     public static let unsupportedCode = "e2e_unsupported"
+    /// This app's own code for "a proxy or tunnel on the way refused the request body as too large" (never from a server).
+    public static let tooLargeCode = "request_too_large"
 
     public init(base: HTTPTransport = URLSessionTransport.shared, baseUrl: String, state: KE2EState) {
         self.base = base
@@ -70,6 +72,7 @@ public final class KE2ETransport: HTTPTransport, @unchecked Sendable {
         ApiError(status: ApiError.noResponse, detail: "The server does not speak end-to-end encryption: it must be updated.", code: unsupportedCode)
     }
     /// A frame that does not open, a cut-off answer: a connection error, everything read is dropped.
+    static func tooLarge() -> ApiError { ApiError(status: 413, detail: "The request was too large to pass on the way to the server.", code: tooLargeCode) }
     static func broken() -> ApiError { ApiError(status: ApiError.noResponse, detail: "The encrypted connection broke off.") }
 
     // ---- paths -----------------------------------------------------------------------------------------------------------------
@@ -111,6 +114,7 @@ public final class KE2ETransport: HTTPTransport, @unchecked Sendable {
     func outerFailure(_ status: Int, _ body: Data, _ headers: [String: String]) -> Error {
         let e = ApiError.from(status: status, body: body)
         if e.code == KE2E.keyChangedCode { return Self.keyChanged() }
+        if status == 413 { return Self.tooLarge() }   // a proxy or tunnel on the way refused the body: nothing from that body is used
         if status == 404 || status == 405 || (status == 200 && !headers.isEmpty) { return Self.unsupported() }
         return e
     }

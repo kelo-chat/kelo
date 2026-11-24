@@ -310,7 +310,7 @@ def limit_notices(ctx: Any, waits: list[dict[str, Any]], now: float) -> None:
             newest[key] = int(r["id"])
     live = {int(x) for x in newest.values()}
     main = journal_model()
-    until = limit_guard.until(main[0]) if main else None
+    until = limit_guard.reset_of(main[0]) if main else None   # the words say the real reset (the hold may end sooner, at MAX_HOLD)
     for r in held:
         spec = r.get("spec") or {}
         if r.get("wait_noted") or spec.get("kind") == "chat" or (spec.get("kind") == "schedule" and int(r["id"]) not in live):
@@ -331,7 +331,7 @@ async def model_wait_tick(ctx: Any, now: float | None = None) -> dict[int, str]:
     """Tasks waiting for the AI model: when one is due, check the model once; back = they go on, still down = the next check later
     (1, 5, 15, then every 60 minutes), a word to the user after 6 hours, failed after 48. A task held by the usage limit is first
     checked at the reset (the provider is not called before it), its user hears once when it will run, and it only gives up after
-    model_limits.MAX_HOLD."""
+    model_limits.LIMIT_WAIT_GIVE_UP."""
     S = _server()   # read at each call (tests tune some of these on assistant.server)
     MODEL_WAIT_GIVE_UP = S.MODEL_WAIT_GIVE_UP
     MODEL_WAIT_NOTIFY_AFTER = S.MODEL_WAIT_NOTIFY_AFTER
@@ -380,7 +380,7 @@ async def model_wait_tick(ctx: Any, now: float | None = None) -> dict[int, str]:
             main = journal_model()
             held_until = limit_guard.until(main[0]) if main else None
             if limit_wait(r) or held_until:   # the usage limit: wait for its reset, no "not answered for hours" notice
-                if now - since >= model_limits.MAX_HOLD:
+                if now - since >= model_limits.LIMIT_WAIT_GIVE_UP:
                     msg = i18n.t("Failed: {error}", error=i18n.t(model_limits.USED_UP))
                     activity.resolve_resume(tid, "failed", status="failed", result=msg, seen=False)
                     stop_report(ctx, tid, msg)

@@ -1,5 +1,7 @@
 package chat.kelo.app.device
 
+import chat.kelo.app.R
+import chat.kelo.app.core.ApiError
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -82,10 +84,7 @@ object DeviceRules {
     val MESSAGE_WINDOWS = listOf(7, 30, 90)
     const val DEFAULT_MESSAGE_DAYS = 30
     const val HEALTH_DAYS = 30
-    const val MAX_CONTACTS = 10_000
-    const val MAX_MESSAGES = 5000
     const val MAX_BODY = 1500
-    const val MAX_CALLS = 5000
     val HEALTH_TYPES = listOf("steps", "sleep", "heart_rate", "weight", "exercise")
     val DEFAULT_HEALTH = setOf("steps", "sleep")
     /** Categories that are the phone's own business, never forwarded. */
@@ -132,7 +131,7 @@ object DeviceRules {
     fun contactsBody(rows: List<ContactRow>, device: String): JsonObject = buildJsonObject {
         put("device_name", device.take(40))
         put("items", buildJsonArray {
-            rows.asSequence().filter { it.name.isNotBlank() || it.phones.isNotEmpty() || it.emails.isNotEmpty() }.take(MAX_CONTACTS).forEach { c ->
+            rows.asSequence().filter { it.name.isNotBlank() || it.phones.isNotEmpty() || it.emails.isNotEmpty() }.forEach { c ->
                 add(buildJsonObject {
                     put("name", c.name.take(120))
                     put("phones", buildJsonArray { c.phones.distinctBy { digits(it.first) }.take(10).forEach { (n, l) -> add(buildJsonObject { put("number", n); put("label", l) }) } })
@@ -159,7 +158,7 @@ object DeviceRules {
     fun messagesBody(rows: List<MessageRow>, days: Int, canSend: Boolean, device: String): JsonObject = buildJsonObject {
         put("device_name", device.take(40)); put("window_days", days); put("can_send", canSend)
         put("items", buildJsonArray {
-            rows.sortedByDescending { it.atMs }.take(MAX_MESSAGES).forEach { m ->
+            rows.sortedByDescending { it.atMs }.forEach { m ->
                 add(buildJsonObject {
                     put("address", m.address.take(60)); put("body", m.body.take(MAX_BODY)); put("at", m.atMs / 1000.0)
                     put("box", if (m.sent) "sent" else "inbox"); put("kind", if (m.mms) "mms" else "sms"); if (m.thread > 0) put("thread", m.thread)
@@ -176,7 +175,7 @@ object DeviceRules {
     fun callsBody(rows: List<CallRow>, device: String): JsonObject = buildJsonObject {
         put("device_name", device.take(40)); put("window_days", CALL_DAYS)
         put("items", buildJsonArray {
-            rows.sortedByDescending { it.atMs }.take(MAX_CALLS).forEach { c ->
+            rows.sortedByDescending { it.atMs }.forEach { c ->
                 add(buildJsonObject {
                     put("number", c.number.take(40)); if (c.name.isNotBlank()) put("name", c.name.take(120)); put("type", callType(c.type))
                     put("at", c.atMs / 1000.0); put("duration", c.durationS)
@@ -263,4 +262,10 @@ object DeviceRules {
 
     /** For an all-day event Android wants UTC midnight of the first day and of the day after the last. */
     fun allDayMillis(day: String): Long = LocalDate.parse(day).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+
+    /** The send was refused for its size (413: the server, or a tunnel or proxy on the way to it). */
+    fun tooLarge(e: Throwable): Boolean = (e as? ApiError)?.isTooLarge == true
+
+    /** The line under a row whose last send failed. */
+    fun failedText(tooLarge: Boolean): Int = if (tooLarge) R.string.device_send_too_large else R.string.device_send_failed
 }

@@ -102,7 +102,6 @@ MAX_REDIRECTS = 3
 FETCH_TIMEOUT = 20.0
 MAX_CODE = 10_000
 SCRIPT_TIMEOUT = 30
-CONCURRENT_CHECKS = 3
 KEEP_EVENTS = 50
 WATCH_MARK = "[Handoff from a watcher, not from the user]"   # leads the hidden message; GET /api/messages leaves these out
 USER_AGENT = "Mozilla/5.0 (compatible; KeloWatcher/1.0)"   # only when there is no browser to take the identity from
@@ -651,7 +650,6 @@ class Watchers:
         self.buy_view: Callable[[int], dict[str, Any] | None] | None = None   # (watcher id): the `buy` object of the API
         self.on_deleted: Callable[[int], Any] | None = None   # removed: what the user allowed it to do at setup goes too (schedule_grants.py)
         self._checking: dict[int, asyncio.Task[Any]] = {}
-        self._sem = asyncio.Semaphore(CONCURRENT_CHECKS)
         with store._lock:
             store._db.executescript(SCHEMA)
             have = {r[1] for r in store._db.execute("PRAGMA table_info(watchers)")}
@@ -1161,7 +1159,7 @@ class Watchers:
                                                  "ORDER BY next_check_at", (now,))]
 
     async def check_due(self) -> list[int]:
-        """What the internal job calls (every 30 s): starts the checks that are due, at most CONCURRENT_CHECKS at a time."""
+        """What the internal job calls (every 30 s): starts every check that is due; a watcher never runs two checks at once."""
         started = []
         for wid in self.due(self.clock()):
             t = self._checking.get(wid)
@@ -1169,10 +1167,7 @@ class Watchers:
                 continue
             self.store._run("UPDATE watchers SET next_check_at = ? WHERE id = ?", (self.clock() + 60, wid))   # not picked twice
 
-            async def one(w: int = wid) -> None:
-                async with self._sem:
-                    await self.check(w)
-            self._checking[wid] = asyncio.ensure_future(one())
+            self._checking[wid] = asyncio.ensure_future(self.check(wid))
             started.append(wid)
         return started
 

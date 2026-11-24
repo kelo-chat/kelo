@@ -51,6 +51,10 @@ class World:
         self.leftovers = {}                     # what a failing build leaves (Docker's classic builder): moved into `others` when it fails
         self.fail_ls = False                    # `docker container ls` fails
         self.installer_calls = []                 # (project, args) of INSTALLERS_HELPER runs (downloads.py)
+        self.work = {}                          # project -> the items its server lists at /api/server-update/work (update_work.py)
+        self.work_code = {}                     # project -> HTTP code of that route (default 200)
+        self.work_urls = []                     # every work URL asked, in order
+        self.after_build = None                 # called once after a successful compose build (work that starts during a build)
 
     # -------------------------------------------------------------- helpers
     def resolve(self, ref):
@@ -182,6 +186,8 @@ class World:
                 var = VAR_OF[svc]
                 self.images[env[var]] = f"sha256:new-{svc}{self.suffix}"
                 self.log.append(("build", svc))
+            if self.after_build is not None:
+                self.after_build()
             return self.ok()
         if verb == "up":
             self.log.append(("up", project))
@@ -255,6 +261,11 @@ class World:
             return 200, {"version": "0.1.0", "db": {"ok": True, "schema": self.volume(project)["schema"], "migrations": "done"}}
         if url.endswith("/api/profile") and project in self.site_only:
             return 404, {"error": "site_only"}   # a site copy refuses the assistant's routes (site_only.py)
+        if "/api/server-update/work" in url:
+            assert headers and headers["Authorization"].startswith("Bearer ")
+            self.work_urls.append(url)
+            code = self.work_code.get(project, 200)
+            return code, ({"items": list(self.work.get(project, [])), "within": 0} if code == 200 else {})
         return 200, {}
 
 
@@ -290,6 +301,27 @@ def no_shell_images(monkeypatch):
 
 def steps(w):
     return [e[0] for e in w.log]
+
+
+def gate(u, answers=None, yes=False):
+    """Puts a WorkGate on the updater. `answers` None: no terminal. An exception class in `answers` is raised at that question.
+    Returns the list of questions asked."""
+    from assistant.update_gate import UpdateTimes, WorkGate
+
+    def ask(q):
+        asked.append(q)
+        got = answers.pop(0)
+        if isinstance(got, type) and issubclass(got, BaseException):
+            raise got()
+        return got
+    asked = []
+    ask = ask if answers is not None else None
+    u.gate = WorkGate(u, yes=yes, ask=ask, times=UpdateTimes(u.m.dir))
+    return asked
+
+
+def item(kind, name, state="running", ref=None, of=""):
+    return {"kind": kind, "name": name, "state": state, "at": 1_800_000_000.0, "ref": ref or f"{kind}:1", "of": of}
 
 
 def test_a_good_update_checks_records_backs_up_then_builds_and_swaps_in_that_order(tmp_path):
@@ -1063,3 +1095,261 @@ def test_j_the_build_context_leaves_out_the_app_sources():
         for ln in f.read_text().splitlines():
             if ln.strip().startswith(("COPY", "ADD")) and "--from=" not in ln:
                 assert " apps/" not in ln and " apps " not in ln, (f.name, ln)
+
+
+def test_an_update_lifts_the_old_work_room_caps_only_where_the_owner_set_none(tmp_path):
+    MB, GB = 1024**2, 1024**3
+    m, u, w, msgs = make(tmp_path)
+    a = w.add_copy(m, "alice")
+    b = w.add_copy(m, "bob")
+    write_env(b.env, {"WORKROOM_MEMORY": str(372 * MB), "WORKROOM_DISK": str(GB)})
+    assert u.update(["alice", "bob"]) == 0
+    assert read_env(a.env, "WORKROOM_MEMORY") == "0"
+    assert read_env(a.env, "WORKROOM_DISK") == "0"
+    assert read_env(b.env, "WORKROOM_MEMORY") == str(372 * MB)
+    assert read_env(b.env, "WORKROOM_DISK") == str(GB)
+
+
+# ---------------------------------------------------------------------------------- the work check (update_gate.py, owner decisions)
+
+
+def test_a_running_automatic_run_makes_the_update_ask_and_no_leaves_everything_running(tmp_path):
+    from assistant.update_gate import RESTART_NOTE
+    m, u, w, msgs = make(tmp_path)
+    inst = w.add_copy(m, "main")
+    w.work["main"] = [item("schedule", "Weekly purchase", ref="task:770")]
+    asked = gate(u, ["n"])
+    assert u.update(["main"]) == 1
+    assert asked == ["Update anyway? [y/N]: "] and w.work_urls and "/api/server-update/work?within=0" in w.work_urls[0]
+    text = "\n".join(msgs)
+    assert "automatic run" in text and "Weekly purchase" in text and RESTART_NOTE in text and "Nothing was changed" in text
+    assert not {"tag", "backup", "build", "up"} & set(steps(w)) and u.point(inst) is None
+    assert {c["image"] for (p, s), c in w.containers.items() if p == "main"} <= set(OLD.values())
+    assert "owner-token" not in text
+
+
+@pytest.mark.parametrize("work", [
+    item("job", "Buy tickets", ref="job:w1"),
+    item("approval", "Click · example.com", "waiting_owner", "approval:a1", of="Buy tickets"),
+])
+def test_an_unfinished_job_or_an_open_approval_makes_the_update_ask_too(tmp_path, work):
+    m, u, w, msgs = make(tmp_path)
+    w.add_copy(m, "main")
+    w.work["main"] = [work]
+    gate(u, ["n"])
+    assert u.update(["main"]) == 1 and "Nothing was changed" in msgs[-1] and "tag" not in steps(w)
+    assert {c["image"] for (p, s), c in w.containers.items() if p == "main"} <= set(OLD.values())
+    text = "\n".join(msgs)
+    assert "owner-token" not in text
+    if work["kind"] == "approval":
+        assert "the restart cancels it" in text
+
+    (tmp_path / "again").mkdir()
+    m, u, w, msgs = make(tmp_path / "again")
+    w.add_copy(m, "main")
+    w.work["main"] = [work]
+    asked = gate(u, ["y"])
+    assert u.update(["main"]) == 0 and asked == ["Update anyway? [y/N]: "]
+    assert w.containers[("main", "server")]["image"] == "sha256:new-server"
+
+
+def test_nothing_running_updates_exactly_as_before(tmp_path):
+    outputs = []
+    for name, with_gate in (("gate", True), ("plain", False)):
+        root = tmp_path / name
+        root.mkdir()
+        m, u, w, msgs = make(root)
+        w.add_copy(m, "alice", clis=("claude",))
+        if with_gate:
+            gate(u, [])                 # any question would pop from an empty list and fail the test
+        assert u.update(["alice"]) == 0
+        outputs.append((steps(w), [x.replace(str(root), "ROOT") for x in msgs], w.containers[("assistant-u-alice", "server")]["image"]))
+    assert outputs[0] == outputs[1]
+
+
+def test_without_a_terminal_busy_work_is_printed_and_the_update_goes_on(tmp_path):
+    m, u, w, msgs = make(tmp_path)
+    w.add_copy(m, "main")
+    w.work["main"] = [item("schedule", "Weekly purchase", ref="task:1")]
+    assert gate(u, None) == []
+    assert u.update(["main"]) == 0
+    text = "\n".join(msgs)
+    assert "Weekly purchase" in text and "No terminal to ask on, so the update goes on." in text
+    assert "needs a terminal" not in text and "Add --yes" not in text
+    assert w.containers[("main", "server")]["image"] == "sha256:new-server" and "updated and healthy" in text
+
+    (tmp_path / "yes").mkdir()
+    m, u, w, msgs = make(tmp_path / "yes")
+    w.add_copy(m, "main")
+    w.work["main"] = [item("schedule", "Weekly purchase", ref="task:1")]
+    assert gate(u, None, yes=True) == []
+    assert u.update(["main"]) == 0
+    assert "Going on (--yes)." in "\n".join(msgs) and "No terminal" not in "\n".join(msgs)
+
+
+def test_work_that_started_during_the_build_is_asked_about_before_the_restart(tmp_path):
+    m, u, w, msgs = make(tmp_path)
+    inst = w.add_copy(m, "main")
+    w.after_build = lambda: w.work.update({"main": [item("schedule", "Daily check", ref="task:9")]})
+    asked = gate(u, ["n"])
+    assert u.update(["main"]) == 1 and len(asked) == 1
+    assert "Since the update began" in "\n".join(msgs) and "Daily check" in "\n".join(msgs)
+    assert "up" not in steps(w) and u.point(inst) is None
+    assert w.images["assistant:local"] == "sha256:old-server" and not [t for t in w.images if "rollback" in t]
+    assert "Nothing was restarted" in msgs[-1] and "owner-token" not in "\n".join(msgs)
+
+    (tmp_path / "yes").mkdir()
+    m, u, w, msgs = make(tmp_path / "yes")
+    w.add_copy(m, "main")
+    w.after_build = lambda: w.work.update({"main": [item("schedule", "Daily check", ref="task:9")]})
+    asked = gate(u, ["y"])
+    assert u.update(["main"]) == 0 and len(asked) == 1
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, EOFError])
+def test_an_interrupt_at_the_question_after_the_build_puts_everything_back(tmp_path, error):
+    """Owner review 11-24: an interrupt or a closed input at the second question is a "no": the shared tags go back, nothing restarts."""
+    m, u, w, msgs = make(tmp_path)
+    inst = w.add_copy(m, "main")
+    w.work["main"] = [item("job", "Buy tickets", ref="job:w1")]                  # so the first question is asked too
+    w.after_build = lambda: w.work.update({"main": [item("job", "Buy tickets", ref="job:w1"), item("schedule", "Daily check", ref="task:9")]})
+    asked = gate(u, ["y", error])
+    assert u.update(["main"]) == 1 and len(asked) == 2
+    assert w.images["assistant:local"] == "sha256:old-server" and "up" not in steps(w)
+    assert w.containers[("main", "server")]["image"] == "sha256:old-server" and not read_env(inst.env, "KELO_IMAGE")
+    assert u.point(inst) is None and not [t for t in w.images if "rollback" in t] and ("prune",) in w.log
+    assert "Nothing was restarted" in "\n".join(msgs) and "owner-token" not in "\n".join(msgs)
+
+
+def test_an_interrupt_at_the_first_question_changes_nothing(tmp_path):
+    m, u, w, msgs = make(tmp_path)
+    inst = w.add_copy(m, "main")
+    w.work["main"] = [item("job", "Buy tickets", ref="job:w1")]
+    asked = gate(u, [KeyboardInterrupt])
+    assert u.update(["main"]) == 1 and len(asked) == 1
+    assert not {"tag", "backup", "build"} & set(steps(w)) and u.point(inst) is None
+    assert "Nothing was changed" in "\n".join(msgs)
+
+
+def test_an_item_shown_in_the_first_look_is_not_asked_again_before_the_restart(tmp_path):
+    m, u, w, msgs = make(tmp_path)
+    w.add_copy(m, "main")
+    w.work["main"] = [item("job", "Buy tickets", ref="job:w1")]
+    asked = gate(u, ["y"])
+    assert u.update(["main"]) == 0 and len(asked) == 1
+    assert w.work_urls[-1].endswith("within=0")
+
+
+def test_a_server_that_cannot_list_its_work_is_asked_about(tmp_path):
+    """R4: a failed read is said plainly, under its own line, never under the work's header."""
+    from assistant.update_gate import RESTART_NOTE
+    m, u, w, msgs = make(tmp_path)
+    w.add_copy(m, "main")
+    w.work_code["main"] = 404
+    asked = gate(u, ["n"])
+    assert u.update(["main"]) == 1 and len(asked) == 1
+    text = "\n".join(msgs)
+    assert "Could not read what runs on the main copy: the running server is older than this command" in text
+    assert "has work that the update's restart would cut" not in text and RESTART_NOTE not in text
+    assert "owner-token" not in text
+
+
+def test_a_failed_read_without_a_terminal_is_printed_and_the_update_goes_on(tmp_path):
+    m, u, w, msgs = make(tmp_path)
+    w.add_copy(m, "main")
+    w.work_code["main"] = 404
+    assert gate(u, None) == []
+    assert u.update(["main"]) == 0
+    text = "\n".join(msgs)
+    assert "Could not read what runs on the main copy: the running server is older than this command" in text
+    assert "No terminal to ask on, so the update goes on." in text and "updated and healthy" in text
+
+
+def test_a_stopped_or_site_only_copy_is_not_checked(tmp_path):
+    m, u, w, msgs = make(tmp_path)
+    stopped = w.add_copy(m, "alice")
+    w.containers[("assistant-u-alice", "server")]["running"] = False
+    site = w.add_copy(m, "operator", browser=False)
+    write_env(site.env, {"ASSISTANT_SITE_ONLY": "1"})
+    asked = gate(u, [])
+    assert u.gate.read(m.load("alice"), 0) == ([], None) and u.gate.read(m.load("operator"), 0) == ([], None)
+    assert u.update(["alice"]) == 0 and asked == []
+    assert not [x for x in w.work_urls if f":{stopped.server_port}/" in x or f":{site.server_port}/" in x]
+
+
+def test_update_and_instance_update_take_yes_and_the_command_line_sets_the_gate(tmp_path, monkeypatch):
+    m, u, w, msgs = make(tmp_path)
+    w.add_copy(m, "main")
+    w.work["main"] = [item("job", "Buy tickets", ref="job:w1")]
+    from assistant import cli
+    seen = []
+    monkeypatch.setattr("assistant.updates.run_command", lambda args: seen.append(args) or 0)
+    assert cli.main(["update", "--yes"]) == 0 and cli.main(["instance", "update", "--yes"]) == 0
+    assert [a.yes for a in seen] == [True, True]
+    assert run_command(NS(cmd="update", name=None, clis=None, no_build=False, yes=False), manager=m, updater=u,
+                       ask=lambda q: "n") == 1
+    assert u.point(w_inst := m.load("main")) is None and "tag" not in steps(w) and w_inst is not None
+
+
+def test_the_update_remembers_how_long_it_took_until_the_restart(tmp_path):
+    """The measure leaves out both questions and both looks at the work: only preflight, backup and build count (R2)."""
+    from assistant.update_gate import TOOK_FILE, UpdateTimes, WorkGate
+    m, u, w, msgs = make(tmp_path)
+    w.add_copy(m, "main")
+    mono = [0.0]
+    u = Updater(m, http=w.http, sleep=lambda s: None, clock=Clock(), monotonic=lambda: mono[0], health_timeout=10)
+    built = []
+
+    def after_build():                         # called after each compose build command: the build takes 120 s in all
+        if not built:
+            built.append(1)
+            mono[0] += 120
+        w.work.update({"main": [item("job", "Buy tickets", ref="job:w1"), item("schedule", "Daily", ref="task:9")]})
+    w.after_build = after_build
+    w.work["main"] = [item("job", "Buy tickets", ref="job:w1")]
+
+    def ask(q):
+        mono[0] += 3600                        # the operator sits at the question
+        return "y"
+    u.gate = WorkGate(u, yes=False, ask=ask, times=UpdateTimes(m.dir))
+    assert u.update(["main"]) == 0
+    path = tmp_path / "instances" / TOOK_FILE
+    assert json.loads(path.read_text())["build"] == [120.0] and stat.S_IMODE(path.stat().st_mode) == 0o600
+    w.after_build = None
+    w.work["main"] = [item("job", "Buy tickets", ref="job:w1")]
+    w.work_urls.clear()
+    assert u.update(["main"]) == 0
+    assert w.work_urls[0].endswith("within=120")
+    path.write_text("not json")
+    assert UpdateTimes(tmp_path / "instances").expected("build") == 0.0
+
+
+def test_a_failed_or_declined_update_saves_no_time(tmp_path):
+    from assistant.update_gate import TOOK_FILE
+    m, u, w, msgs = make(tmp_path)
+    w.add_copy(m, "alice")
+    w.bad.add("sha256:new-server")             # the new image never gets healthy: rolled back
+    assert u.update(["alice"]) == 1
+    assert not (tmp_path / "instances" / TOOK_FILE).exists()
+
+    (tmp_path / "declined").mkdir()
+    m, u, w, msgs = make(tmp_path / "declined")
+    w.add_copy(m, "main")
+    w.work["main"] = [item("job", "Buy tickets", ref="job:w1")]
+    w.after_build = lambda: w.work.update({"main": [item("schedule", "Daily", ref="task:9")]})
+    asked = gate(u, ["y", "n"])
+    assert u.update(["main"]) == 1 and len(asked) == 2
+    assert not (tmp_path / "declined" / "instances" / TOOK_FILE).exists()
+
+
+def test_other_peoples_copies_show_kinds_and_times_but_not_names(tmp_path):
+    """Owner decision O5 = a: job and schedule names on another person's copy are their own words; only kind, state and time show."""
+    m, u, w, msgs = make(tmp_path)
+    w.add_copy(m, "alice")
+    w.work["assistant-u-alice"] = [item("job", "Alice private plan", ref="job:w2")]
+    asked = gate(u, ["n"])
+    assert u.update(["alice"]) == 1 and len(asked) == 1
+    text = "\n".join(msgs)
+    assert "background job" in text and "running since" in text
+    assert "Alice private plan" not in text
+    assert "owner-token" not in text

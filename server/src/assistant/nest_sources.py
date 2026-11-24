@@ -111,6 +111,11 @@ class NestMail:
             out = [m for m in out if m["unread"]]
         return ([m for m in out if not m["bulk"]] if skip_bulk else out)[:limit]
 
+    @staticmethod
+    def cursor_at(ts: float) -> dict[str, Any]:
+        """A package gives no received time: from any cursor, arrivals() gives what the package shows as unread."""
+        return {"t": float(ts)}
+
     async def arrivals(self, account: str, cursor: dict[str, Any] | None, kind: str = "inbox") -> dict[str, Any] | None:
         """What a package's mailbox shows as unread, not bulk, when asked (a package gives no received time to page by, so the ledger
         of proactive.py keeps the same message from being judged twice); the first look only sets the cursor. Only kind "inbox"."""

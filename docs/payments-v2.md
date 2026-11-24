@@ -24,8 +24,11 @@ main model). No word lists (docs/no-word-lists.md).
 6. Journal before the press, unknown outcome, no replacement [d1-d3]: an attempt row is written before the press; after it the
    outcome is placed / not_placed / unknown. While an attempt for the task is unknown: no new pay press, no replacement purchase, no
    reload of that tab. A retry only after not_placed is recorded with its evidence.
-7. Later checks [d4]: an unknown outcome schedules one check about 10 minutes later (a one-time job that does not pay, it only looks
-   for the order), then one final check about 30 minutes after that; then tell the owner to look in their mail or account and stop.
+7. Later checks [d4]: an unknown outcome schedules one check about 10 minutes later and, when that check comes, one final check about
+   30 minutes after it (pay_terms FIRST_CHECK_SECONDS / FINAL_CHECK_SECONDS, values from the reference behaviour). Each check is a
+   hidden reminder in the chat that names the browser task, the shop, the approved total and when the order was submitted; the main
+   agent continues that browser task (its job) to look for the order and record it with purchase_result. After the final check there
+   are no more: the owner is told to look in their mail or their account at the shop.
 8. One-order pre-approval [e1]: before checkout the owner can approve one order spec (intent, items, requirements, shipping, merchant
    policy, choices left to Kelo, an all-in max total with currency, expiry default 30 days). One per task or schedule; approving
    another revokes the previous. Checkout compares the live cart to the spec; outside it -> ordinary payment approval.
@@ -74,9 +77,12 @@ main model). No word lists (docs/no-word-lists.md).
   approval state != approved; an attempt of this owner/task is pressed or unknown; recorded control not found once (existing check).
   Then INSERT pay_attempts(state reserved) -> press -> state pressed. `purchase_result` sets placed / not_placed / unknown with
   evidence (the merchant's confirmation only counts as placed; a spinner, an accepted card or a payment-provider success page does not).
-- Unknown: schedule a one-time follow-up job (followups.py) at +10 min whose prompt only looks for the order in the same browser task
-  (no pay tools in that run); if still unknown, one final job at +30 min; then a message telling the owner to check mail or the
-  account, and the attempt stays unknown until the owner says otherwise.
+- Unknown: the journal keeps the later checks (pay_attempts.check_jobs: first at +10 min, final +30 min after the first is handed).
+  order_checks.py hands each due check to the chat as a hidden reminder (RECHECK_MARK, quiet, self-started): the main agent continues
+  the job that pressed (worker_message), or, with no job to continue, starts a kind browser job (it cannot pay) to look. The job records
+  what it finds with purchase_result, whose answer says what to report at each stage. The tab may be read and navigated once a later
+  check has begun; a new approval or press stays refused while the attempt is unknown. The attempt stays unknown until the shop's page
+  settles it.
 - Blocks while pressed/unknown for that owner/task: checkout_review(status ready), checkout_submit, and browser reload/navigate of that
   tab (message: the order may have gone through; find it first).
 - `order_preapprove(intent, items[{description, qty}], requirements[], shipping, merchant_policy, delegated_choices[], max_total{amount,

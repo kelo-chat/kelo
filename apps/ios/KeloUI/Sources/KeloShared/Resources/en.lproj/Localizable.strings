@@ -1136,6 +1136,7 @@
 "work_job_line" = "%1$s · Background";
 "work_task_in_background" = "In the background";
 "work_job_steps" = "Step %1$d of %2$d";
+"work_job_step_count" = "Step %1$d";
 "work_job_needs_input" = "Waiting for you";
 "work_job_blocked" = "Stuck";
 "work_job_interrupted" = "Interrupted";
@@ -1846,6 +1847,7 @@
 "device_send_now" = "Send now";
 "device_sending" = "Sending…";
 "device_send_failed" = "Couldn't send. I'll try again in a bit.";
+"device_send_too_large" = "Too big to send in one go. If the Kelo server isn't up to date, update it.";
 "device_off_failed" = "Turned off. What's left on the server is deleted next time it connects.";
 "device_denied" = "Permission is off. Allow it in Settings to turn this on.";
 "device_open_settings" = "Open Settings";
@@ -2654,6 +2656,7 @@
 "voice_server_offline" = "Couldn't reach your Kelo server to turn it into text.";
 "voice_server_busy" = "Your Kelo server is busy with another recording. Try again in a moment.";
 "voice_server_too_long" = "That recording is too long. Keep it under 2 minutes.";
+"voice_server_too_big" = "The recording was too large to reach your Kelo server.";
 "voice_page_title" = "Voice";
 "voice_page_intro" = "Your voice is turned into text on your Kelo server and the text goes into the field. Nothing is sent by itself.";
 "voice_model_in_use" = "Speech model in use";

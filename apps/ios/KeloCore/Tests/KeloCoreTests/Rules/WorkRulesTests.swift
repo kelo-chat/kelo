@@ -121,6 +121,11 @@ import Testing
         #expect(Timeline.progress(orphan) == nil)
     }
 
+    @Test func aJobWithoutAStepLimitShowsItsStepCountAlone() {
+        #expect(Timeline.showsStepLimit(job))
+        #expect(!Timeline.showsStepLimit(orphan))
+    }
+
     private func sched(_ id: Int64, _ next: Double?, enabled: Bool = true, paused: Bool = false, name: String? = nil) -> Schedule {
         Schedule(id: id, name: name ?? "s\(id)", enabled: enabled, nextRunTs: next, paused: paused)
     }

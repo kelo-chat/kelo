@@ -22,6 +22,8 @@ class ApiError(
     val isKeyChanged: Boolean get() = code == CODE_KEY_CHANGED
     /** KE2E: a pinned server answered without KE2E: it must be updated (never a reason to talk in the clear) */
     val isE2eUnsupported: Boolean get() = code == CODE_E2E_UNSUPPORTED
+    /** Refused for its size (413): by the server, or by a tunnel or proxy on the way to it (KE2E reports that one as 413 too) */
+    val isTooLarge: Boolean get() = status == 413
 
     /**
      * Worth trying again (a network failure, a server error, a timeout or a rate limit). Not a 507: storage is full (the cap, or
@@ -38,5 +40,7 @@ class ApiError(
         const val CODE_E2E_UNSUPPORTED = "e2e_unsupported"
         const val CODE_E2E_REQUIRED = "e2e_required"
         const val CODE_LOCKED = "locked"
+        /** The KE2E app code for a plain 413 from a pinned server's address (a proxy or tunnel on the way); see Ke2eErrors.TOO_LARGE */
+        const val CODE_TOO_LARGE = "request_too_large"
     }
 }

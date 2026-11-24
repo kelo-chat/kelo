@@ -14,6 +14,7 @@
     <string name="voice_server_offline">Dein Kelo-Server ist nicht erreichbar, daher konnte nichts in Text umgewandelt werden.</string>
     <string name="voice_server_busy">Dein Kelo-Server verarbeitet gerade eine andere Aufnahme. Versuch es gleich noch einmal.</string>
     <string name="voice_server_too_long">Die Aufnahme ist zu lang. Bitte bleib unter 2 Minuten.</string>
+    <string name="voice_server_too_big">Die Aufnahme war zu groß, um deinen Kelo-Server zu erreichen.</string>
     <string name="voice_page_title">Stimme</string>
     <string name="voice_page_intro">Deine Stimme wird auf deinem Kelo-Server in Text umgewandelt und ins Feld gesetzt. Nichts wird von selbst gesendet.</string>
     <string name="voice_model_in_use">Verwendetes Sprachmodell</string>

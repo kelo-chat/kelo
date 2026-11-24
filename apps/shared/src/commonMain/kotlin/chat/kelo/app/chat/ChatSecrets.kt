@@ -83,7 +83,7 @@ internal class ChatSecrets(private val host: ChatHost, private val turns: ChatTu
         val a = host.state.value.secretAsk ?: return
         host.state.update { it.copy(secretAsk = null) }
         if (host.state.value.busy) return
-        turns.start(a.text, a.fromComposer, a.tookAttachments, a.answers, SecretGuard.ALLOW, turns.trayFiles(a.tookAttachments), a.tookAttachments && a.composer.isBlank())
+        turns.start(a.text, a.fromComposer, a.tookAttachments, a.answers, SecretGuard.ALLOW, turns.trayFiles(a.tookAttachments), a.tookAttachments && a.composer.isBlank(), keepInTray = turns.trayKeep(a.tookAttachments))
     }
 
     /** "Edit" (or the sheet dismissed): back to the composer with the text intact; a button's text is put there to be changed. */

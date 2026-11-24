@@ -47,7 +47,7 @@ async def test_one_request_limit_depends_on_the_route(tmp_path, monkeypatch):
         assert (await c.put("/api/uploads/b.jpg", content=big)).status_code == 413
         assert (await c.put("/api/uploads/b.jpg", content=big, headers=CF)).status_code == 413
         lim = (await c.get("/api/uploads/limits")).json()
-        assert lim == {"single_max": None, "part_size": 90_000_000, "image_max": MAX_IMAGE}
+        assert lim == {"single_max": None, "part_size": 90_000_000, "image_max": MAX_IMAGE, "attachments_per_message": None}
         assert (await c.get("/api/uploads/limits", headers=CF)).json()["single_max"] == 1000
 
 

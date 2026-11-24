@@ -21,7 +21,6 @@ class SpeechGate(
     private val innerPauseMs: Int = 300,      // a quiet run this long that speech follows is a pause inside the utterance
     private val resumeMs: Int = 60,           // speech this long in a row ends a quiet run (a click does not)
     private val preRollMs: Int = 300,         // kept from before the start
-    private val maxMs: Int = 60_000,          // forced end (a call turn is short; the STT cap is 120 s)
     private val minSpeechMs: Int = 300,       // shorter = dropped (a cough, a click)
 ) {
     sealed interface Out {
@@ -38,6 +37,8 @@ class SpeechGate(
     }
 
     var speaking: Boolean = false             // Kelo is talking now: use the barge thresholds
+    /** An older server's limit for one recording, in ms; null = the turn ends only after the quiet (owner 2026-11-22). */
+    var maxMs: Int? = null
 
     private var floor: Float = -60f
     val floorDb: Float get() = floor
@@ -141,7 +142,7 @@ class SpeechGate(
             utteranceChunks.add(window)
             utteranceTotalMs += 20
 
-            if (utteranceQuietMs >= endNeededMs() || utteranceTotalMs >= maxMs) {
+            if (utteranceQuietMs >= endNeededMs() || maxMs?.let { utteranceTotalMs >= it } == true) {
                 finishUtterance(out)
             }
         }
@@ -152,7 +153,7 @@ class SpeechGate(
 
     private fun finishUtterance(out: MutableList<Out>) {
         val totalBytes = utteranceChunks.sumOf { it.size }
-        val pcm = ByteArray(minOf(totalBytes, maxMs * 32))
+        val pcm = ByteArray(maxMs?.let { minOf(totalBytes, it * 32) } ?: totalBytes)
         var offset = 0
         for (chunk in utteranceChunks) {
             if (offset >= pcm.size) break

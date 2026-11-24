@@ -44,28 +44,45 @@ extension ChatModel {
         busy || (!uploading && (!input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !ready.isEmpty))
     }
 
+    private var perMessage: Int? {
+        let limits = api()?.uploadLimits.knownNow()
+        guard let limits else { return UploadLimits.oldServerPerMessage }
+        return limits.perMessage
+    }
+
     /// Sends `given` (a card's "에이전트에게 알리기", 다시 시도, a quick reply) or the typed text with the uploaded attachments.
     public func send(_ given: String? = nil, words: AttachmentWords? = nil, answers: [ReplyAnswer] = []) {
         if busy || secretAsk != nil || consentAsk != nil || (given == nil && uploading) { return }
         let took = given == nil && words != nil
-        let names = took ? ready.compactMap(\.stored) : []
+        let sending = took ? TrayRules.toSend(ready.filter { $0.stored != nil }, perMessage: perMessage) : []
+        let keep = Set(ready.filter { $0.stored != nil }.map(\.id)).subtracting(Set(sending.map(\.id)))
+        let names = sending.compactMap(\.stored)
         let text: String
         if let given { text = given.trimmingCharacters(in: .whitespacesAndNewlines) }
         else if let words { text = AttachmentText.compose(input, names: names, words: words) }
         else { text = input.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard !text.isEmpty else { return }
         // the files go with the message (the server keeps them with it, chat_attachments.py); nothing typed = the app's own sentence
-        let files = trayFiles(took)
+        let files = sending.compactMap { a in
+            a.stored.map { MessageFile(name: a.name, path: $0.hasPrefix("uploads/") ? $0 : "uploads/" + $0, kind: a.image ? "image" : "document") }
+        }
         start(text, fromComposer: given == nil, tookAttachments: took, answers: answers, secrets: nil, files: files,
-              autoText: !files.isEmpty && input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+              autoText: !files.isEmpty && input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, keepInTray: keep)
     }
 
     /// The uploaded files waiting in the tray, as a message's files (a held-back message sent again takes them along).
     func trayFiles(_ took: Bool) -> [MessageFile] {
         guard took else { return [] }
-        return ready.compactMap { a in
+        return TrayRules.toSend(ready.filter { $0.stored != nil }, perMessage: perMessage).compactMap { a in
             a.stored.map { MessageFile(name: a.name, path: $0.hasPrefix("uploads/") ? $0 : "uploads/" + $0, kind: a.image ? "image" : "document") }
         }
+    }
+
+    func trayKeep(_ took: Bool) -> Set<String> {
+        guard took else { return [] }
+        let r = ready.filter { $0.stored != nil }
+        let sending = TrayRules.toSend(r, perMessage: perMessage)
+        return Set(r.map(\.id)).subtracting(Set(sending.map(\.id)))
     }
 
     public func sendFromCall(text: String, callId: String, amend: Bool) -> Bool {
@@ -92,12 +109,12 @@ extension ChatModel {
     /// the server holds the message back for a secret (409), its bubble goes again, the composer and the attachments come back as
     /// they were, and `secretAsk` opens the sheet (no error row, no failed reply).
     func start(_ text: String, fromComposer: Bool, tookAttachments: Bool, answers: [ReplyAnswer], secrets: String?,
-               files: [MessageFile] = [], autoText: Bool = false, call: String? = nil, amend: Bool = false) {
+               files: [MessageFile] = [], autoText: Bool = false, call: String? = nil, amend: Bool = false, keepInTray: Set<String> = []) {
         // a search window on screen: the newest page comes back first, so the reply lands under the newest messages (not in a gap)
         if hasNewer {
             leaveWindow { [weak self] in
                 self?.start(text, fromComposer: fromComposer, tookAttachments: tookAttachments, answers: answers, secrets: secrets,
-                            files: files, autoText: autoText, call: call, amend: amend)
+                            files: files, autoText: autoText, call: call, amend: amend, keepInTray: keepInTray)
             }
             return
         }
@@ -106,7 +123,7 @@ extension ChatModel {
         let beforeAttachments = attachments
         if fromComposer {
             input = ""
-            if tookAttachments { attachments = [] }
+            if tookAttachments { attachments = attachments.filter { keepInTray.contains($0.id) } }
             saving?.cancel()
             app.cache.put("draft", "")
         }
@@ -137,7 +154,10 @@ extension ChatModel {
                     self.fresh.remove(bubble)
                     self.items.removeAll { $0.key == bubble }
                     if fromComposer { self.input = beforeInput }
-                    if tookAttachments { self.attachments = beforeAttachments + self.attachments }
+                    if tookAttachments {
+                        let currentIds = Set(self.attachments.map(\.id))
+                        self.attachments = beforeAttachments.filter { !currentIds.contains($0.id) } + self.attachments
+                    }
                     self.onCallQuestion?(self.turnCall)
                     self.secretAsk = SecretAsk(found: held, text: text, answers: answers, fromComposer: fromComposer,
                                                tookAttachments: tookAttachments, composer: fromComposer ? beforeInput : "",
@@ -147,7 +167,10 @@ extension ChatModel {
                     self.fresh.remove(bubble)
                     self.items.removeAll { $0.key == bubble }
                     if fromComposer { self.input = beforeInput }
-                    if tookAttachments { self.attachments = beforeAttachments + self.attachments }
+                    if tookAttachments {
+                        let currentIds = Set(self.attachments.map(\.id))
+                        self.attachments = beforeAttachments.filter { !currentIds.contains($0.id) } + self.attachments
+                    }
                     self.onCallQuestion?(self.turnCall)
                     self.consentError = nil
                     self.consentAsk = ConsentAsk(need: need, text: text, answers: answers, fromComposer: fromComposer,

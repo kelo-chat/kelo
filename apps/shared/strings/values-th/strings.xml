@@ -1170,6 +1170,7 @@
     <string name="work_job_line">%1$s · เบื้องหลัง</string>
     <string name="work_task_in_background">ในเบื้องหลัง</string>
     <string name="work_job_steps">ขั้นตอน %1$d จาก %2$d</string>
+    <string name="work_job_step_count">ขั้นตอน %1$d</string>
     <string name="work_job_needs_input">รอคุณอยู่</string>
     <string name="work_job_blocked">ติดขัด</string>
     <string name="work_job_interrupted">ถูกขัดจังหวะ</string>

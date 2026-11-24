@@ -1,6 +1,7 @@
 """KE2E in front of the whole app (docs/security/e2e-and-phone-key.md section 1 and 5): one ASGI layer, the outermost.
 
-    POST /e2e      Content-Type application/x-kelo-e2e; body = a request envelope (0x01, or 0x02 with the body in frames).
+    POST /e2e      Content-Type application/x-kelo-e2e; body = a request envelope (0x01, or 0x02 with the body in frames). A 0x02 body is read from the
+                   connection only as the inner app reads it (StreamedBody), so nothing of it is taken in before the route's token check.
                    The inner request runs through the normal app (same routes, auth, rate limits, version check); its answer goes
                    back as response frames in a 200 (Cache-Control: no-store), streamed as it is produced (server-sent events: one
                    frame per piece the app sends).
@@ -132,42 +133,8 @@ class E2EGateway:
         finished = False
 
         if version == e2e.ENVELOPE_VERSION_STREAM:
-            body_reader = opened.body_opener()
-            queue: asyncio.Queue[tuple[bytes, bool] | None] = asyncio.Queue()
-
-            async def pump() -> None:   # outer chunks -> opened body pieces, as they come
-                nonlocal more
-                pending = rest
-                try:
-                    while True:
-                        for piece in body_reader.feed(pending):
-                            await queue.put((piece, True))
-                        if body_reader.done:
-                            await queue.put((b"", False))
-                            while (await receive())["type"] != "http.disconnect":   # then only the outer disconnect matters
-                                pass
-                            await queue.put(None)
-                            return
-                        if not more:
-                            body_reader.close()
-                        msg = await receive()
-                        if msg["type"] == "http.disconnect":
-                            await queue.put(None)
-                            return
-                        pending = msg.get("body", b"")
-                        more = msg.get("more_body", False)
-                except e2e.E2EError:
-                    await queue.put(None)
-
-            pump_task = asyncio.ensure_future(pump())
-
-            async def inner_receive() -> dict[str, Any]:
-                got = await queue.get()
-                if got is None:
-                    return {"type": "http.disconnect"}
-                return {"type": "http.request", "body": got[0], "more_body": got[1]}
+            inner_receive = StreamedBody(receive, opened.body_opener(), rest, more).receive
         else:
-            pump_task = None
             sent_body = False
 
             async def inner_receive() -> dict[str, Any]:
@@ -196,12 +163,7 @@ class E2EGateway:
                 finished = last
                 await send({"type": "http.response.body", "body": frames, "more_body": not last})
 
-        inner_scope_ = inner_scope(scope, inner, opened_kid(self.server))
-        try:
-            await self.app(inner_scope_, inner_receive, inner_send)
-        finally:
-            if pump_task is not None:
-                pump_task.cancel()
+        await self.app(inner_scope(scope, inner, opened_kid(self.server)), inner_receive, inner_send)
         if started and not finished:   # the app ended without a last piece: close the stream properly
             await send({"type": "http.response.body", "body": sealer.finish(), "more_body": False})
 
@@ -290,6 +252,55 @@ class E2EGateway:
             return
         if not state["closed"]:
             await send({"type": "websocket.close", "code": 1000})
+
+
+class StreamedBody:
+    """The opened body of a 0x02 request, read from the outer request only when the app asks for its next piece (its ASGI receive).
+
+    Nothing past the envelope head is read before the app wants the body, so a request the app refuses first (no valid token: the
+    routes read their body after require_auth) costs only the head; and a slow reader holds the sender back through the
+    connection instead of the gateway filling memory ahead of it. Pieces go to the app in order with more_body=True, then one
+    empty piece with more_body=False once the last frame opened; after that only the outer disconnect is passed on. A frame
+    that does not open or a cut-off stream is a disconnect (the app stops; nothing half-read is used)."""
+
+    def __init__(self, receive: Any, reader: e2e.FrameOpener, rest: bytes, more: bool):
+        self._receive = receive
+        self._reader = reader
+        self._raw = rest          # outer bytes not fed to the reader yet
+        self._more = more         # the outer request has more to send
+        self._pieces: list[bytes] = []
+        self._ended = False       # the app has had the last (empty) piece
+        self._lock = asyncio.Lock()
+
+    async def receive(self) -> dict[str, Any]:
+        async with self._lock:    # one reader at a time (a response may listen for a disconnect while the route still reads)
+            if self._ended:
+                return await self._disconnect()
+            try:
+                while not self._pieces and not self._reader.done:
+                    if self._raw:
+                        raw, self._raw = self._raw, b""
+                        self._pieces.extend(self._reader.feed(raw))
+                        continue
+                    if not self._more:
+                        self._reader.close()          # raises: the stream ended before its last frame
+                    msg = await self._receive()
+                    if msg["type"] == "http.disconnect":
+                        return msg
+                    self._raw = msg.get("body", b"")
+                    self._more = msg.get("more_body", False)
+            except e2e.E2EError:
+                self._ended = True
+                return {"type": "http.disconnect"}
+            if self._pieces:
+                return {"type": "http.request", "body": self._pieces.pop(0), "more_body": True}
+            self._ended = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def _disconnect(self) -> dict[str, Any]:
+        while (await self._receive())["type"] != "http.disconnect":
+            pass
+        return {"type": "http.disconnect"}
 
 
 def opened_kid(server: e2e.E2EServer) -> str:

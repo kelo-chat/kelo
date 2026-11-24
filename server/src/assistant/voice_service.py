@@ -32,7 +32,6 @@ from typing import Any
 log = logging.getLogger("kelo.voice")
 
 SAMPLE_RATE = 16000
-MAX_PCM_BYTES = 125 * SAMPLE_RATE * 2          # 2 minutes plus the 5 s grace, PCM16 mono
 VAD_WINDOW = 512                               # Silero VAD takes 512 samples at 16 kHz
 VAD_MAX_SPEECH_S = 20.0
 VAD_MIN_SILENCE_S = 0.25
@@ -56,7 +55,7 @@ SPEECH_ID = "supertonic-3"
 # A copy of voice_models.SPEAK_LANGS: this program must not import `assistant`. A test checks the two are equal.
 SPEAK_LANGS = ("en", "ko", "ja", "ar", "bg", "cs", "da", "de", "el", "es", "et", "fi", "fr", "hi", "hr", "hu", "id",
                "it", "lt", "lv", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "tr", "uk", "vi")
-MAX_SPEAK_BYTES = 4000              # UTF-8 bytes; the server limits to 1000 characters
+MAX_SPEAK_BYTES = 4000              # one piece of text to speak, UTF-8 bytes; the server cuts longer text into pieces of at most this size (voice_speak.speech_pieces)
 SPEAK_THREADS_DEFAULT = 2
 SPEAK_STEPS_DEFAULT = 8
 
@@ -334,8 +333,6 @@ async def _read_request(reader: asyncio.StreamReader) -> Any:
         k, _, v = h.decode("latin-1").partition(":")
         headers[k.strip().lower()] = v.strip()
     length = int(headers.get("content-length") or 0)
-    if length > MAX_PCM_BYTES:
-        return method, path, headers, None   # too long: the route answers 413 and the body is not read
     body = await reader.readexactly(length) if length else b""
     return method, path, headers, body
 
@@ -411,18 +408,15 @@ def make_handler(engine: Engine, speaker: "Speaker | None" = None) -> Callable[[
                             _reply_bytes(writer, 200, pcm, {"Content-Type": "application/octet-stream",
                                                             "X-Kelo-Speech-Rate": str(rate), "X-Kelo-Took-Ms": str(took)})
             elif method == "POST" and path == "/transcribe":
-                if body is None or len(body) > MAX_PCM_BYTES:
-                    _reply(writer, 413, {"code": "voice_too_long"})
-                else:
-                    model_id = headers.get("x-kelo-voice-model", "")
-                    lang = headers.get("x-kelo-voice-lang", "auto")
-                    hint = None if lang in ("", "auto") else lang
-                    try:
-                        _reply(writer, 200, await engine.transcribe(model_id, hint, body))
-                    except RuntimeError:
-                        _reply(writer, 409, {"code": "voice_not_ready"})
-                    except ValueError:
-                        _reply(writer, 400, {"code": "voice_model"})
+                model_id = headers.get("x-kelo-voice-model", "")
+                lang = headers.get("x-kelo-voice-lang", "auto")
+                hint = None if lang in ("", "auto") else lang
+                try:
+                    _reply(writer, 200, await engine.transcribe(model_id, hint, body or b""))
+                except RuntimeError:
+                    _reply(writer, 409, {"code": "voice_not_ready"})
+                except ValueError:
+                    _reply(writer, 400, {"code": "voice_model"})
             else:
                 _reply(writer, 404, {"detail": "not found"})
             await writer.drain()

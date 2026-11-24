@@ -155,10 +155,10 @@ def test_the_report_shows_what_each_container_uses_and_warns_about_overcommit_an
     assert "main" in text and "alice" in text
     assert "RAM 46MB now, limit 6.0GB" in text and "CPU 0.30% now, limit 2" in text and "RAM 264MB now, limit 1.0GB" in text
     assert "3.0MB used, limit 2.0GB" in text and "3.0MB used, limit whole disk (20.0GB free)" in text
-    assert "This computer: RAM 8 GB · CPU 4 · 20 GB free disk" in text and "RAM limits added up: 19.0GB of 8.0GB" in text   # 11 GB set + the two work rooms and the two speech-to-text containers, 2 GB default each and "more than this computer has" in text
+    assert "This computer: RAM 8 GB · CPU 4 · 20 GB free disk" in text and "RAM limits added up: 15.0GB of 8.0GB" in text   # 11 GB set + the two speech-to-text containers (2 GB default each) and "more than this computer has" in text
     assert "limit no limit" not in text and "browser cache browser default (1 GB)" in text            # nothing is reported as a bare "no limit"
     assert "main/claude-cli" not in text                                                            # only containers that exist are listed
-    assert "workroom    RAM limit 2.0GB (default)  |  CPU limit all 4 CPUs" in text and "work room scratch 2.0GB (default)" in text
+    assert "workroom    RAM limit whole computer (8.0GB)  |  CPU limit all 4 CPUs" in text and "work room scratch whole disk (20.0GB free)" in text
     assert limits.report(m, only="alice")[0] == "alice  size: Custom (set one by one)" and "main" not in "\n".join(limits.report(m, only="alice", get=get)).split("This computer")[0]
 
 
@@ -186,9 +186,10 @@ def test_an_uncapped_copy_reads_as_the_computer_it_runs_on(tmp_path):
     assert "no limit" not in text
 
 
-def test_the_work_room_is_capped_by_default_and_none_lifts_the_cap_instead_of_bringing_the_default_back(tmp_path):
+def test_the_work_room_has_no_cap_unless_one_is_chosen_and_none_still_writes_zero(tmp_path):
     m, run, msgs = make(tmp_path)
-    assert limits.current(m.load())["workroom_memory"] == "2.0GB (default)"
+    cur = limits.current(m.load())
+    assert cur["workroom_memory"] == "no limit" and cur["workroom_disk"] == "no limit" and cur["voice_memory"] == "2.0GB (default)"
     set_, clear, warn = limits.prepare(m, {"workroom_memory": "none", "workroom_disk": "4g", "workroom_cpus": "1"})
     assert set_ == {"WORKROOM_MEMORY": "0", "WORKROOM_DISK": str(4 * GB), "WORKROOM_CPUS": "1"} and clear == [] and warn == []
     limits.save(m.load(), set_, clear)

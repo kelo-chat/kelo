@@ -17,7 +17,7 @@ import pytest
 from assistant import i18n
 from assistant.briefing import Briefing
 from assistant.home import Home
-from assistant.proactive import Proactive
+from assistant.proactive import FIRST_LOOK_SECONDS, Proactive
 from assistant.providers import TextDelta
 from assistant.providers.types import QuotaExhausted
 from assistant.server import Settings, create_app
@@ -54,7 +54,11 @@ class Mail:
         return [{"name": "me@example.com"}] if self.unread else []
 
     async def list(self, name: str, unread: bool = True, limit: int = 10, skip_bulk: bool = False) -> list[dict[str, Any]]:
-        return self.unread
+        return self.unread[:limit]   # a real mailbox gives at most `limit`
+
+    async def unread_since(self, name: str, since: float) -> list[dict[str, Any]]:
+        self.since = since           # SelectedMail.unread_since: what arrived at or after `since` (no "arrived": a package's row, kept)
+        return [m for m in self.unread if float(m.get("arrived") or since) >= since]
 
 
 class Model:
@@ -625,7 +629,7 @@ async def test_a_huge_reply_is_cut_and_capped(tmp_path):
     card = await b.build(clock.t, use_model=True)
     from assistant import briefing as bm
     assert len(card["headline"]) <= bm.HEAD_CHARS
-    assert len(card["connections"]) == bm.MAX_NOTES and all(len(c["text"]) <= bm.NOTE_CHARS for c in card["connections"])
+    assert len(card["connections"]) == 10 and all(len(c["text"]) <= bm.NOTE_CHARS for c in card["connections"])
     assert len(card["suggestions"]) == bm.MAX_STEPS and all(len(s["text"]) <= bm.STEP_CHARS for s in card["suggestions"])
     assert len([x for x in card["missed"] if x["kind"] == "mail"]) <= 2           # only mail that exists
 
@@ -636,6 +640,30 @@ async def test_a_huge_reply_is_cut_and_capped(tmp_path):
     b.stream_fn = endless
     card = await asyncio.wait_for(b.build(clock.t, use_model=True), 20)
     assert card["headline"] is None and card["events"]
+
+
+async def test_the_card_keeps_every_event_waiting_item_and_model_note(tmp_path):
+    events = [{"id": f"g{i}", "title": f"Meeting {i}", "start": ts(2026, 11, 9, 8 + i, 0), "where": ""} for i in range(9)]
+    followups = [{"id": i, "kind": "reply", "title": f"Question {i}", "status": "open", "message_id": 100 + i} for i in range(1, 9)]
+    unread = [{"uid": str(i), "subject": f"Mail {i}", "from": "Kim"} for i in range(1, 13)]
+    reply = {"headline": "A busy day.", "connections": [{"text": f"Note {i}.", "refs": [f"e{i + 1}"]} for i in range(7)], "suggestions": [],
+             "important": list(range(1, 10))}
+    store, clock, p, b, sent, m, fake = setup(tmp_path, ts(2026, 11, 9, 7, 30), events=events, followups=followups, unread=unread,
+                                              model=Model(reply))
+    seen = []
+    inner = m.__call__
+
+    async def spy(provider, req, **kw):
+        seen.append(req)
+        async for x in inner(provider, req, **kw):
+            yield x
+    b.stream_fn = spy
+    card = await b.build(clock.t, use_model=True)
+    assert len(card["events"]) == 9
+    assert sum(1 for x in card["missed"] if x["kind"] == "followup") == 8
+    assert sum(1 for x in card["missed"] if x["kind"] == "mail") == 9
+    assert "[u12]" in seen[0].messages[1]["content"]
+    assert len(card["connections"]) == 7
 
 
 async def test_a_slow_model_does_not_hold_the_card_back(tmp_path, monkeypatch):
@@ -908,3 +936,94 @@ def test_covers_are_what_the_briefing_reads_for_the_looked_at_page(tmp_path):
     assert b.covers() == ["calendar", "missed", "corrections"]
     b.update(enabled=False)
     assert b.covers() == []
+
+
+# ---------------------------------------------------------------------------------------- the mail since the last briefing (owner Q-S3 c)
+def _mails(n: int, at: float, first: int = 1) -> list[dict[str, Any]]:
+    return [{"uid": str(i), "subject": f"Question {i}", "from": f"p{i}@example.com", "arrived": at} for i in range(first, first + n)]
+
+
+async def test_every_unread_mail_since_the_last_briefing_is_read(tmp_path):
+    now = ts(2026, 11, 10, 7, 30)
+    store, clock, p, b, sent, m, fake = setup(tmp_path, now, unread=_mails(12, now - 3600))
+    store._run("INSERT INTO briefings(day, message_id, card, created_at) VALUES(?,?,?,?)", ("2026-11-09", None, "{}", now - 86400 + 60))
+    _events, unread = await b._missed(now, b.tz())
+    assert b.mail.since == now - 86400 + 60
+    assert [u["uid"] for u in unread] == [str(i) for i in range(1, 13)]
+
+
+async def test_mail_from_before_the_last_briefing_is_not_read(tmp_path):
+    now = ts(2026, 11, 10, 7, 30)
+    last = now - 86400
+    store, clock, p, b, sent, m, fake = setup(tmp_path, now, unread=_mails(3, last - 600) + _mails(2, last + 600, first=10))
+    store._run("INSERT INTO briefings(day, message_id, card, created_at) VALUES(?,?,?,?)", ("2026-11-09", None, "{}", last))
+    _events, unread = await b._missed(now, b.tz())
+    assert [u["uid"] for u in unread] == ["10", "11"]
+
+
+async def test_the_first_briefing_reads_the_unread_mail_of_the_last_day(tmp_path):
+    now = ts(2026, 11, 10, 7, 30)
+    store, clock, p, b, sent, m, fake = setup(tmp_path, now, unread=_mails(2, now - 2 * 86400) + _mails(7, now - 3600, first=10))
+    _events, unread = await b._missed(now, b.tz())
+    assert b.mail.since == now - FIRST_LOOK_SECONDS
+    assert [u["uid"] for u in unread] == [str(i) for i in range(10, 17)]
+
+
+async def test_mail_that_arrives_while_a_briefing_is_made_is_in_the_next_one(tmp_path):
+    day1 = ts(2026, 11, 9, 7, 30)
+    box: dict[str, Any] = {}
+
+    class SlowModel(Model):
+        async def __call__(self, provider, req, **kw):   # the model takes 40 s; a mail arrives 20 s into it
+            box["clock"].t += 40
+            box["mail"].unread.append({"uid": "late", "subject": "Late question", "from": "late@example.com", "arrived": box["clock"].t - 20})
+            async for ev in super().__call__(provider, req, **kw):
+                yield ev
+
+    store, clock, p, b, sent, m, fake = setup(tmp_path, day1, unread=_mails(1, day1 - 3600), model=SlowModel())
+    box["clock"], box["mail"] = clock, b.mail
+    card, _mid = await b.run_now()
+    assert card is not None and m.calls == 1
+    assert store._all("SELECT created_at FROM briefings")[0]["created_at"] == day1   # where its reading began, not when it went out
+    day2 = ts(2026, 11, 10, 7, 30)
+    clock.t = day2
+    _events, unread = await b._missed(day2, b.tz())
+    assert [u["uid"] for u in unread] == ["late"]
+
+
+async def test_mail_that_arrives_while_a_card_reads_its_calendar_is_in_one_card(tmp_path):
+    day1 = ts(2026, 11, 9, 7, 30)
+    store, clock, p, b, sent, m, fake = setup(tmp_path, day1, unread=_mails(1, day1 - 3600))
+    reads: list[list[str]] = []
+    real = b.mail.unread_since
+
+    async def recorded(name, since):
+        got = await real(name, since)
+        reads.append([x["uid"] for x in got])
+        return got
+
+    async def slow_calendar():   # the calendar takes 40 s; a mail arrives 20 s into it
+        clock.t += 40
+        b.mail.unread.append({"uid": "late", "subject": "Late question", "from": "late@example.com", "arrived": clock.t - 20})
+        return []
+    b.mail.unread_since, b.calendar = recorded, slow_calendar
+    card, _mid = await b.run_now()
+    assert card is not None
+    clock.t = ts(2026, 11, 10, 7, 30)
+    _events, unread = await b._missed(clock.t, b.tz())
+    seen = reads[0] + [u["uid"] for u in unread]
+    assert seen.count("late") == 1 and seen.count("1") == 1   # each mail in exactly one card
+
+
+async def test_the_first_look_back_is_one_named_constant_for_the_briefing_and_the_proactive_pass(tmp_path):
+    now = ts(2026, 11, 10, 7, 30)
+    store, clock, p, b, *_ = setup(tmp_path, now)
+    assert b.mail_since(now) == now - FIRST_LOOK_SECONDS
+    seen = []
+
+    async def gather(since, *, mail_only=False):
+        seen.append(since)
+        return [], {}
+    p.gather = gather
+    await p._run()
+    assert seen == [now - FIRST_LOOK_SECONDS]

@@ -26,11 +26,17 @@ the quietest time learned from the owner's own use (quiet_hours.py, 03:50 until 
 outside the contact hours (proactive wake_start..wake_end), with no chat running and the app unused for IDLE_MINUTES, at most once
 a night. The result comes as a notification (type "server_update"), as does every finished job and, with auto-update off, a new
 version the first time it is seen. The release list is read every CHECK_HOURS.
+With work running or about to start (update_work.py: a running turn, job, open approval card, a press in flight, or an automatic run
+due before the update's measured restart time, which the updater reports as restart_after) the auto-update does not start. A gap is
+needed: it starts at a look when nothing of that is running, waiting or starting. It tells the owner once that night (notification
+"server_update", which opens My -> Server update, where Update updates now) and starts by itself later that night once nothing runs,
+or asks again the next night.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -43,7 +49,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
 from . import i18n
-from .i18n import t
+from .i18n import N_, t
 from .release import VERSION as RELEASE_VERSION
 from .release import newer
 
@@ -59,6 +65,11 @@ META_NOTED = "server_update:noted_job"
 META_SEEN = "server_update:seen_version"
 META_NIGHT = "server_update:auto_night"
 META_AUTO_JOB = "server_update:auto_job"
+META_WAITING = "server_update:waiting_asked"   # the night and version the owner was told that work is running
+KIND_WORDS = {"chat": N_("Chat"), "schedule": N_("Automatic run"), "background": N_("Task"), "job": N_("Background job"),
+              "approval": N_("Approval")}
+WAITING_BODY = N_("Version {version} is ready, but work is going on or about to start: {work}. Open this to update now; "
+                  "otherwise the server updates by itself tonight once nothing is running.")
 OFFER_FRESH = 1800       # seconds: an older updater answer means the updater has stopped answering (no offer)
 
 
@@ -101,10 +112,12 @@ class ServerUpdates:
     def __init__(self, store: Any, client: UpdaterClient, *, version: Callable[[], str], notify: Callable[..., Any],
                  tz: Callable[[], str | None], quiet_slot: Callable[[float], tuple[int, int, str]] | None = None,
                  awake: Callable[[float], bool] = lambda ts: False, last_use: Callable[[], float] = lambda: 0.0,
-                 busy: Callable[[], bool] = lambda: False, clock: Callable[[], float] = time.time, default_auto: bool = False):
+                 busy: Callable[[], bool] = lambda: False, clock: Callable[[], float] = time.time, default_auto: bool = False,
+                 work: Callable[[float], list[dict[str, Any]]] = lambda within: []):
         self.store, self.client, self.version, self.notify, self.tz = store, client, version, notify, tz
         self.quiet_slot = quiet_slot or (lambda now: (3, 50, "default"))
         self.awake, self.last_use, self.busy, self.clock, self.default_auto = awake, last_use, busy, clock, default_auto
+        self.work = work   # what a restart would cut or start into, within the window (update_work.py)
         self._last: tuple[float, dict[str, Any] | None] = (0.0, None)
 
     # ------------------------------------------------------------------ settings
@@ -269,11 +282,30 @@ class ServerUpdates:
             return done
         if running or not self.due(now):
             return done
+        items = self.work(self.window(raw))     # a real gap is needed: running, waiting or starting work holds the update (R3.2)
+        if items:   # work runs or is about to start: no restart; the owner is told once a night and version, then it waits
+            key = f"{self.plan(now)['key']}|{latest}"
+            if self.store.meta(META_WAITING) != key:
+                self.store.set_meta(META_WAITING, key)
+                names = [i.get("name") or t(KIND_WORDS.get(i.get("kind"), "Task")) for i in items]
+                self.notify("server_update", t("Server update is waiting"), t(WAITING_BODY, version=latest, work=", ".join(names)))
+                done.append("waiting")
+            return done
         self.store.set_meta(META_NIGHT, self.plan(now)["key"])
         code, _ = await self.start("update", auto=True)
         if code == 202:
             done.append("auto")
         return done
+
+    @staticmethod
+    def window(raw: dict[str, Any]) -> float:
+        """How long ahead work that starts by itself counts (owner decision O1 = a): the updater's measured time from an update's
+        start to its restart (its status field restart_after, from past good updates); 0 when it has none (an older updater, or
+        nothing measured yet), so only work already running counts."""
+        v = raw.get("restart_after")
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0:
+            return float(v)
+        return 0.0
 
     def due(self, now: float) -> bool:
         plan = self.plan(now)

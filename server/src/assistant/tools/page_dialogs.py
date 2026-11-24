@@ -33,7 +33,7 @@ class PageDialog:
 
 def answer_for(kind: str, *, by_user: bool, in_purchase: bool, in_order: bool) -> tuple[str, str]:
     """How Kelo answers a page's own pop-up: (answer, why). OK only for the user: they hold the tab (the pop-up came from their own
-    tap), a purchase or cancel window they allowed on that site is open, or it is a step of the order they asked for (Orders.dialog_ok).
+    tap), a purchase window they allowed on that site is open, or it is a step of the order they asked for (Orders.dialog_ok).
     Otherwise an alert (it has only OK, closing it chooses nothing) is closed and a question (confirm, prompt, a page asking before it
     is left, a kind the browser did not name) is answered Cancel: its words come from the site, only words would tell a harmless
     question from one that deletes, pays, sends or leaves, Kelo judges nothing by word lists, and a wrong yes cannot be taken back."""

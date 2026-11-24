@@ -21,6 +21,7 @@ import asyncio
 import re
 import secrets
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -337,41 +338,143 @@ class ApprovedPayment:
     amount: float | None = None    # the approved total as a number (amount_text is for showing) and its ISO currency, for purchase_result
     currency: str = ""
     task_id: int | None = None     # the task (reply or run) that paid; its end warns when the receipt was never checked
-    state: str = "open"            # purchase_result's check: open (not checked) | closed (checked, kept, or cancelled) | cancel (waiting for the cancel)
+    state: str = "open"            # purchase_result's check: open (not checked) | closed (checked: it matched, was lower,
+                                   # or its difference was reported to the owner)
     warned: bool = False           # the end of the task already said the receipt was not confirmed
     asked_receipt: bool = False    # the reply already had its one more round to check the receipt (turn_engine.receipt_rounds)
+    review_id: str = ""            # the checkout_review approval it was approved by (pay_approvals id); the press journal names it
+    order_no: str = ""             # the shop's order number its receipt check read; a later look at that order finds it by this
+    pressed: bool = True           # its pay control was pressed (or it has no separate press: confirm_purchase used directly); a checkout_review
+                                   # approval counts as paid only from checkout_submit's press (PaymentLedger.pressed)
+    later: bool = False            # its outcome is unknown and the later checks follow it (order_checks.py): it is kept past KEEP for
+                                   # them, and the end of the task says nothing about it (the checks tell the owner)
 
     def order(self) -> dict[str, Any]:
         return {"site": self.host, "summary": self.summary, "amount_text": self.amount_text, "items": self.items, "pay_with": self.pay_with}
 
 
+def order_key(text: str) -> str:
+    """An order number as one key: letters and digits only, case-folded ("#A-1" and "a1" are the same order)."""
+    return re.sub(r"[\W_]+", "", text or "").casefold()
+
+
+# ---- the payments the user approved, per browser tab
 class PaymentLedger:
-    """The last approved payment of each browser tab (memory only), so a later step of that same checkout knows what it belongs to."""
+    """The approved payments of each browser tab (memory only). Two things are kept apart: the tab's PAYING approval (the newest
+    payment, as long as it is still open: what a payment step or the PIN keypad belongs to; a cancel on its card empties it), and the
+    tab's payments waiting for or done with their receipt check (every payment of the task that paid there last, and of earlier tasks
+    only those whose check is still open and was not reported yet). A receipt is matched to a payment only by what identifies it.
+    An approval that was never pressed is no payment: it is not checked, and the next approval of the tab drops it."""
     KEEP = 1800.0
 
     def __init__(self, clock: Any = time.time):
         self.clock = clock
-        self._last: dict[str, ApprovedPayment] = {}
+        self._paid: dict[str, list[ApprovedPayment]] = {}
+        self._paying: dict[str, ApprovedPayment] = {}
 
     def record(self, p: ApprovedPayment) -> None:
-        self._last[p.owner] = p
+        kept = [q for q in self._paid.get(p.owner, []) if q.pressed and q.task_id is not None
+                and (q.task_id == p.task_id or (q.state != "closed" and not q.warned))]
+        self._paid[p.owner] = [*kept, p]
+        self._paying[p.owner] = p
 
-    def last(self, owner: str, host: str = "") -> ApprovedPayment | None:
-        p = self._last.get(owner)
-        if p is None or self.clock() - p.at > self.KEEP:
+    def every(self) -> list[ApprovedPayment]:
+        """Every payment still remembered, of every tab, oldest first."""
+        return sorted((p for ps in self._paid.values() for p in ps), key=lambda p: p.at)
+
+    def paying(self, owner: str, host: str = "") -> ApprovedPayment | None:
+        """The approval a payment step on this tab belongs to: the tab's newest payment while it is still open (not checked), within KEEP
+        and on this site; None once it was settled."""
+        p = self._paying.get(owner)
+        if p is None or p.state != "open" or self.clock() - p.at > self.KEEP:
             return None
         if host and not set(site_keys(host.lower())) & set(site_keys(p.host.lower())):
             return None
         return p
 
-    def forget(self, owner: str) -> None:
-        self._last.pop(owner, None)
+    def link(self, owner: str, review_id: str, *, replaces: str = "") -> None:
+        """checkout_review approved `review_id` on this tab: the payment its approval just recorded carries it; `replaces`: the same
+        order approved again (a changed total), so the payment of the replaced approval carries the new id."""
+        if replaces:
+            target = next((p for p in reversed(self._paid.get(owner) or []) if p.review_id == replaces), None)
+        else:
+            target = self._paying.get(owner)
+            target = target if target is not None and not target.review_id else None   # never re-label an older approval's payment
+            if target is not None:
+                target.pressed = False   # a new approval: not a payment until its press (pressed)
+        if target is not None:
+            target.review_id = review_id
+
+    def pressed(self, owner: str, review_id: str) -> None:
+        """checkout_submit is pressing the approval `review_id`: from now on its payment may have gone through, so it waits for its check."""
+        for p in self._paid.get(owner) or []:
+            if p.review_id == review_id:
+                p.pressed = True
+
+    def waits_later(self, owner: str, review_id: str) -> None:
+        """The press of approval `review_id` on this tab became unknown: its payment waits for the later checks (kept past KEEP, and no
+        "did not check" line at the end of the task)."""
+        for p in self._paid.get(owner) or []:
+            if review_id and p.review_id == review_id:
+                p.later = True
+
+    def receipt_of(self, owner: str, task_id: int | None, *, any_task: bool = False, review_id: str = "", order_no: str = "",
+                   host: str = "", fits: Callable[[ApprovedPayment], bool] = lambda p: False
+                   ) -> tuple[ApprovedPayment | None, str]:
+        """The payment a receipt check is about, chosen only by what identifies it, never by which came last: (payment, "") or
+        (None, "none" | "several"). Only pressed payments count (an approval alone is not a payment). A payment whose later checks follow
+        it counts past KEEP.
+        1. `review_id` (the approval of the press still waiting for its outcome): that payment of the tab, or none.
+        2. `order_no` already read for a payment of this task ON THE PAGE'S SITE (any spelling of the number): that payment.
+        3. This task's payments of the tab (`any_task`: a job's tab, every run of that job) within KEEP that wait for their check:
+           one -> it; several -> the one on the page's site whose approval `fits` the receipt's total, when exactly one does; else
+           none ("several": nothing is compared)."""
+        tab = [p for p in self._paid.get(owner) or [] if p.pressed and (p.later or self.clock() - p.at <= self.KEEP)]
+        mine = [p for p in tab if any_task or p.task_id == task_id]
+
+        def by_order() -> ApprovedPayment | None:
+            key = order_key(order_no)
+            same_site = [p for p in mine if host and set(site_keys(host.lower())) & set(site_keys(p.host.lower()))]
+            found = [p for p in same_site if key and order_key(p.order_no) == key]
+            return found[-1] if found else None
+        if review_id:
+            found = [p for p in tab if p.review_id == review_id]
+            return (found[-1], "") if found else (None, "none")
+        if (p := by_order()) is not None:
+            return p, ""
+        waiting = [p for p in mine if p.state == "open"]
+        if len(waiting) <= 1:
+            return (waiting[0], "") if waiting else (None, "none")
+        narrowed = [p for p in waiting if (not host or set(site_keys(host.lower())) & set(site_keys(p.host.lower()))) and fits(p)]
+        return (narrowed[0], "") if len(narrowed) == 1 else (None, "several")
+
+    def cancelled_on_card(self, p: ApprovedPayment) -> None:
+        """The user cancelled `p` on its payment card: nothing was paid. It is dropped, and the tab has no paying approval any more
+        (as before the list: nothing earlier counts as approved here)."""
+        self._drop(p)
+        self._paying.pop(p.owner, None)
+
+    def not_placed(self, p: ApprovedPayment) -> None:
+        """The press of `p` was recorded as not placed: nothing was paid, so no receipt check, no end-of-reply line, no payment step."""
+        self._drop(p)
+        if self._paying.get(p.owner) is p:
+            self._paying.pop(p.owner, None)
+
+    def _drop(self, p: ApprovedPayment) -> None:
+        self._paid[p.owner] = [q for q in self._paid.get(p.owner) or [] if q is not p]
 
     def unchecked(self, task_id: int | None) -> list[ApprovedPayment]:
-        """Payments of that task whose receipt purchase_result never closed, not yet warned about (none without a task)."""
+        """Pressed payments of that task whose receipt purchase_result never closed, not yet warned about and not followed by later
+        checks, oldest first (none without a task)."""
         if not task_id:
             return []
-        return [p for p in self._last.values() if p.state != "closed" and not p.warned and p.task_id == task_id]
+        return [p for p in self.every() if p.pressed and p.state != "closed" and not p.warned and not p.later and p.task_id == task_id]
+
+    def of_task(self, task_id: int | None) -> list[ApprovedPayment]:
+        """Every pressed payment of that task still remembered, checked or not, oldest first (none without a task)."""
+        if not task_id:
+            return []
+        return [p for p in self.every() if p.pressed and p.task_id == task_id]
 
 
 # ---------------------------------------------------------------- which way of paying went through on a site

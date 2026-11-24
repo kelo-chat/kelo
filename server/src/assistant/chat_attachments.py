@@ -5,7 +5,7 @@ The app uploads each file first (PUT /api/uploads/{name}), then sends the messag
 
     POST /api/talk | /api/turns  {"text": "photo.jpg 내용을 읽고 요약해줘.", "attachments": [{"path": "uploads/photo.jpg"}], "auto_text": true}
 
-- `attachments`: at most 10, each an upload of the agent's files ("uploads/<name>", as PUT /api/uploads answered); an unknown one is
+- `attachments`: each an upload of the agent's files ("uploads/<name>", as PUT /api/uploads answered); an unknown one is
   refused (422) before anything is stored.
 - `auto_text`: the text is the app's own "read and summarise" sentence (nothing was typed). It still goes to the agent (the names
   are how it finds the files); apps hide it and show only the attachments.
@@ -32,7 +32,6 @@ CREATE TABLE IF NOT EXISTS message_attachments (
     message_id INTEGER NOT NULL, idx INTEGER NOT NULL, name TEXT NOT NULL, path TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'file',
     mime TEXT NOT NULL DEFAULT '', size INTEGER NOT NULL DEFAULT 0, auto_text INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (message_id, idx));
 """
-MAX_PER_MESSAGE = 10
 THUMB_KINDS = ("image", "video")
 
 
@@ -49,8 +48,6 @@ class ChatAttachments:
 
     def check(self, paths: list[str]) -> list[dict[str, Any]]:
         """The uploads a message names, checked before it is stored: [{"name", "path", "kind", "mime", "size"}]."""
-        if len(paths) > MAX_PER_MESSAGE:
-            raise AttachmentError(f"at most {MAX_PER_MESSAGE} attachments per message")
         if paths and self.home is None:
             raise AttachmentError("this server keeps no files")
         out = []

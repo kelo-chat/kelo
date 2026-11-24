@@ -34,6 +34,7 @@
     <string name="device_send_now">Enviar agora</string>
     <string name="device_sending">Enviando…</string>
     <string name="device_send_failed">Não deu para enviar. Vou tentar de novo daqui a pouco.</string>
+    <string name="device_send_too_large">Grande demais para enviar de uma vez. Se o servidor Kelo não estiver atualizado, atualize-o.</string>
     <string name="device_off_failed">Desativado. O que ficou no servidor será apagado na próxima conexão.</string>
     <string name="device_denied">A permissão está desativada. Permita nas Configurações para ativar.</string>
     <string name="device_open_settings">Abrir Configurações</string>

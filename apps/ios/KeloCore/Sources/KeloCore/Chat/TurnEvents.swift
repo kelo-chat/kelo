@@ -417,9 +417,7 @@ public struct OrderItem: Equatable, Sendable {
         self.name = name; self.options = options; self.quantity = quantity; self.priceText = priceText
     }
 
-    /// Only entries with a name; at most `max` (a long cart is cut; the total still says it all).
-    public static let max = 20
-
+    /// Every entry with a name (a long cart is shown in full).
     static func parseList(_ e: JSON?) -> [OrderItem] {
         guard let arr = e?.arrayValue else { return [] }
         let items = arr.compactMap { v -> OrderItem? in
@@ -430,7 +428,7 @@ public struct OrderItem: Equatable, Sendable {
             return OrderItem(name: name, options: o.str("options").trimmingCharacters(in: .whitespacesAndNewlines),
                              quantity: Swift.max(1, o.int("quantity", 1)), priceText: o.str("price_text").trimmingCharacters(in: .whitespaces))
         }
-        return Array(items.prefix(max))
+        return items
     }
 }
 

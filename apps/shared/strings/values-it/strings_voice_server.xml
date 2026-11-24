@@ -14,6 +14,7 @@
     <string name="voice_server_offline">Impossibile raggiungere il tuo server Kelo per trascrivere.</string>
     <string name="voice_server_busy">Il tuo server Kelo sta elaborando un\'altra registrazione. Riprova tra poco.</string>
     <string name="voice_server_too_long">La registrazione è troppo lunga. Resta sotto i 2 minuti.</string>
+    <string name="voice_server_too_big">La registrazione era troppo grande per raggiungere il tuo server Kelo.</string>
     <string name="voice_page_title">Voce</string>
     <string name="voice_page_intro">La tua voce viene trascritta sul tuo server Kelo e il testo va nel campo. Niente viene inviato da solo.</string>
     <string name="voice_model_in_use">Modello vocale in uso</string>

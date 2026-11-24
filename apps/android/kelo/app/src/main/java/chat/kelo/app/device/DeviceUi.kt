@@ -315,6 +315,7 @@ private fun DeviceSheet(f: DeviceFeature, onClose: () -> Unit, onChanged: () -> 
 
             val busy = if (f == DeviceFeature.CALENDAR) calStatus.busy else status[f]?.busy == true
             val failed = if (f == DeviceFeature.CALENDAR) calStatus.failed else status[f]?.failed == true
+            val tooLarge = if (f == DeviceFeature.CALENDAR) calStatus.tooLarge else status[f]?.tooLarge == true
             when {
                 f == DeviceFeature.HEALTH && !HealthReader.available(context) -> {
                     ErrorText(stringResource(R.string.device_health_missing), small = true)
@@ -357,7 +358,7 @@ private fun DeviceSheet(f: DeviceFeature, onClose: () -> Unit, onChanged: () -> 
                             }
                         }
                     }
-                    if (failed && !busy) ErrorText(stringResource(R.string.device_send_failed), small = true)
+                    if (failed && !busy) ErrorText(stringResource(DeviceRules.failedText(tooLarge)), small = true)
                 }
                 offFailed -> ErrorText(stringResource(R.string.device_off_failed), small = true)
             }

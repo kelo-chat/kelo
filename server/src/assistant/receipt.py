@@ -2,8 +2,8 @@
 approved, and the cancel terms the page gives.
 
 Pure functions, no I/O. The owner's rules (2026-11-12): a higher total, another item, option or quantity than approved is a mismatch;
-a lower total is fine. A mismatch is undone at once only when cancelling is free right now (`Terms.free_now`); with a fee, or when
-that is not known, the owner decides.
+a lower total is fine. A mismatch is reported to the owner and never cancelled by Kelo (owner 2026-11-23); the cancel terms are read
+only to report them.
 """
 
 from __future__ import annotations

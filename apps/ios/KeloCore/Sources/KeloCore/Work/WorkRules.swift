@@ -201,6 +201,9 @@ public enum Timeline {
     public static func progress(_ worker: Worker) -> Double? {
         worker.maxSteps <= 0 ? nil : min(max(Double(worker.steps) / Double(worker.maxSteps), 0), 1)
     }
+
+    /// A job with a step limit shows its steps of the limit; a job with none (the server sends max_steps 0) shows its count alone.
+    public static func showsStepLimit(_ worker: Worker) -> Bool { worker.maxSteps > 0 }
 }
 
 /// What comes next: the schedules as an agenda, by the day of their next run.

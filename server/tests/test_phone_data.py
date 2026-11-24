@@ -3,6 +3,7 @@ the dialer, change its calendar): sealed per phone, replaced, wiped when turned 
 phone, which picks it up and says how it went."""
 
 import asyncio
+import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -233,3 +234,61 @@ async def test_the_phone_claims_its_tasks_and_reports_over_http(tmp_path):
         assert (await c.post(f"/api/phone/tasks/{task_id}/result", json={"ok": True, "outcome": "sent"}, headers=phone)).json() == {"ok": True}
         assert pd.task(task_id)["state"] == "done"
 
+
+async def test_every_contact_text_and_call_the_phone_sends_is_kept(tmp_path):
+    async with Running(app_for(tmp_path)) as srv, httpx.AsyncClient(base_url=srv.url) as c:
+        _, r = await add_phone(c, "Pixel")
+        phone = bearer(r.json()["token"])
+        contacts = [{"name": f"c{i}", "phones": [{"number": f"010{i:08d}", "label": "mobile"}]} for i in range(10001)]
+        r_c = await c.put("/api/phone/contacts", json={"device_name": "Pixel", "items": contacts}, headers=phone)
+        assert r_c.status_code == 200
+        assert r_c.json()["count"] == 10001
+        messages = [{"address": "010-1", "body": "x", "at": NOW - i, "box": "inbox"} for i in range(6001)]
+        r_m = await c.put("/api/phone/messages", json={"device_name": "Pixel", "items": messages}, headers=phone)
+        assert r_m.status_code == 200
+        assert r_m.json()["count"] == 6001
+        calls = [{"number": "010-1", "type": "missed", "at": NOW - i} for i in range(5001)]
+        r_cl = await c.put("/api/phone/call-log", json={"device_name": "Pixel", "items": calls}, headers=phone)
+        assert r_cl.status_code == 200
+        assert r_cl.json()["count"] == 5001
+
+
+async def test_contacts_texts_and_calls_over_the_old_size_caps_are_kept(tmp_path):
+    """Owner 2026-11-22 (Q-A2 = A): no size cap on what a phone sends of its contacts, texts and calls. Each body here is bigger
+    than the old per-kind cap (contacts 4 MB, texts 8 MB, calls 2 MB) and every item is kept."""
+    def body(items):
+        return json.dumps({"device_name": "Pixel", "items": items}, ensure_ascii=False).encode()
+
+    contacts = [{"name": f"c{i} " + "n" * 150, "phones": [{"number": f"010{i:08d}", "label": "mobile"}],
+                 "emails": [f"person{i}@example.com"], "org": "o" * 100} for i in range(15000)]
+    messages = [{"address": f"010{i:08d}", "body": "m" * 1500, "at": NOW - i, "box": "inbox"} for i in range(6000)]
+    calls = [{"number": f"010{i:08d}", "name": "k" * 100, "type": "missed", "at": NOW - i, "duration": 0} for i in range(12000)]
+    sends = [("contacts", body(contacts), 4_000_000, 15000), ("messages", body(messages), 8_000_000, 6000),
+             ("call-log", body(calls), 2_000_000, 12000)]
+    async with Running(app_for(tmp_path)) as srv, httpx.AsyncClient(base_url=srv.url, timeout=120) as c:
+        _, r = await add_phone(c, "Pixel")
+        phone = {**bearer(r.json()["token"]), "content-type": "application/json"}
+        for path, raw, old_cap, n in sends:
+            assert len(raw) > old_cap
+            got = await c.put(f"/api/phone/{path}", content=raw, headers=phone)
+            assert got.status_code == 200, (path, got.status_code, got.text[:200])
+            assert got.json()["count"] == n
+            assert (await c.get(f"/api/phone/{path}", headers=phone)).json()["count"] == n
+
+
+async def test_a_big_phone_body_without_a_valid_token_is_refused_before_it_is_read(tmp_path):
+    """Without a size cap only the token keeps a stranger from making the server take in a big body: the answer (401) comes while
+    almost all of the announced body is still unsent, so the server never waited for it, let alone held it."""
+    async with Running(app_for(tmp_path)) as srv:
+        for path in ("contacts", "messages", "call-log"):
+            for auth in (b"", b"Authorization: Bearer not-a-token\r\n"):
+                reader, writer = await asyncio.open_connection("127.0.0.1", srv.port)
+                try:
+                    writer.write(b"PUT /api/phone/" + path.encode() + b" HTTP/1.1\r\nHost: kelo\r\n" + auth +
+                                 b"Content-Type: application/json\r\nContent-Length: " + str(1 << 30).encode() + b"\r\n\r\n")
+                    writer.write(b'{"items": [' + b'{"name": "x"},' * 20000)   # a little of the announced gigabyte
+                    await writer.drain()
+                    status = await asyncio.wait_for(reader.readline(), 15)
+                    assert status.split(b" ")[1] == b"401", (path, auth, status)
+                finally:
+                    writer.close()

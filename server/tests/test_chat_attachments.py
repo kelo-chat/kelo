@@ -63,6 +63,22 @@ async def test_something_that_is_not_an_upload_is_refused_before_the_message_is_
         for bad in ("uploads/missing.jpg", "../s.db", "uploads/../../s.db", ".hidden"):
             r = await c.post("/api/turns", json={"text": "이거 봐", "attachments": [{"path": bad}]})
             assert r.status_code == 422, bad
-        r = await c.post("/api/turns", json={"text": "x", "attachments": [{"path": "uploads/a.jpg"}] * 11})
-        assert r.status_code == 422
         assert (await c.get("/api/messages")).json() == []
+
+
+async def test_a_message_takes_every_attachment_it_names(tmp_path):
+    async with Running(app_for(tmp_path)) as srv, httpx.AsyncClient(base_url=srv.url, headers=AUTH, timeout=30) as c:
+        attachments = []
+        for i in range(12):
+            name = f"f_{i}.pdf"
+            p = (await c.put(f"/api/uploads/{name}", content=b"%PDF-1.4\n%%EOF\n")).json()["path"]
+            attachments.append({"path": p})
+        r = await c.post("/api/turns", json={"text": "12 files", "attachments": attachments})
+        assert r.status_code == 200
+        tid = r.json()["id"]
+        await follow(c, tid)
+        msgs = (await c.get("/api/messages")).json()
+        user = [m for m in msgs if m["role"] == "user"][-1]
+        assert len(user["attachments"]) == 12
+        assert [a["name"] for a in user["attachments"]] == [f"f_{i}.pdf" for i in range(12)]
+

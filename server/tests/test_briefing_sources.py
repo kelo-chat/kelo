@@ -83,6 +83,9 @@ class FakeMail(Mail):
             raise MailError("the mail server refused the sign-in; ask the user to connect the mailbox again in the Connectors tab")
         return self.unread.get(account, [])
 
+    def cursor_at(self, account: str, ts: float):   # the Mailboxes router's form (briefing_sources.SelectedMail.unread_since asks it)
+        return Mail.cursor_at(ts)
+
     async def arrivals(self, account: str, cursor, kind: str = "inbox"):
         """What the proactive pass reads: whatever is scripted counts as arrived since the cursor (the cursor logic: test_mail_arrivals.py)."""
         self.asked.append(account)

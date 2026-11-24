@@ -162,7 +162,7 @@ async def test_a_running_job_and_a_reply_waiting_for_approval_are_stopped_before
         assert (await c.get("/api/approvals/pending")).json()["items"] == []
         assert (await c.get(f"/api/turns/{waiting}")).status_code == 404       # a phone cannot fetch the deleted reply again
         assert (await c.get(f"/api/workers/{job['id']}")).status_code == 404
-        assert app.state.workers._live == {} and app.state.workers._queue == []
+        assert app.state.workers._live == {}
         await asyncio.sleep(0.3)                                              # nothing comes back late (a handoff, a task, a note)
         assert (await c.get("/api/messages")).json() == []
         assert (await c.get("/api/tasks")).json()["items"] == []

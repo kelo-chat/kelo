@@ -34,6 +34,7 @@
     <string name="device_send_now">今すぐ送る</string>
     <string name="device_sending">送信中…</string>
     <string name="device_send_failed">送れませんでした。少ししたらもう一度送ります。</string>
+    <string name="device_send_too_large">一度に送るには大きすぎて送れませんでした。Kelo サーバーが最新でなければアップデートしてください。</string>
     <string name="device_off_failed">オフにしました。サーバーに残った内容は次に接続したときに削除します。</string>
     <string name="device_denied">許可がオフです。設定で許可するとオンにできます。</string>
     <string name="device_open_settings">設定を開く</string>

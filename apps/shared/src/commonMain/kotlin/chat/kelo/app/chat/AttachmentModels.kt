@@ -75,6 +75,11 @@ object AttachmentText {
     }
 }
 
+/** Which uploaded files go with the message being sent; the rest stay in the tray for the next one. [perMessage] null = all. */
+object TrayRules {
+    fun <T> toSend(ready: List<T>, perMessage: Int?): List<T> = if (perMessage == null) ready else ready.take(perMessage)
+}
+
 /** How a photo is made smaller before it is uploaded. */
 object ImageScale {
     const val MAX_EDGE = 2048

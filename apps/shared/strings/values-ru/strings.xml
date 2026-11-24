@@ -1245,6 +1245,7 @@
     <string name="work_job_line">%1$s · В фоне</string>
     <string name="work_task_in_background">В фоне</string>
     <string name="work_job_steps">Шаг %1$d из %2$d</string>
+    <string name="work_job_step_count">Шаг %1$d</string>
     <string name="work_job_needs_input">Ждёт вас</string>
     <string name="work_job_blocked">Застряла</string>
     <string name="work_job_interrupted">Прервана</string>

@@ -32,6 +32,7 @@ from .memory_types import (
     Window,
 )
 from .memory_upkeep import (
+    size_of,
     CAPS,
     LOOKBACK_SECONDS,
     MAX_LOOKBACK_SECONDS,
@@ -315,6 +316,8 @@ def reconcile_due(
     as_of: str,
     admitted_claims: list[Claim] | None = None,
     clock: Callable[[], float] | float | None = None,
+    *,
+    budget: int = MEMORY_BUDGET,
 ) -> bool:
     """Step 2: determine whether reconciliation is due."""
     # 1. Admitted claims this run
@@ -326,7 +329,7 @@ def reconcile_due(
         mem_text = home.read("MEMORY.md")
     except HomeError:
         mem_text = ""
-    if len(mem_text) > MEMORY_BUDGET:
+    if size_of("MEMORY.md", mem_text) > budget:
         return True
 
     try:

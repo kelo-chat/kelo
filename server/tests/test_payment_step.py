@@ -24,7 +24,7 @@ import pytest
 import segno
 
 from assistant.agent import ToolResult, current_approval, run_agent, ui_sink
-from assistant.payment_pins import PaymentLedger, PaymentPaths, PaymentPins, PinDeliveries, PinError, pin_site
+from assistant.payment_pins import ApprovedPayment, PaymentLedger, PaymentPaths, PaymentPins, PinDeliveries, PinError, pin_site
 from assistant.payment_steps import PaymentSteps, StepError
 from assistant.providers import Done, TextDelta, ToolCall
 from assistant.store import Store
@@ -386,6 +386,23 @@ async def test_cancel_means_no_payment(ctx):
     assert env.cards == ["confirm_purchase"]   # (a button's words no longer make its click ask; a checkout page refuses plain clicks)
 
 
+async def test_after_a_payment_is_cancelled_on_its_card_no_earlier_payment_opens_a_payment_step(ctx):
+    shop = Shop()
+    env = Env(await ctx.new_page(), shop)
+    env.ledger.record(ApprovedPayment(owner="owner", host="www.mugshop.example", summary="earlier mug", amount_text="12,000원", items=[],
+                                      pay_with="카드사 앱", at=time.time() - 60, amount=12000, currency="KRW", task_id=1))
+
+    def user(ev):
+        if ev["state"] == "waiting":
+            shop.app_ok = True
+            env.steps.answer(ev["step_id"], {"answer": "cancel"})
+    env.on_step = user
+    await env.run([*TO_PAY, ("payment_step_wait", {}), FINISH], allow=lambda req: req.name == "confirm_purchase")
+    assert "CANCELLED" in env.result("payment_step_wait").output
+    assert "no approved payment" in env.by_name["payment_step_wait"].validate({})
+    assert "no approved payment" in env.by_name["browser_pin_keypad_card"].validate({})
+
+
 async def test_step_needs_an_approved_payment_first(ctx):
     env = Env(await ctx.new_page(), Shop())
     await env.page.context.route("https://**/*", env.route)
@@ -525,7 +542,7 @@ async def run_grant(use_pin: bool, unattended: bool = True):
     t = tools["confirm_purchase"]
     assert t.auto_approve(ORDER) is True                    # the task's permission: no approval card
     out = await t.handler(ORDER)
-    return out, ui, asked, ledger.last("owner", "www.mugshop.example"), deliveries
+    return out, ui, asked, ledger.paying("owner", "www.mugshop.example"), deliveries
 
 
 async def test_task_run_gets_the_pin_only_when_allowed_and_only_through_the_phone():

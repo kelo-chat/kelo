@@ -573,6 +573,7 @@ class CallSession(
         for (lvl in levels) trail.push(lvl)
 
         speechGate.speaking = state.phase == CallSteps.Phase.SPEAKING
+        speechGate.maxMs = stt.view.value?.maxSeconds?.let { it * 1000 }
         val gateEvents = speechGate.feed(chunk)
         for (gev in gateEvents) {
             when (gev) {

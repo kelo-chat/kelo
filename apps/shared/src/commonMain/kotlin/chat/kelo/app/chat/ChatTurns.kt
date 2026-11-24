@@ -1,6 +1,7 @@
 package chat.kelo.app.chat
 
 import chat.kelo.app.core.ApiError
+import chat.kelo.app.upload.UploadLimits
 import java.util.TimeZone
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Job
@@ -61,22 +62,37 @@ internal class ChatTurns(
         sendNow(given, words, answers)
     }
 
+    private fun perMessage(): Int? {
+        val limits = runCatching { host.sessions.uploader().limitsNow() }.getOrNull() ?: return UploadLimits.OLD_SERVER_PER_MESSAGE
+        return limits.perMessage
+    }
+
     private fun sendNow(given: String?, words: AttachmentWords?, answers: List<ReplyAnswer>) {
         val s = host.state.value
         if (s.busy || s.secretAsk != null || s.consentAsk != null || (given == null && s.uploading)) return
-        val sending = if (given == null && words != null) s.ready.filter { it.stored != null } else emptyList()
+        val perMessage = perMessage()
+        val sending = if (given == null && words != null) TrayRules.toSend(s.ready.filter { it.stored != null }, perMessage) else emptyList()
+        val keep = s.ready.filter { it.stored != null }.map { it.id }.toSet() - sending.map { it.id }.toSet()
         val names = sending.mapNotNull { it.stored }
         val text = if (given != null) given.trim() else if (words != null) AttachmentText.compose(s.input, names, words) else s.input.trim()
         if (text.isEmpty()) return
         // the files go with the message (the server keeps them with it, chat_attachments.py); nothing typed = the app's own sentence
         val files = sending.map { a -> MessageFile(name = a.name, path = a.stored.orEmpty(), kind = if (a.image) "image" else "document") }
         start(text, fromComposer = given == null, tookAttachments = given == null && words != null, answers = answers, secrets = null,
-            files = files, autoText = files.isNotEmpty() && s.input.isBlank())
+            files = files, autoText = files.isNotEmpty() && s.input.isBlank(), keepInTray = keep)
     }
 
     /** The uploaded files waiting in the tray, as a message's files (a held-back message sent again takes them along). */
     fun trayFiles(took: Boolean): List<MessageFile> = if (!took) emptyList() else
-        host.state.value.ready.filter { it.stored != null }.map { a -> MessageFile(name = a.name, path = a.stored.orEmpty(), kind = if (a.image) "image" else "document") }
+        TrayRules.toSend(host.state.value.ready.filter { it.stored != null }, perMessage())
+            .map { a -> MessageFile(name = a.name, path = a.stored.orEmpty(), kind = if (a.image) "image" else "document") }
+
+    fun trayKeep(took: Boolean): Set<String> {
+        if (!took) return emptySet()
+        val ready = host.state.value.ready.filter { it.stored != null }
+        val sending = TrayRules.toSend(ready, perMessage())
+        return ready.map { it.id }.toSet() - sending.map { it.id }.toSet()
+    }
 
     /**
      * Starts the reply to [text]. [secrets] = [SecretGuard.ALLOW] only when the owner chose "Send as is" on the secret sheet. When
@@ -86,6 +102,7 @@ internal class ChatTurns(
     fun start(
         text: String, fromComposer: Boolean, tookAttachments: Boolean, answers: List<ReplyAnswer>, secrets: String?,
         files: List<MessageFile> = emptyList(), autoText: Boolean = false, call: String? = null, amend: Boolean = false,
+        keepInTray: Set<String> = emptySet(),
     ) {
         val api = runCatching { host.api() }.getOrNull() ?: return
         val before = host.state.value
@@ -93,7 +110,7 @@ internal class ChatTurns(
         host.state.update {
             it.copy(
                 input = if (fromComposer) "" else it.input,
-                attachments = if (tookAttachments) emptyList() else it.attachments,
+                attachments = if (tookAttachments) it.attachments.filter { a -> a.id in keepInTray } else it.attachments,
                 busy = true,
                 phase = Phase(PhaseKind.WAITING, since = host.now()),
                 items = it.items + ChatItem.Msg(bubble, mine = true, text = text, at = host.now(), files = files, autoText = autoText, fromCall = call != null, callId = call),
@@ -126,7 +143,7 @@ internal class ChatTurns(
                         st.copy(
                             items = st.items.filterNot { it.key == bubble },
                             input = if (fromComposer) before.input else st.input,
-                            attachments = if (tookAttachments) before.attachments + st.attachments else st.attachments,
+                            attachments = if (tookAttachments) before.attachments + st.attachments.filter { a -> before.attachments.none { it.id == a.id } } else st.attachments,
                             secretAsk = SecretAsk(
                                 held, text, answers, fromComposer, tookAttachments,
                                 composer = if (fromComposer) before.input else "",
@@ -144,7 +161,7 @@ internal class ChatTurns(
                         st.copy(
                             items = st.items.filterNot { it.key == bubble },
                             input = if (fromComposer) before.input else st.input,
-                            attachments = if (tookAttachments) before.attachments + st.attachments else st.attachments,
+                            attachments = if (tookAttachments) before.attachments + st.attachments.filter { a -> before.attachments.none { it.id == a.id } } else st.attachments,
                             consentAsk = ConsentAsk(consent, text, answers, fromComposer, tookAttachments, secrets),
                         )
                     }

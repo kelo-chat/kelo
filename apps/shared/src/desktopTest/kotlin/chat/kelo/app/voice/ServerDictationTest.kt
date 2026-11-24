@@ -5,6 +5,7 @@ import kotlin.math.sin
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DictationWayTest {
@@ -59,17 +60,21 @@ class RecordingStepsTest {
         assertEquals(RecordingSteps.Action.NONE, s.action)
     }
 
-    @Test fun autoStopAtTwoMinutes() {
-        assertEquals(RecordingSteps.MAX_MS, 120_000L)
-        val s = RecordingSteps.step(RecordingSteps.Phase.RECORDING, RecordingSteps.Event.Tick(RecordingSteps.MAX_MS))
-        assertEquals(RecordingSteps.Action.CLOSE_AND_SEND, s.action)
-        assertEquals(RecordingSteps.Phase.SENDING, s.phase)
-        val before = RecordingSteps.step(RecordingSteps.Phase.RECORDING, RecordingSteps.Event.Tick(RecordingSteps.MAX_MS - 1))
+    @Test fun aRecordingGoesOnPastTwoMinutesWhenTheServerStatesNoLimit() {
+        val s = RecordingSteps.step(RecordingSteps.Phase.RECORDING, RecordingSteps.Event.Tick(600_000L, null))
+        assertEquals(RecordingSteps.Action.NONE, s.action)
+    }
+
+    @Test fun anOlderServersLimitStillEndsTheRecording() {
+        val end = RecordingSteps.step(RecordingSteps.Phase.RECORDING, RecordingSteps.Event.Tick(120_000L, 120_000L))
+        assertEquals(RecordingSteps.Action.CLOSE_AND_SEND, end.action)
+        assertEquals(RecordingSteps.Phase.SENDING, end.phase)
+        val before = RecordingSteps.step(RecordingSteps.Phase.RECORDING, RecordingSteps.Event.Tick(119_999L, 120_000L))
         assertEquals(RecordingSteps.Action.NONE, before.action)
     }
 
-    @Test fun countdownStartsAtOneHundredTenSeconds() {
-        assertEquals(110_000L, RecordingSteps.COUNTDOWN_FROM_MS)
+    @Test fun countdownIsTenSeconds() {
+        assertEquals(10_000L, RecordingSteps.COUNTDOWN_MS)
     }
 
     @Test fun cancelWhileSendingDropsTheReply() {
@@ -159,6 +164,10 @@ class VoiceProblemTest {
         assertEquals(VoiceProblem.TOO_LONG, voiceProblem(413, "voice_too_long"))
         assertEquals(VoiceProblem.NOT_READY, voiceProblem(409, "voice_not_ready"))
     }
+    @Test fun `a 413 without the server's own code is a recording too large to reach the server`() {
+        assertEquals(VoiceProblem.TOO_BIG, voiceProblem(413, null))
+        assertEquals(VoiceProblem.TOO_BIG, voiceProblem(413, "request_too_large"))
+    }
     @Test fun runtimeProblemsAreFailed() {
         assertEquals(VoiceProblem.FAILED, voiceProblem(503, "voice_runtime_missing"))
         assertEquals(VoiceProblem.FAILED, voiceProblem(504, "voice_timeout"))
@@ -167,6 +176,17 @@ class VoiceProblemTest {
 }
 
 class VoiceViewJsonTest {
+    @Test fun aViewWithoutMaxSecondsHasNoLimit() {
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val textWithout = """{"state":"offered","declined":false,"model":null,"runtime":"ready"}"""
+        val v = json.decodeFromString(VoiceView.serializer(), textWithout)
+        assertNull(v.maxSeconds)
+
+        val textWith = """{"state":"offered","declined":false,"model":null,"max_seconds":120,"runtime":"ready"}"""
+        val vWith = json.decodeFromString(VoiceView.serializer(), textWith)
+        assertEquals(120, vWith.maxSeconds)
+    }
+
     @Test fun decodesTheServerShape() {
         val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
         val text = """{"state":"offered","declined":false,"recommended":{"id":"parakeet-tdt-v3","name":"Parakeet TDT 0.6B v3",

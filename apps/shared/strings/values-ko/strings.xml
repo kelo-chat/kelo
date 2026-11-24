@@ -1201,6 +1201,7 @@
     <string name="work_job_line">%1$s · 백그라운드</string>
     <string name="work_task_in_background">백그라운드에서 하는 중</string>
     <string name="work_job_steps">%1$d / %2$d 단계</string>
+    <string name="work_job_step_count">%1$d단계</string>
     <string name="work_job_needs_input">답을 기다림</string>
     <string name="work_job_blocked">막힘</string>
     <string name="work_job_interrupted">중단됨</string>

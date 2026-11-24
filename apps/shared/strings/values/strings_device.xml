@@ -40,6 +40,7 @@
     <string name="device_send_now">Send now</string>
     <string name="device_sending">Sending…</string>
     <string name="device_send_failed">Couldn\'t send. I\'ll try again in a bit.</string>
+    <string name="device_send_too_large">Too big to send in one go. If the Kelo server isn\'t up to date, update it.</string>
     <string name="device_off_failed">Turned off. What\'s left on the server is deleted next time it connects.</string>
     <string name="device_denied">Permission is off. Allow it in Settings to turn this on.</string>
     <string name="device_open_settings">Open Settings</string>

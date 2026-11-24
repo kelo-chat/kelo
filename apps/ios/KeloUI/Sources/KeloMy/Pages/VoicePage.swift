@@ -220,6 +220,7 @@ struct VoicePage: View {
         case .offline: return L(R.string.voice_server_offline)
         case .busy: return L(R.string.voice_server_busy)
         case .tooLong: return L(R.string.voice_server_too_long)
+        case .tooBig: return L(R.string.voice_server_too_big)
         case .notReady: return L(R.string.voice_server_download_failed)
         case .failed: return L(R.string.voice_dictation_failed)
         }

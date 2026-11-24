@@ -55,6 +55,7 @@ class Claim:
     valid_until: str | None = None
     supersedes: str | None = None
     secret: bool = False   # the extracting model's own judgement; a claim from model JSON is a secret unless it says exactly false
+    said_at: str = ""      # when the owner wrote the message the claim cites ("YYYY-MM-DD HH:MM", the owner's clock); the driver fills it
 
 
 @dataclass(slots=True)

@@ -1219,6 +1219,7 @@
     <string name="work_job_line">%1$s · Segundo plano</string>
     <string name="work_task_in_background">Em segundo plano</string>
     <string name="work_job_steps">Etapa %1$d de %2$d</string>
+    <string name="work_job_step_count">Passo %1$d</string>
     <string name="work_job_needs_input">Esperando você</string>
     <string name="work_job_blocked">Travada</string>
     <string name="work_job_interrupted">Interrompida</string>

@@ -34,6 +34,7 @@
     <string name="device_send_now">إرسال الآن</string>
     <string name="device_sending">جارٍ الإرسال…</string>
     <string name="device_send_failed">تعذّر الإرسال. سأحاول مجددًا بعد قليل.</string>
+    <string name="device_send_too_large">الحجم كبير جدًا لإرساله دفعة واحدة. إذا لم يكن خادم Kelo محدّثًا، فحدّثه.</string>
     <string name="device_off_failed">تم الإيقاف. يُحذف ما تبقى على الخادم عند الاتصال التالي.</string>
     <string name="device_denied">الإذن متوقف. اسمح به من الإعدادات لتفعيل هذه الميزة.</string>
     <string name="device_open_settings">فتح الإعدادات</string>

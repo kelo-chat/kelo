@@ -851,9 +851,7 @@ struct Composer: View {
                           placeholder: L(R.string.chat_input_placeholder),
                           onImages: { pictures in
                               // a picture pasted from the clipboard: the same way as one picked with "+"
-                              for data in pictures.prefix(10) {
-                                  model.attach(image: true, label: L(R.string.attach_photo)) { try PhotoPrep.prepare(data, display: nil) }
-                              }
+                              model.attachPictures(pictures, label: L(R.string.attach_photo))
                           })
                 .padding(.horizontal, 16).padding(.top, Self.fieldTop + ChatOverlayRules.fieldTopExtra(Self.fieldTop)).padding(.bottom, 4)
                 .frame(minHeight: 44)

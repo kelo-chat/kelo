@@ -11,8 +11,8 @@ How each provider says it (all end up as a ProviderError from the stream):
 
 A prepaid balance that ran out (is_balance: HTTP 402, or the provider's words for it) is not a timed limit: nothing resets it but a
 top-up. The owner is told plainly that the provider's balance ran out and needs topping up, with no reset time (none is estimated), and
-nothing is retried on a timer: background calls stay held until a call answers again (the owner's next chat message after the top-up
-clears it), and work that was waiting for the model stops with the same words instead of waiting.
+background calls stay held until a call answers again (the owner's next chat message after the top-up clears it), or at most MAX_HOLD,
+then one call is tried; work that was waiting for the model stops with the same words instead of waiting.
 
 Busy is not used up (2026-11-17, busy-429). A router or an API answers HTTP 429 when its upstream is crowded, often with no reset time;
 that is "busy", not a used-up window. Decided by structure only (is_limit_shape + the reset time, no words): a limit that is not a
@@ -58,7 +58,9 @@ BUSY_RETRIES = 3                        # a busy call that gave nothing yet is t
 BUSY_WAITS = (2.0, 5.0, 15.0)           # seconds before each retry when the provider gave no Retry-After
 BUSY_HOLD = 120.0                       # a busy hold: background calls wait this long, chat is never held
 BUSY_LADDER_AFTER = 3                   # busy holds in a row; the next one takes the used-up BACKOFF ladder (it may really be used up)
-MAX_HOLD = 8 * 86400.0                  # never hold longer than this (a weekly window and a day)
+MAX_HOLD = 86400.0                      # never hold longer than this: after a day one call is tried, and a still-used-up answer holds again (owner 2026-11-22)
+RESET_PLAUSIBLE = 8 * 86400.0           # an epoch in an error text this far ahead still counts as its reset time (a weekly window)
+LIMIT_WAIT_GIVE_UP = 8 * 86400.0        # work waiting for a usage reset gives up after this long (kept apart from the hold, owner Q2)
 DEFER_RECHECK = 1800.0                  # a background job that stepped aside looks again after at most this long
 WINDOWS_TTL = 600.0                     # seconds the /usage windows are reused
 CHAT_KINDS = frozenset({"chat"})        # the user's own replies: always tried
@@ -181,7 +183,7 @@ def reset_from_error(e: BaseException, now: float, tz_name: str | None = None) -
         return now + float(m.group(1))
     if m := _EPOCH.search(text):
         v = float(m.group(1))
-        if now - 3600 < v < now + MAX_HOLD:
+        if now - 3600 < v < now + RESET_PLAUSIBLE:
             return v
     if m := _ISO.search(text):
         try:
@@ -355,14 +357,22 @@ class QuotaGuard:
         if st.get("balance"):   # no reset is coming: no time in the words, only a top-up helps
             return QuotaExhausted(f"{provider}: the provider's balance has run out (top-up needed)" + (f": {st['why']}" if st.get("why") else ""),
                                   provider=provider, reset_at=None, until=float(st["until"]), balance=True)
-        reset = float(st["until"]) if st.get("known") else None
-        when = datetime.fromtimestamp(float(st["until"]), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        reset = float(st.get("reset", st["until"])) if st.get("known") else None
+        when = datetime.fromtimestamp(float(reset if reset is not None else st["until"]), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         what = ("steps aside for chat: the usage is nearly used up" if deferred else
                 "the AI model is busy" if st.get("busy") else "the AI model's usage limit is used up")
         cls = BusyExhausted if st.get("busy") else QuotaExhausted
         return cls(f"{provider}: {what} (until {when}{'' if st.get('known') else ', estimated'})"
                    + (f": {st['why']}" if st.get("why") else ""), provider=provider, reset_at=reset, until=float(st["until"]),
                    deferred=deferred)
+
+    def reset_of(self, provider: str) -> float | None:
+        """When the provider's usage comes back as the owner is told it: the real reset of a known limit (the hold itself may end
+        earlier, at MAX_HOLD, when one call is tried), else the hold's end."""
+        st = self.state(provider)
+        if not st or st["until"] <= self.clock():
+            return None
+        return float(st.get("reset", st["until"])) if st.get("known") else float(st["until"])
 
     def balance_out(self, provider: str) -> bool:
         """The provider is held because its prepaid balance ran out (until a call answers again)."""
@@ -475,9 +485,10 @@ class QuotaGuard:
             return self._exc(provider, st)
         hits = int(prev.get("hits") or 0) + 1
         known = reset is not None and reset > now
-        until = min((reset + RESET_MARGIN) if known else now + BACKOFF[min(hits, len(BACKOFF)) - 1], now + MAX_HOLD)
+        reset_at = (reset + RESET_MARGIN) if known else None   # the real reset: what the owner is told
+        until = min(reset_at, now + MAX_HOLD) if known else min(now + BACKOFF[min(hits, len(BACKOFF)) - 1], now + MAX_HOLD)
         st = {"until": until, "known": known, "hits": hits, "since": float(prev.get("since") or now), "why": str(e)[:200],
-              "busy_run": run}
+              "busy_run": run, **({"reset": reset_at} if known else {})}
         self.store.set_meta(META + provider, json.dumps(st, ensure_ascii=False))
         log.warning("model usage of %s is used up until %s (%s): %s", provider,
                     datetime.fromtimestamp(until, timezone.utc).isoformat(timespec="minutes"), "known" if known else "estimated",

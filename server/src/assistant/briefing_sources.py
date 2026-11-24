@@ -23,8 +23,8 @@ POST /api/briefing/sources/check  reads every account once now (what the briefin
 The agent's tool `briefing_sources` flips the same switches from the chat; it needs no approval card (it only narrows or restores
 what Kelo reads). The agent's tool `calendar_events` reads the same chosen calendars for the chat (all-day events included).
 Cost per account is bounded instead of the number of accounts: each calendar and mailbox is read at the same time within its own time
-limit (calendars.ACCOUNT_TIMEOUT, proactive.MAIL_ACCOUNT_TIMEOUT; the proactive pass reads every unread mail since its last look in
-each mailbox, with proactive.ARRIVALS_TIMEOUT); one
+limit (a calendar: calendars.ACCOUNT_TIMEOUT; a mailbox: proactive.ARRIVALS_TIMEOUT for what arrived since a point, the briefing's
+mail since its last card and the proactive pass's since its last look; proactive.MAIL_ACCOUNT_TIMEOUT for the settings check); one
 that runs over is skipped this time and shown as "slow".
 """
 
@@ -503,6 +503,12 @@ class SelectedMail:
             raise
         self.sources.report(f"mail:{account}", "ok")
         return got
+
+    async def unread_since(self, account: str, since: float) -> list[dict[str, Any]]:
+        """Every unread, non-bulk message of the inbox that arrived at or after `since`, newest first (arrivals() pages through all of
+        them). Raises like arrivals() when the mailbox fails or is too slow (recorded for the settings first)."""
+        got = await self.arrivals(account, self.sources.mail.cursor_at(account, since), "inbox")
+        return [m for m in reversed((got or {}).get("rows") or []) if not m.get("bulk")]
 
 
 class GroupIn(BaseModel):

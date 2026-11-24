@@ -34,6 +34,7 @@
     <string name="device_send_now">Nu versturen</string>
     <string name="device_sending">Versturen…</string>
     <string name="device_send_failed">Versturen mislukt. Ik probeer het zo opnieuw.</string>
+    <string name="device_send_too_large">Te groot om in één keer te versturen. Is de Kelo-server niet up-to-date, werk hem dan bij.</string>
     <string name="device_off_failed">Uitgezet. Wat nog op de server staat, wordt bij de volgende verbinding gewist.</string>
     <string name="device_denied">Toestemming staat uit. Sta het toe in Instellingen om dit aan te zetten.</string>
     <string name="device_open_settings">Instellingen openen</string>

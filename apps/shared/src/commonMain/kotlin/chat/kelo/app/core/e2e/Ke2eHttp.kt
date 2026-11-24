@@ -57,6 +57,8 @@ object Ke2eErrors {
     const val REPLAY = "e2e_replay"
     /** The status of an [UNSUPPORTED] answer made here */
     const val UNSUPPORTED_STATUS = 502
+    /** A plaintext 413 from the server's address: a proxy or tunnel on the way refused the request as too large. The app's own answer; nothing from that body is read. */
+    const val TOO_LARGE = chat.kelo.app.core.ApiError.CODE_TOO_LARGE
 }
 
 /**
@@ -143,6 +145,8 @@ class Ke2eInterceptor(
             onKeyChanged()
             return made(req, outer, 409, Ke2eErrors.KEY_CHANGED)
         }
+        // a proxy or tunnel on the way refused the body before the server saw it (Cloudflare's request-body limit): an error, nothing handed on
+        if (outer.code == 413) return made(req, outer, 413, Ke2eErrors.TOO_LARGE)
         // anything else in the clear from a pinned server: never handed on as an answer (5.5)
         return made(req, outer, Ke2eErrors.UNSUPPORTED_STATUS, Ke2eErrors.UNSUPPORTED)
     }

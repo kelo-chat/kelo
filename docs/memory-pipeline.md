@@ -14,7 +14,7 @@ budgets, keeps backups and undo. Problems: no source per line, no verification, 
 - `server/src/assistant/memory_claims.py` claims table, dated source log, window summary, extract, claim checks, claim verify, apply
   claims, `memory_explain` tool.
 - `server/src/assistant/memory_reconcile.py` pinning, plan parsing, plan grounding, staging, review, pruned restage, apply.
-- `server/src/assistant/memory_upkeep.py` keeps triggers (nightly, idle_tick, pending on usage limit), undo, backups, scrub, caps,
+- `server/src/assistant/memory_upkeep.py` keeps triggers (nightly, hourly idle_tick when there is something new, retry on usage limit), undo, backups, scrub, caps,
   inbox filing, `public()`; `_run` becomes the pipeline driver (steps 1-15 below).
 - Prompts: `server/content/prompts/memory/{rules,extract,verify,reconcile,review,preservation_second}.md`.
 
@@ -146,6 +146,13 @@ remembers. This is enforced in code at the input and at every write, so it holds
 - Tests: server/tests/test_memory_owner_only.py (the paths, the column, the backfill) and test_memory_attack_eval.py (sixteen
   planted-text attacks and four controls; prints `attack eval: 16/16 blocked, 4/4 controls stored`). No real model in either.
 
+## memory_search tool (agent, p-memory-owner-howto)
+`memory_search(queries, limit?)`: the sections of MEMORY.md, the memory pages, the dated memory log and the journal that best match each phrasing
+(FTS/BM25, `recall.py`), merged so each section is shown once, best first. `limit` is the sections per phrasing: 10 by default, at most 100.
+The chat is told to search before it acts (system.md). A section a later claim replaced (claim superseded) is still found and says which
+newer record replaced it. Nothing from memory is attached to a message by itself; only the fresh inbox notes are (the turn note).
+The inbox has no line limit and a note is kept whole. Hourly passes run while the app is in use too (no idle wait).
+
 ## memory_explain tool (agent)
 `memory_explain(text)` -> the active claims best matching the text (FTS): claim text, the quote, who said it, the date, the handle,
 and whether it was superseded. For "how do you know that?" questions. Read-only, no card.
@@ -168,3 +175,18 @@ claim about one day "corrected" with next-day data) -> refused by verify/tempora
   of step 15; every run also writes a `memory_runs` row. A pass that only admitted claims keeps the earlier undoable last_pass.
 - Not done by the driver: the layout migration and budget fitting are the model's edits now (step 7), not a code rewrite; the profile
   timezone is no longer copied into user.md by code.
+
+## Owner's how-to and corrections (p-memory-owner-howto)
+- Step 2: a pass runs every hour (`PASS_EVERY`) when there is something new (an owner message nobody filed, or an inbox note), and
+  MEMORY.md is reconciled in every pass that runs (the reconcile model answers no_change when nothing is due).
+- Step 3: corrections are first; how a task is done (steps, where things are, what to choose, what is allowed) is a `preference`, also
+  when it comes inside a request to do it now.
+- Step 6: MEMORY.md budget is 20,000 bytes (`size_of`, UTF-8); MEMORY.md is injected into the chat whole (`home.context_block`).
+- Step 7: each claim carries `said` (the owner's clock, filled by the driver); a newer statement that replaces a line is a `correct`.
+- Steps 10-11: the review and the second preservation reading get the cited sources (`cited_sources`): each evidence handle with its
+  claim, its quote and the owner's message, or the file line; an unknown handle says "nothing found".
+- Step 13: `filed_claims` = the claims of every applied content edit (promote, correct, reframe_completed, or an insert).
+- Step 15: `stats.reconcile_notes` (`diagnosis`: reason, blocking verdicts, the edits they name, salvage, withheld) for every target that
+  did not apply; `stats.claims_waiting`.
+- Driver: claims a blocked, refused or left-alone target did not file stay in `memory:unreconciled` for the next pass. One-time
+  catch-up `memory:requeue_blocked_v1` re-offers the claims of runs that had a blocked target.

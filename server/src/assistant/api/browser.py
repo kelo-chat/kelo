@@ -348,13 +348,14 @@ def router(ctx: AppContext) -> APIRouter:
                 closing_tabs.discard(key)
             elif await drop_view_tab(key):
                 closed.append(key)
+        closed.extend(await session.close_unclosed())      # pages whose close failed before: tried again on every pass
         for key in session.open_keys():
             why = tab_busy(key)
             if why:
                 if why in ("viewer", "control"):
                     session.touch(key)                       # the user looking at or holding a tab is using it
                 continue
-            if is_site_tab(key):                          # a watcher's site tab: stays between checks, closes when unused for a while
+            if is_site_tab(key):                          # a watcher's site tab left behind by a crash: closed when unused for a while
                 if session.idle_for(key) >= SITE_TAB_IDLE_SECONDS:
                     await session.close_tab(key)
                     closed.append(key)

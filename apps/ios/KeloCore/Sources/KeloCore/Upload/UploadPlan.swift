@@ -6,23 +6,35 @@ import Foundation
 /// The same table, the same rules and the same test vectors (apps/shared/test-vectors/upload-plan.json) are in the Android and desktop apps
 /// (apps/shared/.../upload/UploadPlan.kt).
 public struct UploadLimits: Sendable, Equatable {
+    public static let oldServerPerMessage = 10
     public var singleMax: Int64?
     public var partSize: Int64?
     public var imageMax: Int64
+    public var perMessage: Int?
 
-    public init(singleMax: Int64?, partSize: Int64?, imageMax: Int64) {
-        self.singleMax = singleMax; self.partSize = partSize; self.imageMax = imageMax
+    public init(singleMax: Int64?, partSize: Int64?, imageMax: Int64, perMessage: Int? = oldServerPerMessage) {
+        self.singleMax = singleMax; self.partSize = partSize; self.imageMax = imageMax; self.perMessage = perMessage
     }
 
     /// An old server (the limits route answers 404): one request up to 99 MB, no parts, photos up to 15 MB: as before parts existed.
-    public static let legacy = UploadLimits(singleMax: 99_000_000, partSize: nil, imageMax: 15_000_000)
+    public static let legacy = UploadLimits(singleMax: 99_000_000, partSize: nil, imageMax: 15_000_000, perMessage: oldServerPerMessage)
 
     /// The server's answer, or nil when it cannot be read (the caller then uses `legacy`).
     public init?(json: JSON) {
-        guard json.objectValue != nil, let image = json["image_max"]?.int64Value, image > 0 else { return nil }
+        guard let obj = json.objectValue, let image = json["image_max"]?.int64Value, image > 0 else { return nil }
         // an unreadable or non-positive size is "none", never a division by zero
         func number(_ key: String) -> Int64? { json[key]?.int64Value.flatMap { $0 > 0 ? $0 : nil } }
-        self.init(singleMax: number("single_max"), partSize: number("part_size"), imageMax: image)
+        let perMessage: Int?
+        if obj.keys.contains("attachments_per_message") {
+            if let val = json["attachments_per_message"], !val.isNull {
+                perMessage = val.int64Value.flatMap { $0 > 0 ? Int($0) : nil }
+            } else {
+                perMessage = nil
+            }
+        } else {
+            perMessage = Self.oldServerPerMessage
+        }
+        self.init(singleMax: number("single_max"), partSize: number("part_size"), imageMax: image, perMessage: perMessage)
     }
 }
 

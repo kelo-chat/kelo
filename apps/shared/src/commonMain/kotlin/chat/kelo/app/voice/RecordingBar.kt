@@ -72,7 +72,7 @@ import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.sqrt
 
-/** Where the words go when the owner ends a recording: the field (■, a pause, the 2-minute cap) or sent at once (↑). */
+/** Where the words go when the owner ends a recording: the field (■, a pause, an older server's limit) or sent at once (↑). */
 enum class AfterSpeech { FIELD, SEND }
 
 /** What the composer draws while the owner speaks. */
@@ -120,10 +120,10 @@ object RecordingBarRules {
 
     fun visibleBars(widthDp: Float): Int = ((widthDp + GAP_DP) / (DOT_DP + GAP_DP)).toInt().coerceAtLeast(0)
 
-    /** null before the countdown starts (1:50), else the whole seconds left until the 2-minute cap, never below 0. */
-    fun endsIn(elapsedMs: Long): Int? {
-        if (elapsedMs < RecordingSteps.COUNTDOWN_FROM_MS) return null
-        val left = RecordingSteps.MAX_MS - elapsedMs
+    /** null when maxMs == null or before countdown starts (last 10 s), else whole seconds left until cap, never below 0. */
+    fun endsIn(elapsedMs: Long, maxMs: Long?): Int? {
+        if (maxMs == null || elapsedMs < maxMs - RecordingSteps.COUNTDOWN_MS) return null
+        val left = maxMs - elapsedMs
         return if (left <= 0L) 0 else ((left + 999L) / 1000L).toInt()
     }
 

@@ -42,8 +42,9 @@ extension ChatModel {
         secretAsk = nil
         if busy { return }
         let files = trayFiles(a.tookAttachments)
+        let keep = trayKeep(a.tookAttachments)
         start(a.text, fromComposer: a.fromComposer, tookAttachments: a.tookAttachments, answers: a.answers, secrets: SecretGuard.allow,
-              files: files, autoText: !files.isEmpty && a.composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+              files: files, autoText: !files.isEmpty && a.composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, keepInTray: keep)
     }
 
     /// "Edit" (or the sheet dismissed): back to the composer with the text intact; a button's text is put there to be changed.
@@ -67,8 +68,9 @@ extension ChatModel {
                 self.consentAsk = nil
                 if !self.busy {
                     let files = self.trayFiles(a.tookAttachments)
+                    let keep = self.trayKeep(a.tookAttachments)
                     self.start(a.text, fromComposer: a.fromComposer, tookAttachments: a.tookAttachments, answers: a.answers, secrets: a.secrets,
-                               files: files, autoText: !files.isEmpty && self.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                               files: files, autoText: !files.isEmpty && self.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, keepInTray: keep)
                 }
             } catch {
                 self?.consentBusy = false

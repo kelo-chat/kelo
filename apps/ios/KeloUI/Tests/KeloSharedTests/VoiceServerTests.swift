@@ -35,6 +35,12 @@ struct VoiceServerTests {
         #expect(DictationWay.pick(view("ready", runtime: "missing"), phoneRecognizer: true) == .phone)
     }
 
+    @Test func aRefusalOnTheWayIsTooLargeNotTooLong() {
+        #expect(voiceProblem(httpStatus: 413, code: nil) == .tooBig)
+        #expect(voiceProblem(httpStatus: 413, code: "request_too_large") == .tooBig)
+        #expect(voiceProblem(httpStatus: 413, code: "voice_too_long") == .tooLong)
+    }
+
     @Test func problemsFromStatusCodes() {
         #expect(voiceProblem(httpStatus: nil, code: nil) == .offline)
         #expect(voiceProblem(httpStatus: 429, code: "voice_busy") == .busy)
@@ -68,12 +74,20 @@ struct VoiceServerTests {
         #expect(SoundBars.rms(loud, from: 0, to: loud.count) > 0.9)
     }
 
-    @Test func clockAndCountdownUseTwoMinutes() {
+    @Test func clockStillShowsMinutesAndSeconds() {
         #expect(RecordingClock.clock(0) == "0:00")
         #expect(RecordingClock.clock(12_400) == "0:12")
         #expect(RecordingClock.clock(120_000) == "2:00")
-        #expect(RecordingClock.countdownFromMs == 110_000)
-        #expect(RecordingClock.maxMs == 120_000)
+        #expect(RecordingClock.countdownMs == 10_000)
+    }
+
+    @Test func voiceViewDecodesWithoutMaxSeconds() throws {
+        let json = """
+        {"state":"ready","declined":false,"runtime":"ready"}
+        """
+        let v = try JSONDecoder().decode(VoiceView.self, from: Data(json.utf8))
+        #expect(v.state == "ready")
+        #expect(v.maxSeconds == nil)
     }
 
     @Test func voiceViewDecodesTheServerShape() throws {

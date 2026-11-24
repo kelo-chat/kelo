@@ -2,7 +2,8 @@
 
 `AuthGuard` is the one place every route's auth goes through (`Depends(guard.require_auth)` and the owner / master variants), the
 live-view WebSocket (auth_failed / auth_blocked) and POST /api/pair (throttle). KE2E (docs/security/e2e-and-phone-key.md 1.3)
-plugs in here: a device marked e2e-only is refused when its token arrives on plaintext /api/* (`check_transport`).
+plugs in here: a device marked e2e-only is refused when its token arrives on plaintext /api/* (`check_transport`). api/auth_first.py
+(AuthBeforeBody) runs a route's checks before its request body is read.
 """
 
 from __future__ import annotations
@@ -22,6 +23,8 @@ AUTH_FAIL_WINDOW = 60.0  # ...per this many seconds
 
 
 class AuthGuard:
+    PASSED = "kelo.auth_passed"   # scope key: this request's caller was checked and let in (api/auth_first.py may check before the body)
+
     def __init__(self, token: str, store: Any, note_use: Callable[[Request], None], review_mode: bool = False, link_sha256: str = ""):
         self.token = token
         self.review_mode = review_mode   # a review copy: its devices never get the "owner" side (operator settings, Keyguard, auto-pay)
@@ -60,12 +63,15 @@ class AuthGuard:
                                       "message": "this device talks to the server end to end only; update or pair the app again"})
 
     def require_auth(self, request: Request) -> None:
+        if request.scope.get(self.PASSED):        # already let in for this request (AuthBeforeBody ran the check before the body);
+            return                                # request.state (device_id, device_owner) lives in the scope and is still set
         recent, now = self.throttle(request)
         supplied = request.headers.get("authorization", "")
         scheme, _, value = supplied.partition(" ")
         request.state.device_id = None            # None = the master token (the owner's own tools); otherwise the signed-in device
         request.state.device_owner = False        # may this caller change server-wide settings: every signed-in device may (False only on a review copy)
         if scheme.lower() == "bearer" and secrets.compare_digest(value.encode(), self.token.encode()):
+            request.scope[self.PASSED] = True
             self.note_use(request)
             return
         device = self.store.device_for_token(value) if scheme.lower() == "bearer" and value else None
@@ -73,6 +79,7 @@ class AuthGuard:
             self.check_transport(request, device)
             request.state.device_id = device["id"]
             request.state.device_owner = not self.review_mode
+            request.scope[self.PASSED] = True
             self.note_use(request)
             return
         recent.append(now)

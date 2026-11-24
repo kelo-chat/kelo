@@ -24,7 +24,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -51,9 +51,12 @@ def request_origin(request: Request) -> str:
     return f"{proto}://{host}"
 
 
-def files_routers(get: Callable[[], Deliverables], public_url: str = "") -> tuple[APIRouter, APIRouter]:
-    """(routes that need the bearer token, the public share route). `get` returns the library or raises HTTPException(404)."""
-    api, public = APIRouter(), APIRouter()
+def files_routers(get: Callable[[], Deliverables], public_url: str = "", *,
+                  require_auth: Callable[..., Any]) -> tuple[APIRouter, APIRouter]:
+    """(routes that need the bearer token, the public share route). `get` returns the library or raises HTTPException(404).
+    `require_auth` is put on each route of the first router itself (not on include_router), so the route carries its sign-in
+    check and api/auth_first.py runs it before the body."""
+    api, public = APIRouter(dependencies=[Depends(require_auth)]), APIRouter()
 
     def missing(e: Exception) -> HTTPException:
         return HTTPException(404, str(e))

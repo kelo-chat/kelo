@@ -1059,6 +1059,7 @@
 "work_job_line" = "%1$s · 背景";
 "work_task_in_background" = "背景執行中";
 "work_job_steps" = "第 %1$d / %2$d 步";
+"work_job_step_count" = "第 %1$d 步";
 "work_job_needs_input" = "等你回應";
 "work_job_blocked" = "卡住了";
 "work_job_interrupted" = "已中斷";
@@ -1742,6 +1743,7 @@
 "device_send_now" = "立即傳送";
 "device_sending" = "正在傳送…";
 "device_send_failed" = "無法傳送，稍後會再試一次。";
+"device_send_too_large" = "內容太大，無法一次傳送。如果 Kelo 伺服器不是最新版本，請更新。";
 "device_off_failed" = "已關閉。伺服器上剩下的內容會在下次連線時刪除。";
 "device_denied" = "權限已關閉。在設定中允許後即可開啟。";
 "device_open_settings" = "開啟設定";
@@ -2544,6 +2546,7 @@
 "voice_server_offline" = "無法連線到 Kelo 伺服器，沒能轉換成文字。";
 "voice_server_busy" = "Kelo 伺服器正在處理另一段錄音，請稍後再試。";
 "voice_server_too_long" = "錄音太長了，請控制在 2 分鐘以內。";
+"voice_server_too_big" = "錄音太大，沒能傳到 Kelo 伺服器。";
 "voice_page_title" = "語音";
 "voice_page_intro" = "你的聲音會在 Kelo 伺服器上轉換成文字，文字放進輸入框。不會自動傳送。";
 "voice_model_in_use" = "正在使用的語音模型";

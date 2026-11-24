@@ -16,12 +16,13 @@ from typing import TYPE_CHECKING, Any
 
 from . import approval_edit
 from .activity import host_of, is_short_reply, rule_kind, task_title
-from .run_asks import RunAsks, purpose_body, purpose_lines
+from .run_asks import RunAsks, purpose_body, purpose_lines, said_key
 from .chat_views import view_wanted
 from .injection_watch import current as injection_watch_var
 from .privacy_guard import URL_TOOLS
 from .tools.browser import CHAT_CONTROL_WAIT_SECONDS, hold_patience
 from .reply_paths import ReplyPaths
+from .job_items import step_words
 from .reply_text import BOOKKEEPING, ReplyText
 from .scheduled_runs import PROMISE_ROUND_NOTE, PROMISE_WAIT_S, RunEvidence, promise_check_needed
 from .tool_roles import for_kind
@@ -42,9 +43,9 @@ if TYPE_CHECKING:   # only for annotations: TurnContext is create_app's own clas
     from .agent import Tool
     TurnContext = Any
 
-# a reply that ends with a payment whose receipt was never checked gets one more round, with this note (not the user's words)
-RECEIPT_NOTE = ("[Not from the user: you paid on {site} but did not check the order. Open the site's order/receipt page now and call "
-                "purchase_result with what it shows before you finish.]")
+# a reply that ends with a payment whose receipt was never checked gets one more round per such payment, with this note
+RECEIPT_NOTE = ("[Not from the user: you paid on {site} ({what}) but did not check that order. Open the site's order/receipt page now "
+                "and call purchase_result with what it shows before you finish.]")
 
 
 @dataclass(slots=True)
@@ -116,6 +117,8 @@ class Turn:
         self.thinking_text = ""            # the status_text that reasoning set (another status since then: not thinking any more)
         self.waiting = 0                   # approvals waiting for an answer right now
         self.handing = 0                   # human checks handed to the user right now (the reply is not stopped for want of a reader)
+        self.on_leave: Callable[[], bool] | None = None   # set for a reply whose work can go on in a background job when its reader leaves
+        self.leaving = False               # the reader left (sweep) and the reply hands its rest to a job at its next step
         self.final_status = ""             # done | failed | stopped, once it is over
         self.final_error = ""
         self.ended = asyncio.Event()
@@ -229,7 +232,8 @@ class TurnRegistry:
         return session is not None and (session.controlled_by(owner) is not None or bool(hub and hub.watching(owner)))
 
     def sweep(self) -> None:
-        """Stop replies that nobody is following any more, and forget old finished ones."""
+        """Stop replies that nobody is following any more (a chat reply with work under way hands it to a background job instead,
+        run_turn `leave_end`), and forget old finished ones."""
         s = _server()
         now = time.monotonic()
         for t in list(self.turns.values()):
@@ -237,6 +241,8 @@ class TurnRegistry:
                 if now - t.finished > s.TURN_KEEP_SECONDS:
                     self.turns.pop(t.id, None)
             elif now - t.touched > s.TURN_IDLE_SECONDS and not t.unattended and not t.handing and not self.looked_after(t.owner):
+                if t.on_leave is not None and t.on_leave():
+                    continue   # owner 2026-11-22 (Q-R3 c): its work goes on in a background job from its next step (run_turn `leave_now`)
                 self.cancel(t)
 
 
@@ -250,7 +256,8 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
     """Begin a reply in the background. Whoever is watching (a stream, or a phone asking again and again) reads it from the Turn.
     `context`: the stored conversation, built (and compacted when needed) for each model that runs the turn; `messages` is then
     only this turn's own message(s). Without it `messages` is sent as it is.
-    `tools_` / `max_steps`: another tool list and step budget than a chat turn's (a background job's run, workers.py).
+    `tools_` / `max_steps`: another tool list and step budget than a chat turn's (a background job's run, workers.py). A chat turn has
+    no step budget: the loop check watches it (agent/loop.py `stretch`).
     `tool_scope`: whose loaded tools this run shows and adds to (tools on demand, agent/toolbox.py): default "chat" for the
     conversation's own turns (chat, api, handoff, background), else the source ("schedule:<id>", "checklist", ...).
     `stream_wrap`: wraps this turn's stream function (the remembered checkout steps answer the model's requests themselves, buy_replay.py).
@@ -272,7 +279,6 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
     FALLBACK_REASON = S.FALLBACK_REASON
     GOAL_MARK = S.GOAL_MARK
     GRANT_REASONS = S.GRANT_REASONS
-    HANDOVER_JOB_MARGIN = S.HANDOVER_JOB_MARGIN
     HANDOVER_PER_SITE = S.HANDOVER_PER_SITE
     HANDOVER_RESOLVED_KEEP = S.HANDOVER_RESOLVED_KEEP
     HANDOVER_SECONDS = S.HANDOVER_SECONDS
@@ -285,6 +291,8 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
     REPEAT_NOTE = S.REPEAT_NOTE
     RepeatGuard = S.RepeatGuard
     STEP_LIMIT_BACKGROUND = S.STEP_LIMIT_BACKGROUND
+    LEFT_BACKGROUND = S.LEFT_BACKGROUND
+    LEFT_STOPPED = S.LEFT_STOPPED
     CONTINUE_JOB_TITLE = S.CONTINUE_JOB_TITLE
     STEP_LIMIT_CONTINUE = S.STEP_LIMIT_CONTINUE
     STEP_LIMIT_PROGRESS = S.STEP_LIMIT_PROGRESS
@@ -640,7 +648,7 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
             try:   # a payment of this task whose receipt was never checked against the approval: one plain line in the report
                 for paid in payment_ledger.unchecked(turn.task_id):
                     paid.warned = True
-                    line = i18n.t("Kelo did not check the order after paying at {site}; please look at the order yourself.", site=paid.host)
+                    line = i18n.t("Kelo did not check the order after paying {amount} at {site}; please look at the order yourself.", amount=paid.amount_text, site=paid.host)
                     await deliver({"type": "text", "text": "\n\n" + line})
                     if turn.quiet_end:   # no closing notice will carry it
                         activity.notify("purchase_unchecked", line[:120], paid.summary, task_id=turn.task_id, urgent=True)
@@ -794,7 +802,7 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
             except Exception:  # noqa: BLE001 - the card still works without the extra fields
                 extra = {}
         timeout = UNATTENDED_APPROVAL_SECONDS if turn.unattended else APPROVAL_TIMEOUT_SECONDS
-        notice_title = str(extra.pop("notice_title", "") or "")   # a card with its own notice title (purchase_result's wrong charge)
+        notice_title = str(extra.pop("notice_title", "") or "")   # a card with its own notice title
         notice_body = str(extra.pop("notice_body", "") or "")     # the notice's own text (a designed mail: its words, not the card's detail)
         if grant_check is not None and grant_check.reason:   # the task has a permission of this kind, but this step is outside it
             extra["lines"] = [{"label": i18n.t("Why it asks"), "value": i18n.t(GRANT_REASONS.get(grant_check.reason, grant_check.reason))},
@@ -805,8 +813,9 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
         if urgent:
             extra.update(urgent=True, missed=missed)
         issued_at = int(time.time())   # the moment the card is asked: a signed payment approval signs this (approval_sign.py)
-        if turn.unattended and (said := turn.asks.announce(turn.reason or turn.title, site or label)):   # one line before the run's first card
-            store.add_message("assistant", said)
+        # one line before the run's first card, only with the run's own recorded reason (a title is no reason); once per job
+        if turn.unattended and (said := turn.asks.announce(turn.reason, site or label)):
+            store.add_message("assistant", said, once_key=said_key(turn.worker_id, turn.task_id))
         event = {"type": "approval_request", "approval_id": approval_id, "id": req.id, "name": req.name, "arguments": req.arguments,
                  "detail": req.detail or readable_args(req.arguments), "lines": arg_lines(req.arguments), "label": label,
                  "ask": tool_labels.ask(req.name, req.arguments), "site": site, "commit": commit,
@@ -953,13 +962,7 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
         device = info.get("kind") == "device"   # the phone's live view (android_show, android/handover.py): the owner asked to look, no check
         if not device and (seen.get(site, 0) < 0 or seen.get(site, 0) >= HANDOVER_PER_SITE):
             return "repeat"   # skipped before, or solved twice already: never a loop of the same blocked page
-        timeout = HANDOVER_UNATTENDED_SECONDS if turn.unattended else HANDOVER_SECONDS
-        if turn.worker_id:
-            try:
-                if (row := workers._row(turn.worker_id)) is not None:
-                    timeout = max(60.0, min(timeout, float(row["deadline_at"]) - workers._clock() - HANDOVER_JOB_MARGIN))
-            except Exception:  # noqa: BLE001 - the plain timeout then
-                log.exception("could not read the job's deadline")
+        timeout = HANDOVER_UNATTENDED_SECONDS if turn.unattended else HANDOVER_SECONDS   # a job has no deadline: no clamp
         approval_id, fut = broker.create()
         turn.approvals.add(approval_id)
         where = site or i18n.t("The site")
@@ -1136,13 +1139,34 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
 
     limited: list[StepLimit] = []   # the pass used its step budget (agent/loop.py StepLimit: its progress decides what follows)
     used_browser = [False]
+    tooled = [False]   # a tool step ran in this reply: there is work a background job can carry on
+
+    def on_leave() -> bool:
+        """TurnRegistry.sweep found nobody following this reply: True when its work goes on in a background job (at its next step)."""
+        if turn.done or not tooled[0] or "delegate" not in by_name:
+            return False
+        turn.leaving = True
+        return True
+
+    def leave_now() -> bool:
+        """Asked by run_agent before each step: the reader left and has not come back since."""
+        if not turn.leaving:
+            return False
+        if time.monotonic() - turn.touched <= _server().TURN_IDLE_SECONDS:
+            turn.leaving = False   # the phone came back before the next step: the reply goes on in the chat
+            return False
+        return True
+
+    if turn.source == "chat" and not turn.unattended and not turn.worker_id and not max_steps:
+        turn.on_leave = on_leave
 
     async def run_once(prov_: str, model_: str, thread: list[dict[str, Any]], *, stall_ok: bool = False,
-                       first_pass_model: bool = False) -> tuple[dict[str, Any] | None, bool, bool]:
+                       first_pass_model: bool = False, may_leave: bool = True) -> tuple[dict[str, Any] | None, bool, bool]:
         """One pass of the agent loop; what it does streams to the client as it happens.
         Returns (its finish event, whether it wrote an answer, whether it did anything at all).
         With `stall_ok`, a pass that is going in circles through read-only tools (it repeats a call it already made, before
-        writing anything or changing anything) is cut short: the caller can start over instead of waiting for it to give up."""
+        writing anything or changing anything) is cut short: the caller can start over instead of waiting for it to give up.
+        `may_leave`: False for a round that finishes the reply's own business (the receipt round): the reader leaving does not cut it."""
         nonlocal committed
         done_event: dict[str, Any] | None = None
         answered = acted = False
@@ -1180,11 +1204,13 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
             ack_task = asyncio.create_task(ack_timer())
 
         agen = run_agent(prov_, model_, thread, turn_tools, approve=approve, approve_many=approve_many,
-                         max_steps=max_steps or settings.max_steps, stream_fn=stream_fn,
+                         max_steps=max_steps or 0, stretch=None if max_steps else workers.limits.stretch("general"), stream_fn=stream_fn,
+                         leave=leave_now if may_leave and turn.on_leave is not None else None,
                          request_extra=effort_args(prov_, model_), measure=measured,
                          context_window=window_for(prov_, model_).context, compact_at=settings.compact_at,
                          compact=context.compact_in_turn if built else None, toolbox=toolbox,
-                         extra_steps=task_grants.step_bonus, wrap_up=not turn.worker_id, gate=permission_gate, done_once=done_once, **key_args(prov_))
+                         extra_steps=task_grants.step_bonus if max_steps else None, wrap_up=not turn.worker_id, gate=permission_gate,
+                         done_once=done_once, **key_args(prov_))
         try:
             async for ev in agen:
                 if isinstance(ev, AgentDone):
@@ -1206,6 +1232,7 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
                     await maybe_ack()
                     acted = True
                     used_browser[0] = used_browser[0] or ev.name.startswith("browser_")
+                    tooled[0] = True
                     if (tool := by_name.get(ev.name)) is not None and not tool.read_only:
                         committed = True
                 if (isinstance(ev, ToolResult) and not ev.is_error and (src := getattr(by_name.get(ev.name), "source", ""))
@@ -1279,20 +1306,21 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
             return thread, await run_once(prov_, model_, thread, stall_ok=True, first_pass_model=True)
 
     async def receipt_rounds(prov_: str, model_: str, thread: list[dict[str, Any]]) -> dict[str, Any] | None:
-        """Before the reply ends with a payment whose receipt no purchase_result closed: one more round, with a note to open the
-        order page now. Once per payment; what is still unchecked after that is said at the end (finish). Returns that round's
-        finish event (None: no round was made)."""
+        """Before the reply ends with a payment whose receipt no purchase_result closed: one more round per such payment, with a note
+        that names it. Once per payment; what is still unchecked after that is said at the end (finish). Returns that round's
+        finish event (None: no round was made). It runs before anything of the reply is handed on (pump): the payment is checked by
+        the reply that made it, never by the reply and a job, and a reader who left does not cut the check."""
         if payment_ledger is None:
             return None
         last: dict[str, Any] | None = None
         while due := [p for p in payment_ledger.unchecked(turn.task_id) if not p.asked_receipt]:
-            for p in due:
-                p.asked_receipt = True
-            note = RECEIPT_NOTE.format(site=", ".join(dict.fromkeys(p.host for p in due)))
+            p = due[0]   # one payment per round, oldest first: the note names it (purchase_result finds it by what the receipt shows)
+            p.asked_receipt = True
+            note = RECEIPT_NOTE.format(site=p.host, what=f"{p.amount_text} for {p.summary or 'the order'}")
             if toolbox is not None and "purchase_result" in by_name:
                 toolbox.activate(["purchase_result"], by_name)   # the receipt check is shown in this round, whatever loaded before
             try:
-                done_event, _, _ = await run_once(prov_, model_, [*thread, {"role": "system", "content": note}])
+                done_event, _, _ = await run_once(prov_, model_, [*thread, {"role": "system", "content": note}], may_leave=False)
             except Exception:  # noqa: BLE001 - the reply already said its words; the end says what is still unchecked
                 log.exception("the receipt round of turn %s failed", turn.id)
                 break
@@ -1373,15 +1401,21 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
                         # Reasoning only / nothing: typically the model asked for a shell the CLI refuses to give it.
                         # Tell it once what it has and try again before treating the model as failed.
                         done_event, answered, acted = await run_once(prov_, model_, [*thread, {"role": "system", "content": EMPTY_REPLY_NUDGE}])
-                    if acted and not answered and not committed:
+                    if acted and not answered and not committed and not any(x.left for x in limited):   # a reply that stopped because its reader left is not "only looked around"
                         # It only looked around (files, lists) and never acted or answered, and nothing was changed: some models
                         # do this under a very long prompt. Start the turn again under the short rules.
                         await put({"type": "retry", "reason": "the model only looked around"})
                         done_event, answered, _ = await run_once(prov_, model_, short_thread(thread))
                     if not acted:
                         raise RuntimeError("the model returned an empty reply")
+                    receipt_done = False
                     if limited and not turn.worker_id:
-                        await step_limit_end(limited[-1], thread, answered)
+                        end = limited[-1]   # the main pass's own end (the receipt round may add a StepLimit of its own)
+                        # the reply's own payment is checked first, by the reply (its tab and its record; a job could not close it):
+                        # the rest goes on afterwards, and nothing of the reply runs after a hand-off
+                        done_event = await receipt_rounds(prov_, model_, thread) or done_event
+                        receipt_done = True
+                        await step_limit_end(end, thread, answered)
                     elif not answered:
                         if i + 1 < len(attempts) and not committed:
                             raise RuntimeError("the model used tools but gave no answer")   # the fallback model may answer
@@ -1389,7 +1423,8 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
                         # never a blank screen or an error code
                         await put({"type": "text", "text": i18n.t(NO_ANSWER_LINE)})
                         await offer_continue_button()
-                    done_event = await receipt_rounds(prov_, model_, thread) or done_event
+                    if not receipt_done:
+                        done_event = await receipt_rounds(prov_, model_, thread) or done_event
                     if done_event and answered and not limited:   # a promised later action nothing set up: set it up now (promise_round)
                         done_event = await promise_round(prov_, model_, thread) or done_event
                     if done_event:
@@ -1438,14 +1473,74 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
         pending_replies[turn.id] = (continue_buttons(label), None)
         await put({"type": "replies", "questions": continue_buttons(label), "goal_id": None})
 
+    def paid_words() -> str:
+        """The payments this task's reply made, for the job that takes over the rest (none without a ledger or a task)."""
+        if payment_ledger is None or not turn.task_id:
+            return ""
+        return "; ".join(f"{p.amount_text} at {p.host} for {p.summary or 'the order'} ("
+                         + ("its receipt was checked" if p.state == "closed" else
+                            "its receipt check did not finish; the user is told to look at the order")
+                         + ")" for p in payment_ledger.of_task(turn.task_id))
+
+    async def leave_end(ev: StepLimit, thread: list[dict[str, Any]]) -> None:
+        """The reader left while the reply was still working (owner 2026-11-22, Q-R3 c): the rest goes to a background job, with the
+        request, what the reply wrote and the steps it already did; the job works under this reply's permissions (turn_workers.delegated)
+        and its report comes back as any job's. An open job of this reply gets the rest instead (never a second job). When no job can
+        take it, the reply stops as a reply nobody follows always did, with one line that says so. The reply's own payments were
+        checked before this (pump) and are named to the job."""
+        asked = next((m["content"] for m in reversed(thread) if m.get("role") == "user" and isinstance(m.get("content"), str)), "")
+        said = "".join(answer).strip()[-2000:]
+        steps = ""
+        if done_once is not None and turn.task_id:
+            try:
+                steps = "; ".join(step_words(r) for r in done_once.ledger.of_task(turn.task_id, "done"))
+            except Exception:  # noqa: BLE001 - the job checks on the site instead
+                log.exception("could not read the steps reply %s already did", turn.id)
+        rest = (f"The user left the chat while the chat reply was still working on this request, so this job does the rest. The user "
+                f"asked:\n{asked[:4000]}\n\nWhat the chat reply already wrote:\n{said or '(it wrote nothing)'}\n\n"
+                "Do the items that are left, one after another; do not redo finished ones. Check what is already done before you act "
+                "when you are not sure. The permission the user gave for this task holds in this job too.")
+        parts = ([f"steps the chat reply already did, from the server's record (each went through; do not do them again): {steps}"]
+                 if steps else [])
+        if paid := paid_words():
+            parts.append(f"payments the chat reply already made (never pay for them again): {paid}")
+        done_note = f"[Not from the user: {'. '.join(parts)}.]" if parts else ""
+        job = ""
+        existing = workers.open_job_for(turn.id, turn.task_id, turn.owner or "", turn.jobs)
+        if existing is not None:
+            workers.message(existing["id"], f"[Not from the user: {rest}]" + (f" {done_note}" if done_note else ""))
+            job = existing["id"]
+        else:
+            try:
+                started = await workers.start_job({"task": rest, "title": i18n.t(CONTINUE_JOB_TITLE, request=title_from(asked, 40)),
+                                                   "kind": "browser" if used_browser[0] and session is not None else "general"})
+            except Exception:  # noqa: BLE001 - no job runs (start_job raises only before it starts): the reply stops
+                log.exception("could not hand the rest of reply %s to a job", turn.id)
+                started = None
+            if started is not None and started.wid:
+                job = started.wid
+                if done_note:
+                    workers.message(job, done_note)
+        if not job:   # nobody took it: the reply stops as one nobody follows always did, and says why in one line
+            await put({"type": "text", "text": ("\n\n" if "".join(answer).strip() else "") + i18n.t(LEFT_STOPPED)})
+            raise asyncio.CancelledError()   # the stop of TurnRegistry.sweep, here at once (cancel() alone lets the reply's done event through)
+        await put({"type": "step_limit", "steps": ev.steps, "progress": ev.progress, "next": "background", "job_id": job, "reason": "left"})
+        await put({"type": "text", "text": ("\n\n" if "".join(answer).strip() else "") + i18n.t(LEFT_BACKGROUND)})
+
     async def step_limit_end(ev: StepLimit, thread: list[dict[str, Any]], answered: bool) -> None:
         """A chat reply used its step budget. Work that was moving (new results, new items done) is never just dropped: the rest goes
         to a background job that carries on in chunks (it keeps this task's permissions) and the user is told so. A reply that went
-        in circles stops with a plain line and a Continue button."""
+        in circles stops with a plain line and a Continue button. A job that carries on is told the payments the reply made, as a new one is (a paused job is not woken for it)."""
+        if ev.left:
+            await leave_end(ev, thread)
+            return
         nxt, job = "continue", ""
         existing = workers.open_job_for(turn.id, turn.task_id, turn.owner or "", turn.jobs) if turn.source != "handoff" else None
         if existing is not None and ev.progress >= STEP_LIMIT_PROGRESS:
             nxt, job = "background", existing["id"]   # a job of this reply (or on its tab or phone) carries on: never a second one
+            if existing["status"] == "running" and (paid_line := paid_words()):
+                # told what the reply paid, as a new job is (and as leave_end tells an open one); a job that waits for the owner is not woken for it
+                workers.message(job, f"[Not from the user: payments the chat reply already made (never pay for them again): {paid_line}.]")
         elif ev.progress >= STEP_LIMIT_PROGRESS and "delegate" in by_name and turn.source != "handoff":
             asked = next((m["content"] for m in reversed(thread) if m.get("role") == "user" and isinstance(m.get("content"), str)), "")
             said = "".join(answer).strip()[-2000:]
@@ -1453,14 +1548,16 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
                     f"What the chat reply already did, in its own words:\n{said or '(it wrote nothing)'}\n\n"
                     "Do the items that are left, one after another; do not redo finished ones. Check what is already done before you "
                     "act when you are not sure. The permission the user gave for this task holds in this job too.")
+            if paid_line := paid_words():
+                task += f"\n\nPayments the chat reply already made (never pay for them again): {paid_line}."
             try:
-                out = await workers.delegate({"task": task, "title": i18n.t(CONTINUE_JOB_TITLE, request=title_from(asked, 40)),
-                                              "kind": "browser" if used_browser[0] and session is not None else "general"})
-            except Exception:  # noqa: BLE001 - then the Continue button
+                started = await workers.start_job({"task": task, "title": i18n.t(CONTINUE_JOB_TITLE, request=title_from(asked, 40)),
+                                                   "kind": "browser" if used_browser[0] and session is not None else "general"})
+            except Exception:  # noqa: BLE001 - no job runs: the Continue button
                 log.exception("could not hand the rest of the reply to a job")
-                out = "Error"
-            if not out.startswith("Error"):
-                nxt, job = "background", (re.search(r"\(job (w[0-9a-f]+)", out) or [None, ""])[1]
+                started = None
+            if started is not None and started.wid:
+                nxt, job = "background", started.wid
         elif ev.progress < STEP_LIMIT_PROGRESS:
             nxt = "stopped"
         await put({"type": "step_limit", "steps": ev.steps, "progress": ev.progress, "next": nxt, **({"job_id": job} if job else {})})

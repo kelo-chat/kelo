@@ -1194,6 +1194,7 @@
     <string name="work_job_line">%1$s · Achtergrond</string>
     <string name="work_task_in_background">Op de achtergrond</string>
     <string name="work_job_steps">Stap %1$d van %2$d</string>
+    <string name="work_job_step_count">Stap %1$d</string>
     <string name="work_job_needs_input">Wacht op jou</string>
     <string name="work_job_blocked">Vast</string>
     <string name="work_job_interrupted">Onderbroken</string>

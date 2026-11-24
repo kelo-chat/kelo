@@ -19,6 +19,8 @@ class FileUploader(
     /** Where a file of unknown size is copied to learn its size: null = the system's temp directory (Android: the app's own cache). */
     private val tempDir: File? = null,
 ) {
+    fun limitsNow(): UploadLimits? = limits.knownNow()
+
     /**
      * Uploads [open]'s bytes as [name]; [size] is their number (-1: not known, the stream is then copied to a temp file first, which
      * is deleted afterwards). [onProgress] gets (sent, total). Returns the stored path the server reports.

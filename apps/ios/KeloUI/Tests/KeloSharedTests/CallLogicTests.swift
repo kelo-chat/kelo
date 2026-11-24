@@ -590,20 +590,33 @@ import KeloCore
         #expect(ev2 == [.started])
     }
 
-    @Test func sixtyOneSecondsOfToneEndsAt60S() {
+    @Test func aLongTurnIsNotCutAtSixtySeconds() {
         let gate = SpeechGate()
         var events: [SpeechGate.Out] = []
         let chunk1s = tone(ms: 1000)
-        for _ in 0..<61 {
-            events.append(contentsOf: gate.feed(chunk1s))
-        }
-        #expect(events.contains(.started))
+        for _ in 0..<90 { events.append(contentsOf: gate.feed(chunk1s)) }
+        #expect(events == [.started])                                  // nothing ends while the owner speaks
+        events.append(contentsOf: gate.feed(silence(ms: 1500)))
         let ended = events.compactMap { ev -> Data? in
             if case .ended(let d) = ev { return d }
             return nil
         }
         #expect(ended.count == 1)
-        #expect(ended[0].count == 60 * 16000 * 2)
+        #expect((ended.first?.count ?? 0) >= 90 * 16000 * 2)
+    }
+
+    @Test func anOlderServersLimitStillEndsTheTurn() {
+        let gate = SpeechGate()
+        gate.maxMs = 120_000
+        var events: [SpeechGate.Out] = []
+        let chunk1s = tone(ms: 1000)
+        for _ in 0..<121 { events.append(contentsOf: gate.feed(chunk1s)) }
+        let ended = events.compactMap { ev -> Data? in
+            if case .ended(let d) = ev { return d }
+            return nil
+        }
+        #expect(ended.count == 1)
+        #expect(ended.first?.count == 120 * 16000 * 2)
     }
 
     @Test func oddChunkSizesGiveTheSameResultAs640() {

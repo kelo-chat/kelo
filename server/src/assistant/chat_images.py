@@ -38,7 +38,6 @@ CREATE INDEX IF NOT EXISTS chat_images_message ON chat_images(message_id);
 """
 MAX_WIDTH = 1280
 MAX_BYTES = 900_000
-PER_TURN = 6
 MAX_CARD_PICTURES = 6              # card pictures of one question
 MAX_URL_BYTES = 10 * 1024 * 1024   # a picture from a web address (show_picture url=)
 CARD_SIDE = 480                    # a choice card's thumbnail: the longest side, JPEG 80
@@ -234,8 +233,8 @@ class ChatImages:
 
     async def card_pictures(self, turn_id: str, urls: list[str], fetcher: Any = None) -> list[dict[str, Any] | None]:
         """Thumbnails for the pictures of one question's choice cards: each address is fetched like show_picture's (https, public host
-        only, 10 MB), all at once under CARD_DEADLINE seconds in total, and stored as chat images of this turn that do not count toward
-        PER_TURN and are not shown as the message's pictures (only the card carries them). One entry per address: the stored
+        only, 10 MB), all at once under CARD_DEADLINE seconds in total, and stored as chat images of this turn that are not shown as
+        the message's pictures (only the card carries them). One entry per address: the stored
         picture (public(): id, url, width, height) or None when it could not be had."""
         import asyncio
 
@@ -292,8 +291,6 @@ class ChatImages:
             name, url = str(a.get("name") or "").strip(), str(a.get("url") or "").strip()
             if bool(name) == bool(url):
                 return "Error: give name or url (exactly one of them)."
-            if self.count_for(tid) >= PER_TURN:
-                return f"Error: at most {PER_TURN} pictures in one reply."
             if url:
                 raw = await fetch_picture(url, fetcher or netguard_fetch)
                 if isinstance(raw, str):
@@ -333,8 +330,6 @@ class ChatImages:
             tid = str(turn.get("turn_id") or "")
             if not tid:
                 return "Error: a screenshot can only go into a chat reply."
-            if self.count_for(tid) >= PER_TURN:
-                return f"Error: at most {PER_TURN} screenshots in one reply."
             jpeg, w, h, problem = await grab(str(a.get("selector") or "").strip())
             if jpeg is None:
                 return f"Error: {problem}"

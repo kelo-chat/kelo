@@ -94,7 +94,7 @@ async def test_offered_for_a_supported_language_until_answered(tmp_path):
     async with http(app) as c:
         v = (await c.get("/api/voice", params={"lang": "ko"})).json()
         assert v["state"] == "offered" and v["recommended"]["id"] == vm.SENSE_ID
-        assert v["runtime"] == "ready" and v["max_seconds"] == 120
+        assert v["runtime"] == "ready" and "max_seconds" not in v
         assert len(v["models"]) == 2
         assert (await c.post("/api/voice/decline")).json()["state"] == "off"
         assert (await c.get("/api/voice", params={"lang": "ko"})).json()["declined"] is True
@@ -189,30 +189,49 @@ async def test_zh_hant_owner_gets_traditional_text(tmp_path):
     assert client.calls[0][1] is None   # automatic detection (no hint); the converter still gives Traditional characters
 
 
-async def test_too_long_and_wrong_format_are_refused(tmp_path):
+async def test_the_view_states_no_recording_limit(tmp_path):
+    app, *_ = build(tmp_path)
+    async with http(app) as c:
+        v = (await c.get("/api/voice")).json()
+        assert "max_seconds" not in v
+
+
+async def test_wrong_format_is_refused(tmp_path):
     dl = FakeDownloader()
     dl.ready_ids.add(vm.SENSE_ID)
     app, *_ = build(tmp_path, downloader=dl, meta={"voice_model": vm.SENSE_ID})
     async with http(app) as c:
-        assert (await c.post("/api/voice/transcribe", content=wav(125.5))).status_code == 413
         assert (await c.post("/api/voice/transcribe", content=wav(1.0, rate=44100))).status_code == 415
         assert (await c.post("/api/voice/transcribe", content=wav(1.0, channels=2))).status_code == 415
         assert (await c.post("/api/voice/transcribe", content=b"not a wav")).status_code == 415
 
 
-async def test_oversize_body_is_refused_without_reading_it_all(tmp_path):
+async def test_a_recording_longer_than_two_minutes_is_turned_into_text(tmp_path):
     dl = FakeDownloader()
     dl.ready_ids.add(vm.SENSE_ID)
-    app, *_ = build(tmp_path, downloader=dl, meta={"voice_model": vm.SENSE_ID})
-    big = b"\x00" * (voice_mod.MAX_BODY + 100_000)
+    client = FakeClient()
+    app, *_ = build(tmp_path, downloader=dl, client=client, meta={"voice_model": vm.SENSE_ID})
+    async with http(app) as c:
+        r = await c.post("/api/voice/transcribe", content=wav(300.0), headers={"content-type": "audio/wav"})
+    assert r.status_code == 200, r.text
+    assert client.calls[-1][2] == 300 * 16000 * 2
+
+
+async def test_a_long_streamed_body_is_read_whole(tmp_path):
+    dl = FakeDownloader()
+    dl.ready_ids.add(vm.SENSE_ID)
+    client = FakeClient()
+    app, *_ = build(tmp_path, downloader=dl, client=client, meta={"voice_model": vm.SENSE_ID})
+    long_wav = wav(300.0)
 
     async def chunks():
-        for i in range(0, len(big), 65536):
-            yield big[i:i + 65536]
+        for i in range(0, len(long_wav), 65536):
+            yield long_wav[i:i + 65536]
 
     async with http(app) as c:
-        r = await c.post("/api/voice/transcribe", content=chunks())
-    assert r.status_code == 413 and r.json() == {"code": "voice_too_long"}
+        r = await c.post("/api/voice/transcribe", content=chunks(), headers={"content-type": "audio/wav"})
+    assert r.status_code == 200, r.text
+    assert client.calls[-1][2] == 300 * 16000 * 2
 
 
 async def test_not_ready_is_409(tmp_path):

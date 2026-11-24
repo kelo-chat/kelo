@@ -18,7 +18,7 @@ from assistant.workers import current_turn
 from test_server import AUTH, BODY, Running, follow, read_events, settings
 
 HOST = "ol.example.test"
-WARNING = i18n.t("Kelo did not check the order after paying at {site}; please look at the order yourself.", site=HOST)
+WARNING = i18n.t("Kelo did not check the order after paying {amount} at {site}; please look at the order yourself.", amount="5,000원", site=HOST)
 NOTE_START = "[Not from the user: you paid on ol.example.test"
 
 
@@ -31,11 +31,23 @@ def payment_tools(ledger_of):
         return "approved"
 
     async def check(args):
-        for p in ledger_of()._last.values():
+        for p in ledger_of().every():
             p.state = "closed"
         return "Checked: matches what was approved."
     return [Tool("confirm_purchase", "pay", {"type": "object"}, pay),
             Tool("purchase_result", "check the receipt", {"type": "object"}, check)]
+
+
+def two_payment_tools(ledger_of):
+    """confirm_purchase records 1,000원 on its first call and 5,000원 on its second, in the caller's tab, for this task."""
+    amounts = iter([("1,000원", 1000, "first ticket"), ("5,000원", 5000, "second ticket")])
+
+    async def pay(args):
+        text, value, what = next(amounts)
+        ledger_of().record(ApprovedPayment(owner=browser_owner.get(), host=HOST, summary=what, amount_text=text, items=[], pay_with="card",
+                                           at=time.time(), amount=value, currency="KRW", task_id=(current_turn.get() or {}).get("task_id")))
+        return "approved"
+    return [Tool("confirm_purchase", "pay", {"type": "object"}, pay)]
 
 
 def scripted(*steps):
@@ -57,11 +69,11 @@ def note_seen(request):
     return any(m.get("role") == "system" and str(m.get("content", "")).startswith(NOTE_START) for m in request.messages)
 
 
-async def run(steps):
+async def run(steps, tools_of=payment_tools):
     """One chat reply with the scripted model; returns (its events, the requests sent, the app's payment ledger)."""
     box = {}
     fn = scripted(*steps)
-    app = create_app(settings(payment_specialist=False), tools=payment_tools(lambda: box["ledger"]), stream_fn=fn)   # the chat pays (switch off)
+    app = create_app(settings(payment_specialist=False), tools=tools_of(lambda: box["ledger"]), stream_fn=fn)   # the chat pays (switch off)
     box["ledger"] = app.state.appctx.payment_ledger
     async with Running(app) as srv, httpx.AsyncClient(base_url=srv.url, headers=AUTH) as c:
         async with c.stream("POST", "/api/chat", json=BODY) as r:
@@ -117,7 +129,7 @@ async def test_the_model_checks_the_receipt_in_the_extra_round_and_no_warning_is
     assert any(t["function"]["name"] == "purchase_result" for t in seen[2].tools)     # loaded for that round
     assert "확인했어요" in said(ev) and WARNING not in said(ev)
     assert ev[-1]["type"] == "done" and "error" not in [e["type"] for e in ev]
-    assert ledger._last and all(p.state == "closed" for p in ledger._last.values())
+    assert ledger.every() and all(p.state == "closed" for p in ledger.every())
 
 
 async def test_when_the_receipt_is_still_unchecked_after_the_extra_round_the_reply_says_so_once():
@@ -148,4 +160,19 @@ async def test_a_checkout_job_that_pays_gets_the_receipt_round_inside_its_own_re
     assert len(seen) >= 3 and not note_seen(seen[0]) and not note_seen(seen[1]) and note_seen(seen[2])   # the round after the payment
     assert sum(note_seen(r) for r in seen) <= 2                       # that one extra round (its own second step), never a second round
     assert any(t["function"]["name"] == "purchase_result" for t in seen[2].tools)                  # loaded for that round
-    assert ledger._last and all(p.state == "closed" for p in ledger._last.values())
+    assert ledger.every() and all(p.state == "closed" for p in ledger.every())
+
+
+async def test_a_reply_that_paid_twice_gets_one_round_per_payment_and_a_line_for_each():
+    ev, seen, _ = await run([[ToolCall("c1", "confirm_purchase", "{}"), Done("tool_calls")],
+                             [ToolCall("c2", "confirm_purchase", "{}"), Done("tool_calls")],
+                             [TextDelta("결제했어요."), Done("stop")],
+                             [TextDelta("끝났어요."), Done("stop")]], tools_of=two_payment_tools)
+    rounds = [r for r in seen if note_seen(r)]
+    assert len(rounds) == 2
+    note0 = next(str(m["content"]) for m in reversed(rounds[0].messages) if m.get("role") == "system" and str(m.get("content", "")).startswith(NOTE_START))
+    note1 = next(str(m["content"]) for m in reversed(rounds[1].messages) if m.get("role") == "system" and str(m.get("content", "")).startswith(NOTE_START))
+    assert "1,000원" in note0 and "5,000원" in note1
+    key = "Kelo did not check the order after paying {amount} at {site}; please look at the order yourself."
+    for amount in ("1,000원", "5,000원"):
+        assert said(ev).count(i18n.t(key, amount=amount, site=HOST)) == 1

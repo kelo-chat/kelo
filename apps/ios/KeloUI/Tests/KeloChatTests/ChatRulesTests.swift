@@ -285,6 +285,8 @@ private func msg(_ key: String, mine: Bool, _ text: String, id: Int64? = nil) ->
     }
 
     @Test func uploadRules() {
+        #expect(UploadRules.maxPhotos == nil)
+        #expect(UploadRules.maxEdge == 2048 && UploadRules.jpegQuality == 0.85)
         #expect(UploadRules.jpegName("IMG_1.HEIC", now: 5) == "IMG_1.jpg")
         #expect(UploadRules.jpegName(nil, now: 5) == "photo-5.jpg")
         #expect(UploadRules.stored("uploads/a.pdf", fallback: "x") == "a.pdf")
@@ -293,6 +295,11 @@ private func msg(_ key: String, mine: Bool, _ text: String, id: Int64? = nil) ->
         #expect(UploadRules.error(ApiError(status: 507, detail: "The server is out of space.")) == .server("The server is out of space."))
         #expect(UploadRules.error(ApiError(status: 0, detail: "")) == .network)
         #expect(UploadRules.error(ApiError(status: 415, detail: "PDF only")) == .server("PDF only"))
+    }
+
+    @Test func trayRulesSendWhatTheServerTakes() {
+        #expect(TrayRules.toSend(Array(1...12), perMessage: nil).count == 12)
+        #expect(TrayRules.toSend(Array(1...12), perMessage: 10) == Array(1...10))
     }
 
     @Test func reportBodyHoldsOnlyWhatTheSheetSays() {

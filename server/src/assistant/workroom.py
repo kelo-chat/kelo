@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import contextlib
 import json
 import logging
 import re
@@ -38,7 +39,7 @@ from .deliverables import Deliverables, LibraryFileError
 from .home import Home, HomeError
 from .hosting.channels import LocalChannel
 from .data_trail import USES_PARAM
-from .i18n import t
+from .i18n import N_, t
 from .netguard import NetGuardError, resolve_public
 from .photos import PhotoError, view_bytes
 from .quota import fmt_size
@@ -48,8 +49,6 @@ log = logging.getLogger("assistant.workroom")
 LANGUAGES = ("python", "bash", "node")
 KINDS = {"pip": "PyPI", "npm": "npm"}
 REGISTRY_HOSTS = {"pip": ("pypi.org", "files.pythonhosted.org"), "npm": ("registry.npmjs.org",)}
-MAX_TIMEOUT = 300
-DEFAULT_TIMEOUT = 60
 MAX_IN_FILES, MAX_IN_TOTAL = 20, 100 * 1024**2
 MAX_OUT_FILES, MAX_OUT_FILE, MAX_OUT_TOTAL = 20, 20 * 1024**2, 50 * 1024**2
 MAX_VIEWS = 8                # pictures a job may leave in $VIEW_DIR (the agent program caps them too)
@@ -59,6 +58,8 @@ PIP_SPEC = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}(\[[A-Za-z0-9,._-]{1,60}
 NPM_SPEC = re.compile(r"^(@[a-z0-9][a-z0-9._-]{0,60}/)?[a-z0-9][a-z0-9._-]{0,100}(@[A-Za-z0-9.^~<>=*_+-]{1,40})?$")
 NOT_RUNNING = ("the work room is not running on this server (its container `workroom` is stopped or missing). Tell the user; "
                "the owner starts it with `docker compose up -d workroom`.")
+# what the user is told when a run or an install was stopped because the disk was almost full (workroom_agent.py run_process, "disk_full")
+DISK_STOP_TEXT = N_("Kelo stopped what it was running because the Kelo server's disk was almost full. Free up space, then try again.")
 NO_VISION_ROOM = ("[The model you are running on cannot look at pictures, so the rendered pictures were NOT seen. Do not claim you checked "
                   "how it looks; say the visual check was not possible.]")
 
@@ -68,7 +69,7 @@ class WorkroomError(Exception):
 
 
 class Runner(Protocol):
-    async def call(self, path: str, body: dict[str, Any] | None, timeout: float) -> dict[str, Any]: ...
+    async def call(self, path: str, body: dict[str, Any] | None, timeout: float | None) -> dict[str, Any]: ...
 
 
 class SocketRunner:
@@ -78,7 +79,7 @@ class SocketRunner:
     def __init__(self, channel: LocalChannel | str | Path):
         self.channel = channel if isinstance(channel, LocalChannel) else LocalChannel.at_path(channel)
 
-    async def call(self, path: str, body: dict[str, Any] | None, timeout: float) -> dict[str, Any]:
+    async def call(self, path: str, body: dict[str, Any] | None, timeout: float | None) -> dict[str, Any]:
         if not self.channel.is_present():
             raise WorkroomError(NOT_RUNNING)
         transport = self.channel.make_http_transport()
@@ -400,6 +401,9 @@ class Workroom:
         """Checks the work room answers; when its image changed since the packages were installed, reinstalls them from the ledger.
         Returns a note for the agent ("" when nothing happened)."""
         health = await self.runner.call("/health", None, 10)
+        if health.get("busy"):
+            # a job left behind (a stop was lost, or the agent has not yet seen its server go) is ended, and the next request waits until the room is free instead of getting "busy"
+            await self.runner.call("/stop", {"wait": True}, None)
         build = str(health.get("build") or "")
         if not build or build == self._checked_build:
             return ""
@@ -424,10 +428,21 @@ class Workroom:
             raise WorkroomError("installing is not available on this server (no install proxy)")
         await self.proxy.start()
         password = self.proxy.arm(REGISTRY_HOSTS[kind])
+        job = secrets.token_hex(8)
         try:
-            return await self.runner.call("/install", {"kind": kind, "packages": specs, "proxy_password": password, "timeout_s": 600}, 660)
+            return await self.runner.call("/install", {"kind": kind, "packages": specs, "proxy_password": password, "timeout_s": 600, "job": job}, 660)
+        except BaseException:
+            await self._stop_running(job)
+            raise
         finally:
             self.proxy.disarm()
+
+    async def _stop_running(self, job: str = "") -> None:
+        """The call that started a job ended without its answer (the turn was stopped, the connection broke): tell the work room to
+        end that job now. The agent also ends it when the connection closes; this is the explicit word for the same thing."""
+        with contextlib.suppress(Exception):
+            body = {"job": job} if job else {}
+            await asyncio.shield(self.runner.call("/stop", body, 10))
 
     # ------------------------------------------------------------------ jobs
     async def run(self, language: str, code: str, files_in: Any = None, timeout_s: Any = None) -> dict[str, Any]:
@@ -438,14 +453,20 @@ class Workroom:
         if len(code) > MAX_CODE:
             raise WorkroomError(f"code longer than {MAX_CODE} characters; write it in parts or read data from files_in")
         try:
-            timeout = max(1, min(int(timeout_s or DEFAULT_TIMEOUT), MAX_TIMEOUT))
+            timeout = max(1, int(timeout_s)) if timeout_s not in (None, "") else None   # None: until the code ends or the owner stops it
         except (TypeError, ValueError):
-            timeout = DEFAULT_TIMEOUT
+            timeout = None
         files = self.inputs(files_in)
+        job = secrets.token_hex(8)
         async with self.lock:
             note = await self.ensure_ready()
             # only code, the input files and a time limit go over: never a key, token or any of the server's environment
-            r = await self.runner.call("/run", {"language": language, "code": code, "files": files, "timeout_s": timeout}, timeout + 60)
+            wait = None if timeout is None else timeout + 60          # the same 60 s of room for the answer as before
+            try:
+                r = await self.runner.call("/run", {"language": language, "code": code, "files": files, "timeout_s": timeout, "job": job}, wait)
+            except BaseException:
+                await self._stop_running(job)
+                raise
         if r.get("error"):
             raise WorkroomError(str(r["error"]))
         kept, refused = self.keep_outputs(r.get("files") or [], r.get("skipped") or [])
@@ -469,7 +490,8 @@ class Workroom:
         missing = [s for s in specs if normalize(kind, s) not in versions]
         added = self.ledger.record(kind, [s for s in specs if normalize(kind, s) in versions], versions, reason) if ok else []
         return {"ok": ok and not missing, "installed": [{"name": a["name"], "version": a["version"]} for a in added], "missing": missing,
-                "output": r.get("output", ""), "contacted": contacted, "refused": refused, "note": note}
+                "output": r.get("output", ""), "contacted": contacted, "refused": refused, "note": note,
+                "stopped_for": str(r.get("killed_for") or "")}
 
     async def uninstall(self, kind: str, packages: list[str]) -> dict[str, Any]:
         problem = check_install(kind, packages)
@@ -500,8 +522,12 @@ def run_text(r: dict[str, Any]) -> str:
         head += " - stopped: the time limit was reached"
     elif r.get("killed_for") == "disk":
         head += " - stopped: the job wrote more than the work room's scratch space allows"
+    elif r.get("killed_for") == "disk_full":
+        head += " - stopped: the Kelo server's disk was almost full"
     parts = [r["note"]] if r.get("note") else []
     parts.append(head)
+    if r.get("killed_for") == "disk_full":
+        parts.append("Tell the user in these words: " + t(DISK_STOP_TEXT))
     # what the program printed can quote its inputs (uploads, saved pages): marked as external data, fenced by the agent loop
     if (r.get("stdout") or "").strip():
         parts.append("stdout:\n" + data(_clip(r["stdout"])))
@@ -571,6 +597,9 @@ def workroom_tools(room: Workroom, *, share: Callable[[str], dict[str, Any]] | N
         except WorkroomError as e:
             return f"error: {e}"
         lines = [r["note"]] if r.get("note") else []
+        if r.get("stopped_for") == "disk_full":
+            lines.append("Stopped: the Kelo server's disk was almost full; what was half installed was removed. Tell the user in these "
+                         "words: " + t(DISK_STOP_TEXT))
         if r["installed"]:
             lines.append("Installed: " + ", ".join(f"{p['name']} {p['version']}" for p in r["installed"]) + ". Kept across updates.")
         if r["missing"] or not r["ok"]:
@@ -611,7 +640,7 @@ def workroom_tools(room: Workroom, *, share: Callable[[str], dict[str, Any]] | N
              "pictures written to $VIEW_DIR are shown to you (not saved). Read the work-room skill first.",
              obj({"language": {"type": "string", "enum": list(LANGUAGES)}, "code": {"type": "string"},
                   "files_in": {"type": "array", "items": {"type": "string"}, "description": "uploads/<name> or files/<name> to copy in"},
-                  "timeout_s": {"type": "integer", "description": "up to 300 (default 60)"}}, ["language", "code"]), run),
+                  "timeout_s": {"type": "integer", "description": "seconds; only when the task itself needs a time limit (none by default)"}}, ["language", "code"]), run),
         Tool("workroom_install",
              "Install a package the task needs into your work room; the user approves each install. Installed packages stay.",
              obj({"kind": {"type": "string", "enum": list(KINDS)},

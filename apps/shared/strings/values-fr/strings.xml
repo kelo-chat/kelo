@@ -1220,6 +1220,7 @@
     <string name="work_job_line">%1$s · Arrière-plan</string>
     <string name="work_task_in_background">En arrière-plan</string>
     <string name="work_job_steps">Étape %1$d sur %2$d</string>
+    <string name="work_job_step_count">Étape %1$d</string>
     <string name="work_job_needs_input">Vous attend</string>
     <string name="work_job_blocked">Bloquée</string>
     <string name="work_job_interrupted">Interrompue</string>

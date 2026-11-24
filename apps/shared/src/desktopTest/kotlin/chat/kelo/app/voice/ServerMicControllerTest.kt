@@ -2,6 +2,7 @@ package chat.kelo.app.voice
 
 import chat.kelo.app.core.ApiError
 import chat.kelo.app.platform.AudioRecorder
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -54,6 +55,7 @@ private fun transcriberOf(block: suspend (ByteArray) -> String): Transcriber = o
     override suspend fun transcribe(wav: ByteArray): String = block(wav)
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class ServerMicControllerTest {
     private class Got(val text: String, val after: AfterSpeech)
 
@@ -62,7 +64,8 @@ class ServerMicControllerTest {
         rec: FakeRecorder,
         got: MutableList<Got>,
         transcriber: Transcriber,
-    ) = ServerMicController(rec, { transcriber }, scope, onBegin = {}, onText = { t, a -> got += Got(t, a) })
+        maxMs: () -> Long? = { null },
+    ) = ServerMicController(rec, { transcriber }, scope, onBegin = {}, onText = { t, a -> got += Got(t, a) }, maxMs = maxMs)
 
     private val hello = transcriberOf { "hello" }
 
@@ -88,14 +91,30 @@ class ServerMicControllerTest {
         assertEquals(AfterSpeech.SEND, got.single().after)
     }
 
-    @Test fun theTwoMinuteCapPutsTheWordsInTheFieldNeverSent() = runTest {
+    @Test fun anOlderServersLimitSendsTheRecordingIntoTheField() = runTest {
         val rec = FakeRecorder(); val got = mutableListOf<Got>()
-        val c = controller(this, rec, got, hello)
+        val c = controller(this, rec, got, hello, maxMs = { 120_000L })
         c.start()
         rec.emit(tone(120.0))
         advanceTimeBy(200)
         advanceUntilIdle()
         assertEquals(AfterSpeech.FIELD, got.single().after)
+    }
+
+    @Test fun aLongRecordingIsNotCutWithoutAServerLimit() = runTest {
+        var sentWav: ByteArray? = null
+        val capturing = transcriberOf { wav -> sentWav = wav; "done" }
+        val rec = FakeRecorder(); val got = mutableListOf<Got>()
+        val c = controller(this, rec, got, capturing)
+        c.start()
+        rec.emit(tone(130.0))
+        advanceTimeBy(200)
+        assertEquals(RecordingSteps.Phase.RECORDING, c.phase.value)
+        assertTrue(got.isEmpty())
+        c.stop()
+        advanceUntilIdle()
+        assertEquals(listOf("done"), got.map { it.text })
+        assertEquals(44 + 130 * 32000, sentWav?.size)
     }
 
     @Test fun discardWhileTurningToTextDeliversNothing() = runTest {
@@ -121,6 +140,21 @@ class ServerMicControllerTest {
         advanceUntilIdle()
         assertTrue(got.isEmpty())
         assertEquals(VoiceProblem.NOTHING_HEARD, c.problem.value)
+    }
+
+    @Test fun aRecordingRefusedOnTheWayAsTooLargeSaysSoAndIsNotKept() = runTest {
+        val rec = FakeRecorder(); val got = mutableListOf<Got>()
+        val refused = transcriberOf { throw ApiError(413, "request_too_large", code = "request_too_large") }
+        val c = controller(this, rec, got, refused)
+        c.start()
+        rec.emit(tone(1.0))
+        c.finish(AfterSpeech.FIELD)
+        advanceUntilIdle()
+        assertEquals(VoiceProblem.TOO_BIG, c.problem.value)
+        c.retry()
+        advanceUntilIdle()
+        assertTrue(got.isEmpty())
+        assertEquals(RecordingSteps.Phase.IDLE, c.phase.value)
     }
 
     @Test fun offlineAfterSendKeepsTheRecordingAndRetryPutsItInTheField() = runTest {

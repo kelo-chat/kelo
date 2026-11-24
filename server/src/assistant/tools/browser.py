@@ -37,11 +37,13 @@ import math
 import json
 import logging
 import re
+import secrets
 import socket
 import time
 from contextvars import ContextVar
 from dataclasses import dataclass
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urljoin, urlsplit
 
@@ -72,6 +74,7 @@ from .page_notes import (LAYER_CHOICES_JS, LAYERS_JS, OVERLAY_JS, OVERLAY_ROUNDS
 from .browser_locale import tab_locale
 from .page_paths import NO_ELEMENT, PATH_OF_JS, with_path
 from .page_tree import controls_only, for_reading, frame_hosts, frame_of, interactive_refs, ref_boxes, ref_name, ref_of, ref_selector, ref_words
+from .page_tree import tree_find, tree_part_of, tree_parts
 from .page_dialogs import DIALOG_ONLY_NOTE, TabDialogs, answer_for, dialog_note, live_view
 
 log = logging.getLogger("assistant.browser")
@@ -95,18 +98,28 @@ SLOW_STEP_SECONDS = 20.0          # a step running longer than this writes where
 CHAT_TAB_IDLE_SECONDS = 3600.0   # a phone's (or the owner's) tab is closed after an hour unused, counted from the end of its last turn
 TAB_IDLE_SECONDS = CHAT_TAB_IDLE_SECONDS   # older name
 SITE_TAB_PREFIX = "task:watch-site:"   # a watcher's background tab for one site (site_fetch): <prefix><registrable domain>
-SITE_TAB_IDLE_SECONDS = 600.0    # a site tab unused this long is closed
-SITE_TABS_MAX = 3                # at most this many site tabs at a time (the least recently used one makes room)
+SITE_TAB_IDLE_SECONDS = 600.0    # a site tab a crash left behind: the tab sweeper closes it when unused this long (backstop only)
 SITE_FETCH_TIMEOUT_MS = 20_000
 TAB_SWEEP_SECONDS = 60.0         # how often the server's sweeper looks for tabs to close (the count of tabs is not limited)
 PURCHASE_WINDOW_SECONDS = 180.0   # after an allowed purchase: how long the clicks that finish it need no second card...
 PURCHASE_WINDOW_ACTIONS = 4       # ...and how many of them
-CANCEL_WINDOW_ACTIONS = 4         # a free cancel of a wrong charge (purchase_result): how many cancel clicks it covers, for PURCHASE_WINDOW_SECONDS
 CARD_MIN_INTERVAL = 2.0           # seconds between two browser cards of one tab
 CARD_MAX_BYTES = 120_000          # the JPEG in a browser card is never bigger than this (else the card goes without a picture)
 CARD_MAX_WIDTH = 720              # pixels; screenshots are scaled down to this width
 CONTROL_WAIT_SECONDS = HANDS_WAIT_SECONDS   # an agent step waits this long for the user to hand a tab back, then reports that it could not act (tools/holds.py)
-UPLOAD_MAX_BYTES = 50 * 1024**2   # files set into one file input, all together (what the driver can carry into the page)
+DRIVER_BUFFER_BYTES = 50 * 1024**2   # the browser driver's own limit for files handed over in one piece (Playwright SIZE_LIMIT_IN_BYTES);
+                                     # not a Kelo limit: bigger files go into the page in pieces (BrowserSession._pieces_into)
+UPLOAD_PIECE_BYTES = 8 * 1024**2    # one piece of a file handed into the page: a transfer size, not a limit
+# In the page, once the pieces are there: one File per file on the input, and the events a picked file fires.
+_PIECE_JS = "(el, a) => { const s = (window[a.k] ||= []); (s[a.i] ||= []).push(Uint8Array.from(atob(a.b), c => c.charCodeAt(0))); }"
+_SET_JS = ("(el, a) => { const parts = window[a.k] || []; delete window[a.k]; "
+           "const made = a.files.map(f => new File(parts[f.i] || [], f.name, { type: f.mime, lastModified: Date.now() })); "
+           "const short = a.files.filter((f, j) => made[j].size !== f.size).map(f => f.name); "
+           "if (short.length) return { ok: false, short }; "
+           "const dt = new DataTransfer(); for (const m of made) dt.items.add(m); el.files = dt.files; "
+           "el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); "
+           "return { ok: true }; }")
+_CLEAN_JS = "(el, k) => { delete window[k]; }"
 PDF_MAX_BYTES = 50 * 1024**2      # a page printed to PDF
 SITE_STATE_SECONDS = 12 * 3600.0  # a saved site sign-in state (cookies + storage) is kept this long, in memory only
 CHECK_NOTICE_SECONDS = 600.0      # the same bot check on the same tab is announced (notification, chat event) at most this often
@@ -272,7 +285,8 @@ def one_run_tab(key: str) -> bool:
 
 
 def is_site_tab(key: str) -> bool:
-    """A watcher's site tab (site_fetch): it stays open between checks and closes after SITE_TAB_IDLE_SECONDS unused."""
+    """A watcher's site tab (site_fetch): open only while one check runs; a tab left behind (a crash) is closed by the
+    tab sweeper after SITE_TAB_IDLE_SECONDS unused."""
     return key.startswith(SITE_TAB_PREFIX)
 
 
@@ -694,7 +708,7 @@ KEEP_CHOICE_SECONDS = 120.0        # browser_login's second call (the stay-signe
 TOUCH_SECONDS = 10 * 60.0   # a site's sign-in row is marked used at most this often (brief B1)
 REFUSAL_PAUSE_SECONDS = 6 * 3600.0   # a site that refused the browser is not loaded again for this long (per registrable site, the whole server)
 REFUSAL_PAUSE_NOTE = ("[{site} refused Kelo's browser a short while ago. Kelo's browser will not load {site} again for about {minutes} minutes, "
-                      "and it does not retry on its own. Use another source only if the task allows it; otherwise say plainly that {site} refused Kelo's browser and that the user can take over the browser to sign in or get past it.]")
+                      "and it does not retry on its own. Use another source only if the task allows it; otherwise say plainly that {site} refused Kelo's browser and that the user can take over the browser to sign in or get past it, or ask Kelo to try again.]")
 OTP_NOTE = ("[The page asks for a one-time code. The user's mailbox is connected: find_login_code(site=...) looks for a code that site "
             "mailed. During a sign-in you started on that site it may type it by itself (the user's setting); otherwise it asks the user "
             "before typing it. If there is none, ask the user.]")
@@ -906,6 +920,49 @@ class _Pause:
             self.session._paused.pop(self.key, None)
 
 
+class UnclosedPages:
+    """Pages whose close failed (an error, or no answer within CDP_SECONDS): kept here with their tab key so they are never lost from
+    sight once the tab's key is gone; the tab sweeper tries them again on every pass (BrowserSession.close_unclosed)."""
+
+    def __init__(self) -> None:
+        self._items: list[tuple[str, Any]] = []
+
+    def keep(self, key: str, page: Any) -> None:
+        if all(p is not page for _, p in self._items):
+            self._items.append((key, page))
+
+    def keys(self) -> list[str]:
+        return [k for k, _ in self._items]
+
+    def has(self, key: str) -> bool:
+        return any(k == key for k, _ in self._items)
+
+    def items(self) -> list[tuple[str, Any]]:
+        return list(self._items)
+
+    def drop(self, page: Any) -> None:
+        self._items = [(k, p) for k, p in self._items if p is not page]
+
+    def forget(self, which: Callable[[str], bool]) -> None:
+        """Forget the pages of the tabs `which` names (their browser connection is gone, and the pages with it)."""
+        self._items = [(k, p) for k, p in self._items if not which(k)]
+
+
+@dataclass(frozen=True)
+class UploadFile:
+    """A file the owner allowed to upload: its name, MIME type, where it is on the server's disk, and its size."""
+    name: str
+    mime: str
+    path: Path
+    size: int
+
+
+_NOT_WHOLE = ("{names} did not arrive whole in the page, so nothing was put into the file input and nothing was uploaded. "
+              "Try the upload again.")
+_NO_INPUT = ("could not put the files into {selector!r}: it is not a file input, clicking it opened no file "
+            "picker, and the page has no file input that takes them. Read the page again and pass the button that adds a photo or video.")
+
+
 class BrowserSession:
     """Lazy connection to the browser container; one page (tab) per device that uses it."""
 
@@ -937,8 +994,6 @@ class BrowserSession:
         self.vpn_note: Callable[[], Awaitable[str]] | None = None   # -> the text saying the VPN is down, or "" (server.py wires vpn.down_note)
         self._lock = asyncio.Lock()
         self._purchase: dict[str, tuple[str, float, int]] = {}   # device -> (host, until, clicks left) after an allowed purchase
-        self._cancel: dict[str, tuple[str, float, int, str]] = {}   # device -> (host, until, clicks left, order no) to cancel a wrong charge
-        self.on_cancel_click: Callable[[str, str, str], None] | None = None   # (host, the click's words, order no): logged by the server
         self._last_card: dict[str, float] = {}                   # device -> when its last browser card went out
         self._dialogs: dict[str, TabDialogs] = {}                # tab -> its page's own pop-ups (page_dialogs.py)
         self._status: dict[str, tuple[str, float]] = {}          # device -> (last status line of its card, wall time)
@@ -1002,7 +1057,6 @@ class BrowserSession:
         self._carried: dict[str, tuple[str, str, str, float]] = {}   # device -> a step judge_ahead judged for the next judge() of it
         self._judged_info: dict[str, dict[str, Any] | None] = {}  # device -> what was read of that step's element (commits.TARGET_JS)
         self._judged_words: dict[str, tuple[str, str]] = {}  # device -> (selector, the words it was judged by) of its last judged step
-        self._verdict: dict[str, Any] = {}   # device -> the step judge's last verdict (its flags; use_cancel_action reads them)
         # device -> {(page, label): commit kind}: the first judgement of an element stays its judgement on that page (a retry with
         # another selector for the same button gets the same card words)
         self._kinds_seen: dict[str, dict[tuple[str, str], str]] = {}
@@ -1029,6 +1083,7 @@ class BrowserSession:
         self._opened_layer: dict[str, tuple[str, str]] = {}      # tab -> (page address, label) of the window its last click opened (OPENED_NOTE)
         # tab -> the pages under the one it shows now, each with its tab DevTools session: a window a page opened
         # (window.open, target=_blank) becomes the tab's page; when it closes, the tab goes back to the page that opened it
+        self._unclosed = UnclosedPages()                         # pages whose close failed: the tab sweeper tries them again
         self._windows: dict[str, TaskWindow] = {}              # tab key -> its window: its own tabs, the active one is _pages[key] (brief C1)
         self._tab_profile: dict[str, str] = {}                 # tab key -> the named profile its window is opened in (before the window exists)
         self._profile_ctx: dict[str, Any] = {}                 # chat tab key -> its own context for a named profile (C2)
@@ -1038,6 +1093,7 @@ class BrowserSession:
         self._unchanged: dict[str, bool] = {}                    # tab -> its last click changed nothing (NO_CHANGE_NOTE)
         self._last_text: dict[str, tuple[str, str]] = {}         # tab -> (page address, its text) of the last reading the agent got
         self._ref_words: dict[str, dict[str, str]] = {}          # tab -> {ref: 'role "name"'} of its last reading with refs (page_tree)
+        self._last_clicked: dict[str, str] = {}                  # tab -> the name of the element its last click named (the item last opened)
         self.changes_only = True                                 # after a step on the same page: only what changed (CHANGES_HEAD)
         self._probes: dict[str, Any] = {}                        # tab -> the last structure reading of its page (challenge.PROBE_JS)
         # tab -> (page address, how its sign-in verification went: "mail" = the mailbox was pointed to first, or a hand-over outcome)
@@ -1429,7 +1485,6 @@ class BrowserSession:
         if self.step_judge is None:
             return "unknown"
         verdict = await self.step_judge.web(info)
-        self._verdict[browser_owner.get()] = verdict
         return kind_of_verdict(verdict, info)
 
     async def click_kind(self, info: dict[str, Any] | None, words: str) -> str:
@@ -1701,41 +1756,6 @@ class BrowserSession:
 
     def end_purchase(self) -> None:
         self._purchase.pop(browser_owner.get(), None)
-
-    # The cancel window (purchase_result): after a payment turned out to differ from what the owner approved while cancelling is free,
-    # the cancel clicks of THAT order on THAT site go through without a card, for a few minutes. Nothing else is covered.
-    def allow_cancel(self, host: str, order_no: str = "", seconds: float = PURCHASE_WINDOW_SECONDS,
-                     actions: int = CANCEL_WINDOW_ACTIONS) -> None:
-        self._cancel[browser_owner.get()] = (host.lower(), time.monotonic() + seconds, actions, order_no)
-
-    def cancel_active(self, host: str | None = None) -> bool:
-        got = self._cancel.get(browser_owner.get())
-        if not got:
-            return False
-        h, until, left, _no = got
-        host = (self.current_host() if host is None else host).lower()
-        return left > 0 and time.monotonic() < until and bool(host) and (host == h or same_site(host, h))
-
-    def use_cancel_action(self, selector: str) -> bool:
-        """One click the step judge says deletes something, inside the open cancel window on its site (the window counts the clicks).
-        False = ask the user as usual."""
-        if not self.cancel_active() or self.judged(selector) != "delete":
-            return False
-        v = self._verdict.get(browser_owner.get())   # a deletion only: never closing the account or a membership, security, money or sending
-        if v is None or any(getattr(v, f, False) for f in ("opts_out", "account_security", "spends_money", "sends", "signs_up", "applies")):
-            return False
-        h, until, left, no = self._cancel[browser_owner.get()]
-        self._cancel[browser_owner.get()] = (h, until, left - 1, no)
-        words = self.selector_words(selector)
-        if self.on_cancel_click is not None:
-            try:
-                self.on_cancel_click(self.current_host(), ref_name(words) if ref_of(selector) else words, no)
-            except Exception:  # noqa: BLE001 - the log never stops the cancel
-                pass
-        return True
-
-    def end_cancel(self) -> None:
-        self._cancel.pop(browser_owner.get(), None)
 
     async def page(self) -> Any:
         key = browser_owner.get()
@@ -2154,7 +2174,7 @@ class BrowserSession:
     def _forget_tab(self, key: str) -> None:
         """Drop everything kept for a tab's page without closing anything (the page belongs to a connection that is gone)."""
         for d in (self._pages, self._private, self._tab_cdp, self._type_cdp, self._targets, self._opened, self._doc, self._ref_words, self._look_url,
-                  self._shot_scale, self._windows):
+                  self._shot_scale, self._windows, self._last_clicked):
             d.pop(key, None)
 
     def _forget_main_tabs(self) -> None:
@@ -2373,6 +2393,7 @@ class BrowserSession:
             self._ctx = self._browser.contexts[0] if self._browser.contexts else await self._browser.new_context()
             self._ctx.on("page", self._on_context_page)   # a page the owner opens by hand (C1d)
             self._forget_main_tabs()
+            self._unclosed.forget(lambda k: not work_tab(k))   # the old connection's pages went with it
             self._dl_cdp, self._dl_contexts = None, set()
             self._child_locales.clear()
             await self._start_children(ip)
@@ -2535,12 +2556,19 @@ class BrowserSession:
             return
         key = self._tab_of_frame(str(params.get("frameId") or ""))
         d = self.downloads.begin(key, params, context=self._targets.get(key, ("", ""))[1])
-        if d.state == "blocked":
+        if d.state != "in_progress":   # a program, or no room left on the disk
+            self._tell_disk_full(d)
             asyncio.ensure_future(self._cancel_download(d))
 
     def _download_moved(self, params: dict[str, Any]) -> None:
         if self.downloads is not None and (d := self.downloads.progress(params)) is not None:
+            self._tell_disk_full(d)
             asyncio.ensure_future(self._cancel_download(d))
+
+    def _tell_disk_full(self, d: Any) -> None:
+        """A download stopped for the disk: the tab's next page reading says so, with the words for the user (already translated)."""
+        if getattr(d, "disk_full", False):
+            self._notes.setdefault(d.key, []).append(DOWNLOAD_DISK_NOTE.format(name=d.name, words=d.reason))
 
     async def _cancel_download(self, d: Any) -> None:
         work = self.work is not None and work_tab(d.key)
@@ -2598,7 +2626,7 @@ class BrowserSession:
             token = browser_owner.set(key)
             try:
                 by_user = key in self._control   # the user is at the controls: a pop-up their tap caused is theirs to accept
-                in_purchase = self.purchase_active(host) or self.cancel_active(host)
+                in_purchase = self.purchase_active(host)
                 in_order = not by_user and not in_purchase and self.order_dialog is not None and self.order_dialog(key, host, message)
             finally:
                 browser_owner.reset(token)
@@ -2680,9 +2708,10 @@ class BrowserSession:
             lines[i] = line + f"\n{m.group(1)}  [A frame inside the page, from {host}:]"
         return "\n".join(lines)
 
-    async def snapshot(self, *, handing: bool = True, clear: bool = False, changes: bool = False, only_controls: bool = False) -> str:
+    async def snapshot(self, *, handing: bool = True, clear: bool = False, changes: bool = False, only_controls: bool = False,
+                       find: str = "", part: int = 0) -> str:
         """The page as text for the agent (see _snapshot); with a task window of more than one tab, its first line says which tab this is."""
-        text = await self._snapshot(handing=handing, clear=clear, changes=changes, only_controls=only_controls)
+        text = await self._snapshot(handing=handing, clear=clear, changes=changes, only_controls=only_controls, find=find, part=part)
         win = self._windows.get(browser_owner.get())
         if win is None or len(win.tabs) < 2 or win.active_tab() is None:
             return text
@@ -2694,7 +2723,8 @@ class BrowserSession:
             pass
         return f"[tab {active.id} of {len(win.tabs)}: {title}]\n" + text
 
-    async def _snapshot(self, *, handing: bool = True, clear: bool = False, changes: bool = False, only_controls: bool = False) -> str:
+    async def _snapshot(self, *, handing: bool = True, clear: bool = False, changes: bool = False, only_controls: bool = False,
+                        find: str = "", part: int = 0) -> str:
         """The page as text for the agent. A human check on it: the agent may first try it itself (`check_tries` readings that still
         show it, `try_note`); then it is handed to the user (when the app set `handover` for this turn and `handing`): the step waits
         until it is solved, skipped or runs out, and the note says which.
@@ -2779,21 +2809,32 @@ class BrowserSession:
             elif otp and self.has_mailbox():
                 said += OTP_NOTE + "\n"
         tree = await self._tree(page)
+        windowed = False   # a reading by words or in parts: it is not the page's last full reading (the changes base stays)
         if tree is not None:   # the frames are inside the tree
             self._ref_words[key] = ref_words(tree)
             tree = await self._frame_hosts_note(page, for_reading(controls_only(tree) if only_controls else tree))
             cut = ""
-            if len(tree) > MAX_TREE_CHARS:
-                cut = f"\n[page text truncated, {len(tree) - MAX_TREE_CHARS} more chars]"
-                tree = tree[:MAX_TREE_CHARS]
+            if find or part:
+                windowed = True
+                tree, cut = self._window(tree, find, part)
+            elif len(tree) > MAX_TREE_CHARS:
+                parts = tree_parts(tree, MAX_TREE_CHARS)
+                at = tree_part_of(tree, MAX_TREE_CHARS, self._last_clicked.get(key, ""))   # the part around the item last opened, if any
+                shown = at or 1
+                around = " around the item last opened" if at > 1 else ""
+                nxt = "browser_read(part=2) shows the next part" if shown == 1 else "browser_read(part=N) shows another part"
+                cut = (f"\n[A long page: part {shown} of {len(parts)} shown{around}. {nxt}; "
+                       f'browser_read(find="words") shows only the places with those words.]')
+                tree = parts[shown - 1]
             body, frames, text = tree, [], tree
         else:
             frames = await self._frames_text(page)
             body = text + "".join(f"\n\n[A frame inside the page, from {h}:]\n{ft}{more}" for h, ft, more in frames)
         url = str(page.url or "").split("#", 1)[0]
         before = self._last_text.get(key)
-        self._last_text[key] = (url, body)
-        if changes and self.changes_only and before is not None and before[0] == url:
+        if not windowed:
+            self._last_text[key] = (url, body)
+        if changes and not windowed and self.changes_only and before is not None and before[0] == url:
             shown = changed_lines(before[1], body)
             if shown is not None:
                 if not shown:
@@ -2801,6 +2842,23 @@ class BrowserSession:
                 return f"URL: {page.url}\nTitle: {data(title)}\n{said}{CHANGES_HEAD}\n{data(shown)}"
         return (f"URL: {page.url}\nTitle: {data(title)}\n{said}\n{data(text)}{cut}"
                 + "".join(f"\n\n[A frame inside the page, from {h}:]\n{data(ft)}{more}" for h, ft, more in frames))
+
+    @staticmethod
+    def _window(tree: str, find: str, part: int) -> tuple[str, str]:
+        """A reading of a long page by words (`find`: only the places with those words) or in parts (`part`, 1 is the top): (the text, the
+        note that goes after it). A page with fewer parts than asked, or no place for the words, says so and shows no tree."""
+        if find:
+            got, n = tree_find(tree, find, MAX_TREE_CHARS)
+            if not n:
+                return "", f'\n[Nothing on this page has "{find}". browser_read() reads the whole page.]'
+            if len(tree_find(tree, find, 2 * len(tree) + 2)[0]) > MAX_TREE_CHARS:   # the places do not all fit: say so, and how to read on
+                return got, (f'\n[The places on this page with "{find}": {n}; only the first ones fit in this reading. '
+                             f'browser_read(part=N) reads the whole page in parts (1 is the top).]')
+            return got, f'\n[The places on this page with "{find}": {n}. browser_read() reads the whole page.]'
+        parts = tree_parts(tree, MAX_TREE_CHARS)
+        if part > len(parts):
+            return "", f"\n[This page's reading has {len(parts)} part(s).]"
+        return parts[part - 1], f"\n[Part {part} of {len(parts)} of this page's reading.]"
 
     @staticmethod
     async def _frames_text(page: Any) -> list[tuple[str, str, str]]:
@@ -2938,6 +2996,15 @@ class BrowserSession:
         self._sign_in_pass.pop(key, None)
         self._sign_in_pass_used.discard(key)
         return self._refused_until.pop(key, None) is not None
+
+    def clear_blocks(self, site: str) -> bool:
+        """The owner's own try-again (browser_try_site_again): the short rest after repeated refusals (BLOCK_LIMIT within BLOCK_SECONDS)
+        ends for every host of `site`, in every task. False when no task was resting on it."""
+        key = _site_of(site) or site
+        hit = [k for k in self._blocked if registrable(k[1].lower()) == key]
+        for k in hit:
+            self._blocked.pop(k, None)
+        return bool(hit)
 
     def _blocks(self, host: str) -> int:
         """Access-denied answers of `host` in this task within the last BLOCK_SECONDS."""
@@ -3507,29 +3574,16 @@ class BrowserSession:
         status, headers = self._doc.get(key, (None, {}))
         return status, dict(headers), found
 
-    async def close_idle_site_tabs(self, keep: str = "") -> list[str]:
-        """Closes the watchers' site tabs unused for SITE_TAB_IDLE_SECONDS (and, with `keep`, the least recently used ones so that
-        `keep` fits within SITE_TABS_MAX)."""
-        closed = [k for k in self.open_keys() if is_site_tab(k) and k != keep and self.idle_for(k) >= SITE_TAB_IDLE_SECONDS]
-        live = [k for k in self.open_keys() if is_site_tab(k) and k not in closed and k != keep]
-        room = SITE_TABS_MAX - (1 if keep else 0)
-        if len(live) > room:
-            closed += sorted(live, key=self.idle_for, reverse=True)[:len(live) - room]
-        for k in closed:
-            await self.close_tab(k)
-        return closed
-
     async def site_fetch(self, url: str, *, method: str = "GET", headers: dict[str, str] | None = None, body: str | None = None,
                          key: str = "", cap: int = 2_000_000) -> dict[str, Any]:
-        """A request made INSIDE the agent's browser, from a background tab of the site (one per registrable domain, opened once at the
-        site's root, or at `url` for a GET): `fetch(url, {credentials: "include"})` there, so the owner's sign-ins ride along and the
+        """A request made INSIDE the agent's browser, from a background tab of the site, opened for this one request and closed when it
+        ends (a POST opens at the site's root, a GET at `url`): `fetch(url, {credentials: "include"})` there, so the owner's sign-ins ride along and the
         request leaves through the browser's own route (egress / VPN). Cookies are never read out. Same origin only: the tab sits on the
         url's origin, and an answer that came from another address is refused. Returns {"status", "content_type", "text", "headers", "url"}."""
         await self._guard(url)
         key = key or site_tab_key(url)
         origin = _origin_of(url)
         async with self._site_locks.setdefault(key, asyncio.Lock()):
-            await self.close_idle_site_tabs(keep=key)
             token = browser_owner.set(key)
             try:
                 page = await self.page()
@@ -3558,6 +3612,7 @@ class BrowserSession:
                 self._used[key] = self.clock()
             finally:
                 browser_owner.reset(token)
+                await self.close_check_tab(key)
         if not isinstance(got, dict) or not isinstance(got.get("status"), int):
             raise BrowserPolicyError("the browser gave no answer to the request")
         final = str(got.get("url") or url)
@@ -3730,6 +3785,8 @@ class BrowserSession:
         before = str(getattr(page, "url", "") or "")
         if said := self.blocked_site(before):   # a click on the page of a site that already blocked us twice: nothing is sent to it
             return said
+        if ref_of(selector) is not None and (named := ref_name(self.selector_words(selector))):
+            self._last_clicked[key] = named     # the item last opened: a long list is read at its part when the job comes back to it
         self._unchanged.pop(key, None)
         pressed = self.judged(selector)   # the kind the gate judged for THIS click ("" = commits nothing)
         declines = self._judged.get(key, ("",))[0] == selector and pressed == ""
@@ -3754,17 +3811,24 @@ class BrowserSession:
         offered = await self._offered_elsewhere(owner, selector, key) if declines else None
         pops = self._tab_dialogs(key)
         dialogs = pops.mark()
-        await human.click(owner, selector, timeout_ms=10_000, fallback=lambda ms: owner.click(selector, timeout=ms))
-        await self._loaded(page, key)
+        try:
+            await human.click(owner, selector, timeout_ms=10_000, fallback=lambda ms: owner.click(selector, timeout=ms))
+            await self._loaded(page, key)
+        except Exception as e:  # noqa: BLE001
+            if not self._closed_by_click(page, e):
+                raise
         moved = await self._moved_to_window(key, page)
-        if moved is not None:   # the click opened a window: the agent goes on in it
+        closed = moved is None and self._gone(page)
+        if closed:   # the click closed the window it was in: the step goes on in the tab that is active now (TAB_CLOSED_NOTE says which)
+            page = await self.page()
+        elif moved is not None:   # the click opened a window: the agent goes on in it
             page = moved
             try:
                 await page.wait_for_load_state("domcontentloaded", timeout=NAV_TIMEOUT_MS)
             except Exception:  # noqa: BLE001 - read it as it is
                 pass
         await self._guard(page.url)
-        if not paced and str(getattr(page, "url", "") or "") != before:   # went to another address: the site saw a request
+        if not paced and not closed and str(getattr(page, "url", "") or "") != before:   # went to another address: the site saw a request
             self.pacer.record(host, "nav", human.pace_factor())
         await self._settle(page)
         await self._human_pause(page, self._look_pause(glance=str(getattr(page, "url", "") or "") == before))
@@ -3880,6 +3944,20 @@ class BrowserSession:
                     continue
         raise BrowserPolicyError(f"the list opened, but no option {want!r} was found in it; read the page to see its options")
 
+    @staticmethod
+    def _gone(page: Any) -> bool:
+        """Whether the page is closed (a page object that cannot say counts as open)."""
+        try:
+            return bool(page.is_closed())
+        except Exception:  # noqa: BLE001
+            return False
+
+    @classmethod
+    def _closed_by_click(cls, page: Any, error: Exception) -> bool:
+        """The click closed the page it was on (its handler called window.close(): a site's own close button, a payment window that is
+        done). The driver then reports TargetClosedError although the click went through; any other error is a failed click."""
+        return type(error).__name__ == "TargetClosedError" and cls._gone(page)
+
     async def _moved_to_window(self, key: str, page: Any) -> Any:
         """The window a click opened, once the tab moved into it and it is set up (POPUP_WAIT_SECONDS at most for it to show up);
         None when the click stayed on the page."""
@@ -3888,7 +3966,7 @@ class BrowserSession:
         while self._pages.get(key) is page and loop.time() < until:
             await asyncio.sleep(0.05)
         now = self._pages.get(key)
-        if now is page or now is None:
+        if now is page or now is None or self._gone(page):   # the click's own page closed: the tab moved back, no window opened
             return None
         setup = self._popup_setup.pop(key, None)
         if setup is not None:
@@ -3924,9 +4002,12 @@ class BrowserSession:
                 await human.drag(page, where)
             await page.wait_for_load_state("domcontentloaded", timeout=NAV_TIMEOUT_MS)
         except Exception as e:  # noqa: BLE001
-            raise BrowserPolicyError(f"could not {'click' if len(where) == 1 else 'drag'} there ({type(e).__name__})") from None
+            if not self._closed_by_click(page, e):
+                raise BrowserPolicyError(f"could not {'click' if len(where) == 1 else 'drag'} there ({type(e).__name__})") from None
         moved = await self._moved_to_window(key, page)
-        if moved is not None:
+        if moved is None and self._gone(page):   # the click closed the window it was in: the step goes on in the active tab
+            page = await self.page()
+        elif moved is not None:
             page = moved
             try:
                 await page.wait_for_load_state("domcontentloaded", timeout=NAV_TIMEOUT_MS)
@@ -4534,6 +4615,19 @@ class BrowserSession:
         except Exception:  # noqa: BLE001
             return None, 0, 0
 
+    async def close_check_tab(self, key: str) -> None:
+        """A watcher's check is over (answered, failed or cancelled): its tab closes now. The close runs to its end even when the check's
+        task is being cancelled (shielded). Never raises an ordinary error: a tab that could not be closed is logged and left to the tab
+        sweeper."""
+        try:
+            await asyncio.shield(self.close_tab(key))
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - the page itself was still closed (close_tab closes it in any case)
+            log.warning("browser: cleaning up a watcher's tab after its check failed", exc_info=True)
+        if self._unclosed.has(key):
+            log.warning("browser: a watcher's tab did not close after its check; the tab sweeper tries again")
+
     async def close_tab(self, key: str) -> bool:
         """Close one tab. The browser context (cookies, sign-ins) stays: only the page goes. A private tab's own context goes with it,
         and with that everything it kept (cookies, storage, cache). A work tab's sign-ins go back to the owner's browser (work_browser)."""
@@ -4542,7 +4636,7 @@ class BrowserSession:
             page = self._pages.pop(key, None)
             for d in (self._used, self._seen_at, self._status, self._last_card, self._purchase, self._dialogs, self._doc, self._notes,
                       self._checks, self._targets, self._opened, self._tries, self._shot_scale, self._check_clicked, self.sign_ins, self._login_at, self._login_url, self._probes,
-                      self._cancel, self._verified, self._last_text, self._ref_words, self._look_url):
+                      self._verified, self._last_text, self._ref_words, self._look_url, self._last_clicked):
                 d.pop(key, None)
             held = self._control.pop(key, None)
             if self.book is not None:
@@ -4555,43 +4649,84 @@ class BrowserSession:
             under = [t for t in (win.tabs if win is not None else []) if t.page is not page]   # the window's other tabs go with it
             self._popup_setup.pop(key, None)
             self._unchanged.pop(key, None)
-        profile = self._tab_profile.pop(key, "") if not self.profile_of(key) else self.profile_of(key)
-        self._tab_profile.pop(key, None)
-        ptab = self._profile_tabs.pop(key, None)
-        pctx = self._profile_ctx.pop(key, None)
-        if self.work is not None and self.work.tab(key) is not None:   # read before the context closes: what the job changed goes back
-            if signed_here:
-                self.work.note_signed(key, signed_here)
-            cookies, storage, sites = await self.work.close(key, read_storage=self._work_storage_now)
-            if profile:
+        try:   # the page closes even when writing back what the tab changed fails (the error still reaches the caller)
+            profile = self._tab_profile.pop(key, "") if not self.profile_of(key) else self.profile_of(key)
+            self._tab_profile.pop(key, None)
+            ptab = self._profile_tabs.pop(key, None)
+            pctx = self._profile_ctx.pop(key, None)
+            if self.work is not None and self.work.tab(key) is not None:   # read before the context closes: what the job changed goes back
+                if signed_here:
+                    self.work.note_signed(key, signed_here)
+                cookies, storage, sites = await self.work.close(key, read_storage=self._work_storage_now)
+                if profile:
+                    self._write_back_unit(key, profile, cookies, storage, sites)
+                else:
+                    await self._carry_back(key, cookies, storage, sites)
+            elif ptab is not None:   # a chat tab's own profile context
+                if signed_here:
+                    ptab.signed.add(registrable(signed_here.lower()))
+                cookies, storage, sites = await collect_changes(ptab, self._work_storage_now)
+                await self._quietly(pctx.close if pctx is not None else None)
                 self._write_back_unit(key, profile, cookies, storage, sites)
-            else:
-                await self._carry_back(key, cookies, storage, sites)
-        elif ptab is not None:   # a chat tab's own profile context
-            if signed_here:
-                ptab.signed.add(registrable(signed_here.lower()))
-            cookies, storage, sites = await collect_changes(ptab, self._work_storage_now)
-            await self._quietly(pctx.close if pctx is not None else None)
-            self._write_back_unit(key, profile, cookies, storage, sites)
-        for tab in under:   # the other tabs of the task's window go with it
-            await self._quietly(tab.tab_cdp.detach if tab.tab_cdp is not None and hasattr(tab.tab_cdp, "detach") else None)
-            await self._quietly(lambda p=tab.page: p.close())
-        if held is not None:
-            if self.journal is not None:
-                try:
-                    self.journal.stop(key)
-                except Exception:  # noqa: BLE001
-                    pass
-            self._handed_back.setdefault(key, asyncio.Event()).set()
-            self._tell(key, None)
-        await self._quietly(cdp.detach if cdp is not None and hasattr(cdp, "detach") else None)
-        if page is not None:
-            await self._quietly(lambda: page.close())
-        if private is not None:
-            await self._quietly(lambda: private.close())
+            for tab in under:   # the other tabs of the task's window go with it
+                await self._quietly(tab.tab_cdp.detach if tab.tab_cdp is not None and hasattr(tab.tab_cdp, "detach") else None)
+                await self._close_page(key, tab.page)
+            if held is not None:
+                if self.journal is not None:
+                    try:
+                        self.journal.stop(key)
+                    except Exception:  # noqa: BLE001
+                        pass
+                self._handed_back.setdefault(key, asyncio.Event()).set()
+                self._tell(key, None)
+            await self._quietly(cdp.detach if cdp is not None and hasattr(cdp, "detach") else None)
+        finally:
+            if page is not None:
+                await self._close_page(key, page)
+            if private is not None:
+                await self._quietly(lambda: private.close())
         for fn in list(self.close_listeners):
             await self._quietly(lambda fn=fn: fn(key))
         return page is not None
+
+    async def _close_page(self, key: str, page: Any) -> bool:
+        """Close one page of tab `key`. A page that did not close (an error, or no answer within CDP_SECONDS) is kept in
+        self._unclosed for the tab sweeper; never raises an ordinary error. True when the page is closed now."""
+        try:
+            await asyncio.wait_for(page.close(), CDP_SECONDS)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - looked at below
+            pass
+        try:
+            closed = bool(page.is_closed())
+        except Exception:  # noqa: BLE001 - a page object that cannot even say so is treated as open
+            closed = False
+        if closed:
+            self._unclosed.drop(page)
+        else:
+            self._unclosed.keep(key, page)
+            log.warning("browser: a page of tab %s did not close; the tab sweeper tries again", key)
+        return closed
+
+    def unclosed_keys(self) -> list[str]:
+        """Tab keys of pages whose close failed and that are not closed yet."""
+        return self._unclosed.keys()
+
+    async def close_unclosed(self) -> list[str]:
+        """The tab sweeper's pass: try every page whose close failed once more. Returns the tab keys of the pages closed now."""
+        done = []
+        for key, page in self._unclosed.items():
+            try:
+                already = bool(page.is_closed())
+            except Exception:  # noqa: BLE001
+                already = False
+            if already:
+                self._unclosed.drop(page)
+                continue
+            if await self._close_page(key, page):
+                done.append(key)
+        return done
 
     @staticmethod
     async def _quietly(make: Callable[[], Any] | None) -> None:
@@ -4798,19 +4933,24 @@ class BrowserSession:
         return sorted(h for h, (_, at) in self._site_states.items() if now - at <= SITE_STATE_SECONDS)
 
     # ------------------------------------------------------------------ files in and out of pages
-    async def upload(self, selector: str, files: list[tuple[str, str, bytes]]) -> str:
+    async def upload(self, selector: str, files: list[UploadFile]) -> str:
         """Set files into a file input of this device's page (the bytes go from the server into the page; nothing is read from the user's
-        computer). `files`: (name, MIME type, bytes)."""
+        computer). Files that fit the driver's one-piece limit go in one piece; bigger ones go into the page in pieces (_pieces_into)."""
         page = await self.page()
         await self._guard(page.url)
-        total = sum(len(b) for _, _, b in files)
-        if not files or total > UPLOAD_MAX_BYTES:
-            raise BrowserPolicyError(f"between 1 file and {UPLOAD_MAX_BYTES // 1024**2} MB in all can be uploaded at once")
+        if not files:
+            raise BrowserPolicyError("give at least one file")
         if ref_of(selector):
             await self.frame_for(page, selector)   # a ref of an older reading: said so
-        payload = [{"name": n, "mimeType": m, "buffer": b} for n, m, b in files]
         loc = page.locator(ref_selector(selector))
         loc = getattr(loc, "first", loc)
+        if sum(f.size for f in files) > DRIVER_BUFFER_BYTES:
+            handle = await self._input_handle(page, loc, files)
+            if handle is None:
+                raise BrowserPolicyError(_NO_INPUT.format(selector=selector))
+            await self._pieces_into(handle, files)
+            return await self.snapshot()
+        payload = [{"name": f.name, "mimeType": f.mime, "buffer": await asyncio.to_thread(f.path.read_bytes)} for f in files]
         # 1. the target is the file input (or its label)
         try:
             await loc.set_input_files(payload, timeout=5_000)
@@ -4833,7 +4973,7 @@ class BrowserSession:
             count = await inputs.count()
         except Exception:  # noqa: BLE001
             count = 0
-        kinds = {m.split("/", 1)[0] for _, m, _ in files}
+        kinds = {f.mime.split("/", 1)[0] for f in files}
         chosen = None
         for i in range(count):
             accept = str(await inputs.nth(i).get_attribute("accept") or "")
@@ -4846,9 +4986,66 @@ class BrowserSession:
                 return await self.snapshot()
             except Exception:  # noqa: BLE001
                 pass
-        raise BrowserPolicyError(f"could not put the files into {selector!r}: it is not a file input, clicking it opened no file "
-                                 "picker, and the page has no file input that takes them. Read the page again and pass the "
-                                 "button that adds a photo or video.")
+        raise BrowserPolicyError(_NO_INPUT.format(selector=selector))
+
+    async def _input_handle(self, page: Any, loc: Any, files: list[UploadFile]) -> Any | None:
+        """The file input a big upload goes into, as an element handle, found the same three ways as a small one: the target (or a
+        label's control), the input the target's file picker opens, the hidden input that takes this kind of file. None when there is none."""
+        try:
+            handle = await loc.element_handle(timeout=5_000)
+            if await handle.evaluate("el => el.tagName === 'LABEL'"):
+                handle = await handle.evaluate_handle("el => el.control")
+            if await handle.evaluate("el => el instanceof HTMLInputElement && el.type === 'file'"):
+                return handle
+        except Exception:  # noqa: BLE001 - not a file input: the ways below
+            pass
+        try:
+            async with page.expect_file_chooser(timeout=8_000) as chooser_info:
+                await loc.click(timeout=5_000)
+            chooser = await chooser_info.value
+            if chooser.element is not None:
+                return chooser.element
+        except Exception:  # noqa: BLE001
+            pass
+        inputs = page.locator("input[type=file]")
+        try:
+            count = await inputs.count()
+        except Exception:  # noqa: BLE001
+            count = 0
+        kinds = {f.mime.split("/", 1)[0] for f in files}
+        for i in range(count):
+            accept = str(await inputs.nth(i).get_attribute("accept") or "")
+            if count == 1 or not accept or any(k + "/" in accept for k in kinds):
+                try:
+                    return await inputs.nth(i).element_handle(timeout=5_000)
+                except Exception:  # noqa: BLE001
+                    return None
+        return None
+
+    async def _pieces_into(self, handle: Any, files: list[UploadFile]) -> None:
+        """Hands the files to a file input in pieces: each piece is read from disk and sent into the page, where it is kept under a token
+        until the last call builds one File per file, sets them on the input and fires the events a picked file fires. A failed piece
+        leaves nothing in the page."""
+        token = "__kelo_up_" + secrets.token_hex(8)
+        try:
+            for i, f in enumerate(files):
+                fh = await asyncio.to_thread(f.path.open, "rb")
+                try:
+                    while chunk := await asyncio.to_thread(fh.read, UPLOAD_PIECE_BYTES):
+                        await handle.evaluate(_PIECE_JS, {"k": token, "i": i, "b": base64.b64encode(chunk).decode()})
+                finally:
+                    await asyncio.to_thread(fh.close)
+            got = await handle.evaluate(_SET_JS, {"k": token, "files": [{"i": i, "name": f.name, "mime": f.mime, "size": f.size}
+                                                                      for i, f in enumerate(files)]})
+            if not (isinstance(got, dict) and got.get("ok") is True):
+                short = [str(n) for n in (got.get("short") or [])] if isinstance(got, dict) else []
+                raise BrowserPolicyError(_NOT_WHOLE.format(names=", ".join(short) or "the files"))
+        except BaseException:
+            try:
+                await handle.evaluate(_CLEAN_JS, token)
+            except Exception:  # noqa: BLE001 - the page may be gone already
+                pass
+            raise
 
     async def save_pdf(self) -> tuple[bytes, str, str]:
         """This device's page printed to PDF (backgrounds included): (bytes, title, url)."""
@@ -4920,6 +5117,12 @@ class BrowserSession:
             self._pw = self._ctx = self._browser = None
             self._pages.clear()
             self._used.clear()
+            self._unclosed = UnclosedPages()
+
+
+# A download of the tab was stopped because the Kelo server's disk was almost full (downloads.DownloadArea).
+DOWNLOAD_DISK_NOTE = ("[A download in this tab ({name}) was stopped because the Kelo server's disk was almost full; its partial file was "
+                      "deleted and nothing was saved. Tell the user in these words: {words}]")
 
 
 RETRY_SAME_SECONDS = 180.0   # an allowed click that failed: the same element tried again within this long does not ask again
@@ -5064,8 +5267,6 @@ def step_decider(session: BrowserSession, tool: str, *, approve_actions: bool = 
             return True   # the same element the user just allowed, whose click failed: another selector for it
         if kind and grants is not None and grants.use(kind, session.current_host(), tool=as_tool, secret=session.judged_secret(sel)):
             return True   # the user allowed this kind of step on this site for the task running now
-        if as_tool == "browser_click" and kind == "delete" and session.use_cancel_action(sel):
-            return True   # cancels the order whose charge was wrong, while cancelling is free (purchase_result's cancel window)
         if session.use_purchase_action():
             # finishes the purchase the user just allowed on this site (its window: a few clicks, a few minutes, on the pages that
             # follow from where it was allowed; browser_open ends it). Checked before the "paid" rule below: the final button
@@ -5099,7 +5300,13 @@ def browser_tools(session: BrowserSession, *, approve_actions: bool = False, gra
         return await shown(await session.open(str(args["url"])), t("Looking at the site"))
 
     async def read(args: dict[str, Any]) -> str:
-        return await shown(await session.snapshot(clear=True, only_controls=args.get("only") == "controls"), t("Checking the page"))
+        try:
+            part = max(0, int(args.get("part") or 0))
+        except (TypeError, ValueError):
+            part = 0
+        find = str(args.get("find") or "").strip()
+        return await shown(await session.snapshot(clear=True, only_controls=args.get("only") == "controls", find=find, part=part),
+                           t("Checking the page"))
 
     async def click(args: dict[str, Any]) -> str:
         target = session.note_allowed(str(args["selector"]))
@@ -5181,7 +5388,10 @@ def browser_tools(session: BrowserSession, *, approve_actions: bool = False, gra
              "before you answer.",
              obj({"only": {"type": "string", "enum": ["controls"],
                            "description": "controls: only what can be clicked or typed into, plus headings (shorter; use it when "
-                                          "you only need to act)"}}, []),
+                                          "you only need to act)"},
+                  "find": {"type": "string", "description": "only the places on the page with these words, with what is around them "
+                                                            "(cheaper than the whole page)"},
+                  "part": {"type": "integer", "minimum": 1, "description": "a page too long for one reading, in parts: 1 is the top, 2 the next, ..."}}, []),
              read, untrusted=True, source="page", hold=session.hold_for_user, trail="web"),
         Tool("browser_click", "Click an element and return the page after (also inside frames of the page; a window the click "
              "opens becomes the page you are on). A click that commits something in "

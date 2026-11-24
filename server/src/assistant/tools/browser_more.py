@@ -37,7 +37,8 @@ from ..deliverables import LibraryFileError
 from ..home import HomeError
 from ..data_trail import USES_PARAM
 from ..i18n import t
-from .browser import BrowserPolicyError, BrowserSession, browser_owner, code_mask, one_run_tab, ref_check, site_of
+from .browser import BrowserPolicyError, BrowserSession, UploadFile, browser_owner, code_mask, one_run_tab, ref_check, site_of
+from .sites import registrable
 from .challenge import CHECK_TRIES, Challenge
 from .downloads import DownloadArea, DownloadError, blocked_name, clean_name
 from .login_code import AUTO_WINDOW_SECONDS, FoundCode, find_code, pick_auto_code
@@ -218,7 +219,7 @@ class BrowserExtras:
             pass
 
     # ------------------------------------------------------------------ files
-    def _user_file(self, path: str) -> tuple[str, bytes]:
+    def _user_file(self, path: str) -> UploadFile:
         p = str(path or "").strip().lstrip("/")
         if p.startswith("uploads/") and self.home is not None:
             real = self.home.upload_path(p)
@@ -226,9 +227,8 @@ class BrowserExtras:
             real = self.files.path(p.split("/", 1)[1])
         else:
             raise HomeError(f"{path!r}: only the user's uploads (uploads/...) and library files (files/...) can be uploaded")
-        if real.stat().st_size > 50 * 1024**2:    # checked before reading: an upload can be a 2 GB video
-            raise HomeError(f"{real.name} is larger than 50 MB")
-        return real.name, real.read_bytes()
+        st = real.stat()     # not read here: the browser session reads it in pieces when it is handed to the page
+        return UploadFile(real.name, mimetypes.guess_type(real.name)[0] or "application/octet-stream", real, st.st_size)
 
     def tools(self) -> list[Tool]:
         s = self.session
@@ -258,15 +258,17 @@ class BrowserExtras:
                 name = clean_name(str(args.get("save_as") or d.name))
                 if blocked_name(name):
                     return "error: programs and scripts are not kept in the library"
-                saved = self.files.save(name, s.downloads.read(d))
+                path = s.downloads.checked_file(d)
+                try:
+                    saved = await asyncio.to_thread(self.files.save_from, name, path)   # a big file takes long to copy: never on the event loop
+                except FileNotFoundError:
+                    raise s.downloads.gone(d) from None
             except (DownloadError, LibraryFileError, HomeError) as e:
                 return f"error: {e}"
             return f"Saved to the user's library as files/{saved} ({human_size(d.received)})."
 
         async def upload(args: dict[str, Any]) -> str:
-            got = [self._user_file(p) for p in args.get("files") or []]
-            out = await s.upload(str(args.get("selector") or "input[type=file]"),
-                                 [(n, mimetypes.guess_type(n)[0] or "application/octet-stream", b) for n, b in got])
+            out = await s.upload(str(args.get("selector") or "input[type=file]"), [self._user_file(p) for p in args.get("files") or []])
             return await shown(out, t("Uploading files"))
 
         async def tabs_tool(args: dict[str, Any]) -> str:
@@ -304,10 +306,11 @@ class BrowserExtras:
             if not isinstance(paths, list) or not paths or len(paths) > 10:
                 return "files must list 1 to 10 paths (uploads/... or files/...)"
             try:
-                total = sum(len(self._user_file(str(p))[1]) for p in paths)
+                for p in paths:
+                    self._user_file(str(p))
             except (HomeError, LibraryFileError, OSError) as e:
                 return str(e)
-            return None if total <= 50 * 1024**2 else "the files are larger than 50 MB together"
+            return None
 
         async def describe_upload(args: dict[str, Any]) -> str:
             names = ", ".join(str(p).rsplit("/", 1)[-1] for p in args.get("files") or [])[:160]
@@ -365,6 +368,19 @@ class BrowserExtras:
             except BrowserPolicyError as e:
                 return f"Error: {e}"
             return await shown(res, t("Clearing site data"))
+
+        async def try_site_again(args: dict[str, Any]) -> str:
+            from ..schedule_grants import unattended_now   # imported here: schedule_grants imports the tools
+            if unattended_now():
+                return "error: only the user's own request in the chat lifts a site's pause; a run nobody watches waits until it ends"
+            key = registrable(site_of(str(args.get("site") or "")))
+            if not key:
+                return "error: give the site's address or domain"
+            paused = s.clear_pause(key)
+            rested = s.clear_blocks(key)   # the short rest after repeated refusals goes too: the owner asked (Q-B4)
+            if paused or rested:
+                return f"The pause on {key} is lifted because the user asked. Send the work to the browser job now."
+            return f"{key} is not paused; it can be opened."
 
         async def profiles_tool(args: dict[str, Any]) -> str:
             if self.profiles is None:
@@ -549,6 +565,11 @@ class BrowserExtras:
                  obj({"site": {"type": "string", "description": "the site to forget (e.g. example.com)"}}, ["site"]),
                  forget_site, requires_approval=True,
                  declined="The user did not allow clearing that site's data. Nothing was removed. Do not retry; ask them how to go on."),
+            Tool("browser_try_site_again", "Lift the pause on a site that refused Kelo's browser, because the user asked in this "
+                 "conversation to try it again. Call it only on the user's own request, never on your own or for a background run; then "
+                 "send the work to the browser job again (resume or delegate). If the site refuses again, it pauses again.",
+                 obj({"site": {"type": "string", "description": "the site's address or domain"}}, ["site"]),
+                 try_site_again, requires_approval=False),
             Tool("browser_profiles", "Named browser profiles: a separate set of sign-ins for another account on the same site. Create one only "
                  "when the user asks for another account; list shows each profile's id, name and the sites it was signed in to (a listed site "
                  "does not prove the sign-in still works). The default profile is the one every task uses unless a profile is given.",

@@ -227,11 +227,11 @@ def add_limit_options(p: argparse.ArgumentParser) -> None:
     g.add_argument("--browser-cache", metavar="SIZE", help="how much page cache the browser keeps on disk, e.g. 500m")
     g.add_argument("--cli-memory", metavar="SIZE", help="RAM for each Claude/agy container (main copy only)")
     g.add_argument("--cli-cpus", metavar="N", help="CPUs for each Claude/agy container (main copy only)")
-    g.add_argument("--workroom-memory", metavar="SIZE", help="RAM for the work room, where the agent runs code (default 2g; `none` lifts the cap)")
+    g.add_argument("--workroom-memory", metavar="SIZE", help="RAM for the work room, where the agent runs code (no cap unless set; `none` lifts one)")
     g.add_argument("--workroom-cpus", metavar="N", help="CPUs for the work room")
     g.add_argument("--voice-memory", metavar="SIZE", help="RAM for the speech-to-text container (default 2g; `none` lifts the cap)")
     g.add_argument("--voice-cpus", metavar="N", help="CPUs for the speech-to-text container")
-    g.add_argument("--workroom-disk", metavar="SIZE", help="scratch space one work room job may fill, and the cap for installed packages (default 2g)")
+    g.add_argument("--workroom-disk", metavar="SIZE", help="scratch space one work room job may fill, and the cap for installed packages (no cap unless set)")
 
 
 def _create_ui(args: argparse.Namespace) -> Any:
@@ -285,6 +285,7 @@ def main(argv: list[str] | None = None, out: Callable[[str], None] = print) -> i
     src.add_argument("--from-source", dest="source", action="store_const", const="source",
                      help="build the images here from these source files (the default otherwise)")
     u.add_argument("--timeout", type=float, default=180, help="seconds the restarted copy has to pass the health check (default 180)")
+    u.add_argument("--yes", action="store_true", help="when work is running on the copy, show it and update anyway instead of asking")
     u.add_argument("--env-file", type=Path, default=Path(".env"))
     rb = sub.add_parser("rollback", help="go back to the images (and, if the database changed, the data) from before the last update, or an earlier one with --to")
     rb.add_argument("name", nargs="?", help="which extra copy (default: the main one)")
@@ -398,6 +399,7 @@ def main(argv: list[str] | None = None, out: Callable[[str], None] = print) -> i
     iu = isub.add_parser("update", help="update every extra copy safely (one build; each is backed up, checked and rolled back on failure)")
     iu.add_argument("--no-build", action="store_true", help="use the images already on this computer")
     iu.add_argument("--timeout", type=float, default=180, help="seconds each copy has to pass the health check (default 180)")
+    iu.add_argument("--yes", action="store_true", help="when work is running on a copy, show it and update anyway instead of asking")
     r = isub.add_parser("routes", help="print the front-door config that sends <name>.<domain> to each copy")
     r.add_argument("--domain", required=True)
     r.add_argument("--format", choices=("cloudflared", "caddy"), default="cloudflared")

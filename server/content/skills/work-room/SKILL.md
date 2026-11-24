@@ -12,7 +12,7 @@ Your work room is a private Linux computer with no internet. Run code there with
 - Print what you need to know (row counts, totals, errors). Output is cut when long, so print summaries, not whole tables.
 - Pictures (PNG, JPG, WebP) written to `$VIEW_DIR` are shown to you, not saved: use them to check a rendered page or chart. At most 8 per run.
 - Each run starts empty: nothing from an earlier run is left except installed packages. Do the whole job in one run when you can.
-- Time limit 60 s by default, `timeout_s` up to 300 for big conversions.
+- No time limit: a run goes on until the code ends or the user stops it. Pass `timeout_s` (seconds) only when the task itself needs a time limit.
 - Ready to use: Python 3.12 with numpy, pandas, scipy, matplotlib, seaborn, plotly, openpyxl, xlsxwriter, python-docx, python-pptx, pypdf, pillow; Node 22; LibreOffice (`soffice --headless`), ffmpeg, poppler (`pdftotext`, `pdftoppm`), ImageMagick (`convert`), jq, ripgrep, zip. Fonts cover Korean, Japanese, Chinese, emoji and most other scripts (Noto).
 - Missing a Python or Node package? `workroom_install(kind="pip"|"npm", packages=[...], reason="...")`. The user approves it on a card. Never try to download anything from code: there is no network.
 
@@ -107,4 +107,4 @@ ffmpeg -hide_banner -loglevel error -ss 00:00:05 -t 10 -i "$IN_DIR/clip.mp4" -c 
 ffmpeg -hide_banner -loglevel error -i "$IN_DIR/clip.mp4" -vf "fps=10,scale=480:-1" "$OUT_DIR/clip.gif"              # GIF
 ```
 
-Long videos: raise `timeout_s` (up to 300). Results over 20 MB are not saved; lower the size first.
+Long videos take as long as they need. Results over 20 MB are not saved; lower the size first.

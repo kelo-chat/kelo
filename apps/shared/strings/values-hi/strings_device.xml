@@ -34,6 +34,7 @@
     <string name="device_send_now">अभी भेजें</string>
     <string name="device_sending">भेजा जा रहा है…</string>
     <string name="device_send_failed">भेजा नहीं जा सका। थोड़ी देर में फिर कोशिश की जाएगी।</string>
+    <string name="device_send_too_large">एक बार में भेजने के लिए बहुत बड़ा है। अगर Kelo सर्वर अपडेट नहीं है, तो उसे अपडेट करें।</string>
     <string name="device_off_failed">बंद कर दिया गया। सर्वर पर बचा डेटा अगली बार कनेक्ट होने पर मिटा दिया जाएगा।</string>
     <string name="device_denied">अनुमति बंद है। इसे चालू करने के लिए सेटिंग में अनुमति दें।</string>
     <string name="device_open_settings">सेटिंग खोलें</string>

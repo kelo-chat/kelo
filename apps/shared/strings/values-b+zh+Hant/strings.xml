@@ -1171,6 +1171,7 @@
     <string name="work_job_line">%1$s · 背景</string>
     <string name="work_task_in_background">背景執行中</string>
     <string name="work_job_steps">第 %1$d / %2$d 步</string>
+    <string name="work_job_step_count">第 %1$d 步</string>
     <string name="work_job_needs_input">等你回應</string>
     <string name="work_job_blocked">卡住了</string>
     <string name="work_job_interrupted">已中斷</string>

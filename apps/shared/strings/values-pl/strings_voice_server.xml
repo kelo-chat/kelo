@@ -14,6 +14,7 @@
     <string name="voice_server_offline">Nie udało się połączyć z serwerem Kelo, aby zamienić mowę na tekst.</string>
     <string name="voice_server_busy">Serwer Kelo przetwarza inne nagranie. Spróbuj za chwilę.</string>
     <string name="voice_server_too_long">Nagranie jest za długie. Mów krócej niż 2 minuty.</string>
+    <string name="voice_server_too_big">Nagranie było za duże, by dotrzeć do serwera Kelo.</string>
     <string name="voice_page_title">Głos</string>
     <string name="voice_page_intro">Twój głos jest zamieniany na tekst na serwerze Kelo, a tekst trafia do pola. Nic nie jest wysyłane samo.</string>
     <string name="voice_model_in_use">Używany model mowy</string>

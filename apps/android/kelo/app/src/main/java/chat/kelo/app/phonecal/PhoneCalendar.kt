@@ -12,6 +12,7 @@ import androidx.core.content.ContextCompat
 import chat.kelo.app.appContainer
 import chat.kelo.app.core.ApiError
 import chat.kelo.app.core.KeloApi
+import chat.kelo.app.device.DeviceRules
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -66,7 +67,8 @@ class PhoneCalendarPrefs(context: Context) {
 data class PhoneCalendarInfo(val id: Long, val name: String, val account: String, val primary: Boolean = false, val visible: Boolean = true)
 
 /** What the switch shows. */
-data class PhoneCalendarStatus(val busy: Boolean = false, val lastAt: Long = 0, val count: Int = 0, val failed: Boolean = false)
+data class PhoneCalendarStatus(val busy: Boolean = false, val lastAt: Long = 0, val count: Int = 0, val failed: Boolean = false,
+    val tooLarge: Boolean = false)
 
 /**
  * Reads the phone's calendar and keeps the user's server up to date (PUT /api/phone-calendar). Sends on app open/resume (at most every
@@ -148,7 +150,7 @@ object PhoneCalendarSync {
                 throw e
             } catch (e: Exception) {
                 if (e !is ApiError) Log.w(TAG, "phone calendar not sent", e)
-                _status.value = _status.value.copy(busy = false, failed = true)
+                _status.value = _status.value.copy(busy = false, failed = true, tooLarge = DeviceRules.tooLarge(e))
                 false
             }
         }

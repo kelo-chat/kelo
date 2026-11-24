@@ -4,6 +4,9 @@ archive and its API, the takeover journal, one-time codes from mail, per-tab tim
 import asyncio
 import base64
 import io
+import pathlib
+from pathlib import Path
+import threading
 import time
 
 import httpx
@@ -11,6 +14,7 @@ import pytest
 from fastapi import FastAPI
 from PIL import Image
 
+import assistant.deliverables as deliverables_module
 from assistant.activity import rule_kind, schedule_rule_ok
 from assistant.agent import current_call
 from assistant.browser_history import ActionArchive, history_routes
@@ -18,7 +22,7 @@ from assistant.deliverables import Deliverables
 from assistant.egress import Denied, Egress, split_target
 from assistant import i18n
 from assistant.home import Home
-from assistant.tools.browser import BrowserSession, browser_owner, code_mask, cookie_for, site_of
+from assistant.tools.browser import BrowserPolicyError, BrowserSession, browser_owner, code_mask, cookie_for, site_of
 from assistant.tools.browser_more import BrowserExtras, step_detail
 from assistant.tools.challenge import CHECK_TRIES, PROBE_JS, check_boxes, detect, note_for, try_note
 from assistant.tools.downloads import DownloadArea, DownloadError, blocked_name, looks_executable
@@ -248,14 +252,12 @@ async def test_a_code_box_points_to_find_login_code_only_when_a_mailbox_is_conne
 
 
 # ------------------------------------------------------------------------------------------------ downloads
-def test_download_area_tracks_blocks_and_caps(tmp_path):
-    area = DownloadArea(tmp_path, max_bytes=1000)
+def test_download_area_tracks_names_blocks_and_tabs(tmp_path):
+    area = DownloadArea(tmp_path)
     d = area.begin("task:w1", {"guid": "g-aaaaaaaa", "url": "https://x.example/r.pdf", "suggestedFilename": "report.pdf"})
     assert d.state == "in_progress" and d.name == "report.pdf"
     assert area.begin("task:w1", {"guid": "g-bbbbbbbb", "suggestedFilename": "report.pdf"}).name == "report-1.pdf"
     assert area.begin("task:w1", {"guid": "g-cccccccc", "suggestedFilename": "setup.EXE"}).state == "blocked"
-    too_big = area.progress({"guid": "g-bbbbbbbb", "state": "inProgress", "receivedBytes": 2000, "totalBytes": 5000})
-    assert too_big is not None and too_big.state == "canceled" and "MB" in too_big.reason
     assert area.progress({"guid": "g-aaaaaaaa", "state": "completed", "receivedBytes": 5, "totalBytes": 5}) is None
     (tmp_path / "g-aaaaaaaa").write_bytes(b"%PDF-")
     assert area.read(area.find("task:w1", "report.pdf")) == b"%PDF-"
@@ -316,6 +318,68 @@ async def test_saving_a_download_copies_it_into_the_library(tmp_path):
     assert "files/11월 명세서.pdf" in out and (home.root / "files" / "11월 명세서.pdf").read_bytes() == b"%PDF-1.7\n"
     assert (await tools["browser_save_download"].handler({"name": "statement.pdf", "save_as": "run.sh"})).startswith("error:")
     assert (await tools["browser_save_download"].handler({"name": "nope.pdf"})).startswith("error: no download named")
+
+
+async def test_a_download_bigger_than_the_old_library_cap_is_saved_without_reading_it_into_memory(tmp_path, monkeypatch):
+    home, files = lib(tmp_path)
+    page = CheckPage(probe())
+    s = session_for(page)
+    extras = BrowserExtras(s, home=home, files=files, download_dir=str(tmp_path / "dl"))
+    (tmp_path / "dl").mkdir()
+    s.downloads.begin("owner", {"guid": "g-44444444", "url": "https://example.com/big.zip", "suggestedFilename": "big.zip"})
+    s.downloads.progress({"guid": "g-44444444", "state": "completed", "receivedBytes": 100 * 1024**2 + 1, "totalBytes": 100 * 1024**2 + 1})
+    f = tmp_path / "dl" / "g-44444444"
+    with f.open("wb") as h:
+        h.write(b"PK\x03\x04")
+        h.truncate(100 * 1024**2 + 1)
+    orig_read_bytes = Path.read_bytes
+    def fake_read_bytes(self):
+        if self.resolve() == f.resolve():
+            raise AssertionError("read whole")
+        return orig_read_bytes(self)
+    monkeypatch.setattr(Path, "read_bytes", fake_read_bytes)
+    tools = {t.name: t for t in extras.tools()}
+    out = await tools["browser_save_download"].handler({"name": "big.zip"})
+    assert "files/big.zip" in out
+    assert (home.root / "files" / "big.zip").stat().st_size == 100 * 1024**2 + 1
+
+
+async def test_saving_a_download_copies_it_off_the_event_loop(tmp_path, monkeypatch):
+    home, files = lib(tmp_path)
+    page = CheckPage(probe())
+    s = session_for(page)
+    extras = BrowserExtras(s, home=home, files=files, download_dir=str(tmp_path / "dl"))
+    (tmp_path / "dl").mkdir()
+    s.downloads.begin("owner", {"guid": "g-33333333", "url": "https://bank.example/statement", "suggestedFilename": "statement.pdf"})
+    s.downloads.progress({"guid": "g-33333333", "state": "completed", "receivedBytes": 9, "totalBytes": 9})
+    (tmp_path / "dl" / "g-33333333").write_bytes(b"%PDF-1.7\n")
+    thread_checks = []
+    orig_copy = deliverables_module.shutil.copyfile
+
+    def checking_copy(src, dst):
+        thread_checks.append(threading.current_thread() is threading.main_thread())
+        return orig_copy(src, dst)
+
+    monkeypatch.setattr(deliverables_module.shutil, "copyfile", checking_copy)
+    tools = {t.name: t for t in extras.tools()}
+    out = await tools["browser_save_download"].handler({"name": "statement.pdf"})
+    assert thread_checks == [False]
+    assert "files/statement.pdf" in out and (home.root / "files" / "statement.pdf").read_bytes() == b"%PDF-1.7\n"
+
+
+async def test_a_download_that_vanished_before_the_copy_is_reported_as_gone(tmp_path, monkeypatch):
+    home, files = lib(tmp_path)
+    page = CheckPage(probe())
+    s = session_for(page)
+    extras = BrowserExtras(s, home=home, files=files, download_dir=str(tmp_path / "dl"))
+    (tmp_path / "dl").mkdir()
+    s.downloads.begin("owner", {"guid": "g-33333333", "url": "https://bank.example/statement", "suggestedFilename": "statement.pdf"})
+    s.downloads.progress({"guid": "g-33333333", "state": "completed", "receivedBytes": 9, "totalBytes": 9})
+    (tmp_path / "dl" / "g-33333333").write_bytes(b"%PDF-1.7\n")
+    monkeypatch.setattr(s.downloads, "checked_file", lambda d: tmp_path / "dl" / "missing")
+    tools = {t.name: t for t in extras.tools()}
+    out = await tools["browser_save_download"].handler({"name": "statement.pdf"})
+    assert out == "error: statement.pdf is no longer in the download folder (downloads are kept for a day)"
 
 
 # ------------------------------------------------------------------------------------------------ uploads
@@ -902,3 +966,127 @@ async def test_recent_mail_is_read_without_marking_it_and_only_from_the_last_min
 @pytest.mark.parametrize("text,code", [("Your verification code is 552901. It expires soon.", "552901"), ("Version 1.552901 code", None)])
 def test_a_sentence_ending_right_after_the_code_still_counts(text, code):
     assert extract(text) == code
+
+
+def test_a_download_larger_than_200_mib_is_not_cancelled(tmp_path):
+    area = DownloadArea(tmp_path)
+    d = area.begin("task:w1", {"guid": "g-eeeeeeee", "url": "https://x.example/big.zip", "suggestedFilename": "big.zip"})
+    assert area.progress({"guid": "g-eeeeeeee", "state": "inProgress", "receivedBytes": 300 * 1024**2, "totalBytes": 3 * 1024**3}) is None
+    assert d.state == "in_progress"
+
+
+# ---------------------------------------------------------------- G: uploads of any size (decision 6, upload side)
+async def test_a_file_over_50_mb_is_accepted_for_upload(tmp_path):
+    home, files = lib(tmp_path)
+    up = home.save_upload("movie.mp4", b"ftyp")
+    with open(home.upload_path(up), "r+b") as f:
+        f.truncate(60 * 1024**2)
+    s = session_for(FormPage())
+    t = {x.name: x for x in BrowserExtras(s, home=home, files=files).tools()}["browser_upload"]
+    assert await t.validate({"selector": "#cv", "files": [up]}) is None
+
+
+class PieceHandle:
+    """The element handle of a file input: records what the code sends into the page (fail_piece: the nth piece raises)."""
+    def __init__(self, fail_piece=None, drop_piece=None):
+        self.calls, self.fail_piece, self.drop_piece, self.pieces = [], fail_piece, drop_piece, 0
+        self.held: dict[tuple[str, int], int] = {}     # (token, file) -> bytes the page holds, like window[token][file]
+        self.set_on_input: list[str] | None = None     # the names put on the input (None: nothing was set)
+
+    async def evaluate(self, js, arg=None):
+        self.calls.append((js, arg))
+        if "LABEL" in js:
+            return False
+        if "HTMLInputElement" in js:
+            return True
+        if isinstance(arg, dict) and "b" in arg:
+            self.pieces += 1
+            if self.pieces == self.fail_piece:
+                raise RuntimeError("the page dropped a piece")
+            if self.pieces == self.drop_piece:          # lost on the way without an error
+                return None
+            key = (arg["k"], arg["i"])
+            self.held[key] = self.held.get(key, 0) + len(base64.b64decode(arg["b"]))
+            return None
+        if isinstance(arg, dict) and "files" in arg:   # what _SET_JS does: sizes first, then the input
+            short = [f["name"] for f in arg["files"] if self.held.get((arg["k"], f["i"]), 0) != f.get("size")]
+            if short:
+                return {"ok": False, "short": short}
+            self.set_on_input = [f["name"] for f in arg["files"]]
+            return {"ok": True}
+        return None
+
+
+class PieceLoc(Loc):
+    def __init__(self, page, sel, handle):
+        super().__init__(page, sel)
+        self.handle = handle
+
+    async def element_handle(self, timeout=None):
+        return self.handle
+
+
+class PiecePage(FormPage):
+    def __init__(self, handle):
+        super().__init__()
+        self.handle = handle
+
+    def locator(self, sel):
+        return PieceLoc(self, sel, self.handle)
+
+
+async def _upload_in_pieces(tmp_path, monkeypatch, handle):
+    from assistant.tools import browser as browser_mod
+    from assistant.tools.browser import UploadFile
+    monkeypatch.setattr(browser_mod, "DRIVER_BUFFER_BYTES", 1000)
+    monkeypatch.setattr(browser_mod, "UPLOAD_PIECE_BYTES", 1024)
+    data = bytes((i * 7) % 256 for i in range(5000))
+    path = tmp_path / "big.bin"
+    path.write_bytes(data)
+    page = PiecePage(handle)
+    s = session_for(page)
+    await s.upload("#cv", [UploadFile("big.bin", "application/octet-stream", path, len(data))])
+    return data, page
+
+
+async def test_a_big_file_goes_into_the_page_in_pieces(tmp_path, monkeypatch):
+    handle = PieceHandle()
+    data, page = await _upload_in_pieces(tmp_path, monkeypatch, handle)
+    pieces = [(js, arg) for js, arg in handle.calls if isinstance(arg, dict) and "b" in arg]
+    assert len(pieces) == 5 and b"".join(base64.b64decode(arg["b"]) for _, arg in pieces) == data
+    token = pieces[0][1]["k"]
+    finals = [arg for _, arg in handle.calls if isinstance(arg, dict) and "files" in arg]
+    assert len(finals) == 1 and finals[0]["k"] == token
+    assert finals[0]["files"] == [{"i": 0, "name": "big.bin", "mime": "application/octet-stream", "size": 5000}]
+    assert handle.set_on_input == ["big.bin"]
+    assert page.set_files == []                                              # never handed over in one piece
+
+
+async def test_a_failed_piece_leaves_nothing_in_the_page(tmp_path, monkeypatch):
+    handle = PieceHandle(fail_piece=3)
+    with pytest.raises(RuntimeError):
+        await _upload_in_pieces(tmp_path, monkeypatch, handle)
+    last_js, last_arg = handle.calls[-1]
+    assert "delete" in last_js and isinstance(last_arg, str) and last_arg.startswith("__kelo_up_")
+
+
+async def test_a_piece_lost_on_the_way_fails_the_upload_instead_of_sending_a_shorter_file(tmp_path, monkeypatch):
+    handle = PieceHandle(drop_piece=3)
+    with pytest.raises(BrowserPolicyError, match="did not arrive whole"):
+        await _upload_in_pieces(tmp_path, monkeypatch, handle)
+    assert handle.set_on_input is None                                       # nothing was put on the input
+
+
+async def test_an_empty_file_still_goes_through_the_pieces_way(tmp_path, monkeypatch):
+    from assistant.tools import browser as browser_mod
+    from assistant.tools.browser import UploadFile
+    monkeypatch.setattr(browser_mod, "DRIVER_BUFFER_BYTES", 1000)
+    monkeypatch.setattr(browser_mod, "UPLOAD_PIECE_BYTES", 1024)
+    big, empty = tmp_path / "big.bin", tmp_path / "empty.txt"
+    big.write_bytes(b"x" * 3000)
+    empty.write_bytes(b"")
+    handle = PieceHandle()
+    s = session_for(PiecePage(handle))
+    await s.upload("#cv", [UploadFile("big.bin", "application/octet-stream", big, 3000), UploadFile("empty.txt", "text/plain", empty, 0)])
+    assert handle.set_on_input == ["big.bin", "empty.txt"]                   # a 0-byte file has no pieces and is still a file
+

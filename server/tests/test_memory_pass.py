@@ -311,3 +311,123 @@ async def test_a_file_written_while_the_model_thinks_is_left_alone(tmp_path):
     say(store, clock.t - 3600, "user", "I always take my tea without sugar")
     out = await up.run()
     assert out["files"] == [] and "written meanwhile" in read(home, "MEMORY.md") and "Takes tea" not in read(home, "MEMORY.md")
+
+
+# ---------------------------------------------------------------------------------------------------------- owner's how-to and corrections (brief sections 9-11)
+def _review_all_pass(req=None):
+    return {"verdicts": [{"lens": lens, "verdict": "pass", "reason": "", "evidence": []}
+                         for lens in ("evidence", "temporal", "completeness", "preservation")], "verdict": "pass", "reason": ""}
+
+
+def _text_of(req) -> str:
+    return "".join(str(m["content"]) for m in req.messages)
+
+
+async def test_a_correction_reaches_memory_md_when_the_review_sees_its_source(tmp_path):
+    mem = "# MEMORY.md\n\n## About the user\n- Likes tea\n- Sizes: men's top XL; women's all M [2026-10-29, task]\n\n## Ongoing\n\n## Decided & done\n"
+    ids = {}
+
+    def extract(req):
+        return {"claims": [claim_of(ids["m"], "Women's top size is L (was M)", "women's top: L", kind="correction")]}
+
+    def reconcile(req):
+        return {"edits": [{"handle": "edit:1", "op": "replace", "start": 5, "end": 5, "guard": "- Sizes:", "reason": "correct",
+                           "replacement": "- Sizes: men's top XL; women's top L [2026-11-16, correction]",
+                           "evidence": [f"claim:{claim_id_in(req)}"],
+                           "origin": {"source_kind": "user", "source": f"m{ids['m']}", "user_request": "women's top: L"}}]}
+
+    def review(req):
+        if "I wear L now" in _text_of(req):           # the owner's whole message is in front of the reviewer (the quote alone is not)
+            return _review_all_pass()
+        return {"verdicts": [{"lens": "evidence", "verdict": "hold", "reason": "cannot check", "evidence": ["edit:1"]}],
+                "verdict": "hold", "reason": "cannot check"}
+    fn = brain(extract=extract, reconcile=reconcile, review=review)
+    store, home, up, clock, inbox = setup(tmp_path, fn, memory=mem)
+    ids["m"] = say(store, clock.t - 3600, "user", "For the record, women's top: L, I wear L now")
+    out = await up.run(trigger="nightly")
+    assert out["stats"]["reconciled"]["MEMORY.md"] == "applied"
+    now = read(home, "MEMORY.md")
+    assert "women's top L" in now and "women's all M" not in now
+
+
+async def test_the_reconcile_request_says_when_each_claim_was_said(tmp_path):
+    ids = {}
+    fn = brain(extract=lambda req: {"claims": [claim_of(ids["m"], "Women's top size is L (was M)", "women's top: L", kind="correction")]},
+               reconcile={"no_change": "checked"})
+    store, home, up, clock, inbox = setup(tmp_path, fn, memory=MEM)
+    ids["m"] = say(store, ts(2026, 11, 16, 3, 0), "user", "women's top: L")
+    await up.run()
+    reqs = [req for kind, req in fn.calls if kind == "reconcile"]
+    assert reqs and any("said 2026-11-16 03:00" in _text_of(r) for r in reqs)
+
+
+async def test_a_blocked_reconcile_keeps_its_claims_and_says_why(tmp_path):
+    state = {"ok": False}
+    ids = {}
+
+    def review(req):
+        if not state["ok"]:
+            return {"verdicts": [{"lens": "evidence", "verdict": "hold", "reason": "cannot check", "evidence": ["edit:1"]}],
+                    "verdict": "hold", "reason": "cannot check"}
+        return _review_all_pass()
+    fn = brain(extract=lambda req: {"claims": [claim_of(ids["m"], "Takes tea without sugar", "I always take my tea without sugar")]},
+               reconcile=plan_for, review=review)
+    store, home, up, clock, inbox = setup(tmp_path, fn, memory=MEM)
+    ids["m"] = say(store, clock.t - 3600, "user", "I always take my tea without sugar")
+    first = await up.run()
+    [cid] = json.loads(store.meta("memory:unreconciled"))
+    assert first["stats"]["claims_waiting"] == 1 and first["stats"]["reconcile_notes"]["MEMORY.md"]["verdicts"][0]["reason"] == "cannot check"
+    state["ok"] = True
+    clock.t += 7200
+    second = await up.run(trigger="retry")
+    assert "id:" + cid in _text_of([req for kind, req in fn.calls if kind == "reconcile"][-1])
+    assert second["stats"]["reconciled"]["MEMORY.md"] == "applied" and json.loads(store.meta("memory:unreconciled")) == []
+    assert "- Takes tea without sugar" in read(home, "MEMORY.md")
+
+
+async def test_claims_of_a_blocked_run_before_the_upgrade_are_offered_once_more(tmp_path):
+    from assistant.memory_claims import add_claim_row, record_run
+    from assistant.memory_types import Claim
+    fn = brain(reconcile={"no_change": "checked"})
+    store, home, up, clock, inbox = setup(tmp_path, fn, memory=MEM)
+    record_run(store, "run-old", clock.t - 86400, clock.t - 86000, "nightly", "blocked", {"reconciled": {"MEMORY.md": "blocked"}})
+    add_claim_row(store, Claim("c0123456789", "preference", "high", "Takes tea without sugar", "I always take my tea without sugar",
+                               "user", "m1", None, None), "run-old", "memory/log/2026-11-15.md", 1, clock.t - 86000)
+    await up.run(trigger="nightly")
+    assert "id:c0123456789" in [req for kind, req in fn.calls if kind == "reconcile"][-1].messages[-1]["content"].split("Active related claims")[0]
+    assert store.meta("memory:requeue_blocked_v1") == "1"
+    fn.calls.clear()
+    await up.run(trigger="nightly")
+    assert not any("c0123456789" in req.messages[-1]["content"].split("Active related claims")[0] for kind, req in fn.calls if kind == "reconcile")
+
+
+async def test_a_how_to_said_inside_a_request_reaches_memory_md(tmp_path):
+    how = "Apply on the trial page: scroll to the bottom, press 'view all', apply to every one not applied yet"
+    ids = {}
+
+    def extract(req):
+        return {"claims": [claim_of(ids["m"], "On the trial page, scroll to the bottom, press 'view all', apply to every one not applied yet",
+                                    "apply to every one not applied yet")]}
+
+    def reconcile(req):
+        return {"edits": [{"handle": "edit:1", "op": "insert_after", "start": 4, "end": 4, "guard": "- Likes tea", "reason": "promote",
+                           "replacement": "- Trial page: scroll to the bottom, press 'view all', apply to every one not applied yet",
+                           "evidence": [f"claim:{claim_id_in(req)}"],
+                           "origin": {"source_kind": "user", "source": f"m{ids['m']}", "user_request": how}}]}
+    fn = brain(extract=extract, reconcile=reconcile)
+    store, home, up, clock, inbox = setup(tmp_path, fn, memory=MEM)
+    ids["m"] = say(store, clock.t - 3600, "user", how)
+    await up.run()
+    ext = next(req for kind, req in fn.calls if kind == "extract")
+    assert "immediate task requests" not in _text_of(ext) and "how they want the task done is a `preference`" in _text_of(ext)
+    assert "scroll to the bottom, press 'view all'" in read(home, "MEMORY.md")
+
+
+async def test_a_pass_with_new_messages_and_no_claims_still_reconciles_memory_md(tmp_path):
+    fn = brain(extract={"no_change": "nothing new"}, reconcile={"no_change": "the lines still hold"})
+    store, home, up, clock, inbox = setup(tmp_path, fn, memory=CLEAN)
+    say(store, clock.t - 3600, "user", "hello there")
+    out = await up.run()
+    assert "reconcile" in fn.kinds()
+    assert any("File: MEMORY.md" in _text_of(req) for kind, req in fn.calls if kind == "reconcile")
+    assert out["status"] == "done"

@@ -7,14 +7,20 @@
 - A share link makes one file downloadable by anyone with the link for SHARE_HOURS hours. Each link is made on purpose (the user in
   the app, or an approval card for the agent each time; never remembered), can be revoked, and dies with the file.
 Everything counts toward the assistant's storage cap (quota.py).
+A save writes a hidden `.<name>.part` file next to its target and renames it when whole. The saves in progress are known to this
+process (CLAIMS): two at once never take the same name and together never pass the storage cap or the free-disk margin. A part file
+no save holds (the server stopped in the middle of a copy) is removed when the server starts and by the daily clean-up.
 """
 
 from __future__ import annotations
 
+import errno
 import json
 import mimetypes
 import re
 import secrets
+import shutil
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -25,7 +31,6 @@ DIR = "files"
 SHARES = ".shares.json"
 ORIGINS = ".origins.json"   # library file -> the connector it was saved from (connector_data.py); the trash entry keeps it while trashed
 SHARE_HOURS = 48
-MAX_FILE = 100 * 1024**2
 NAME = re.compile(r"[^A-Za-z0-9._\-가-힣 ()]+")
 KINDS = {"document": {".pdf", ".docx", ".doc", ".odt", ".rtf", ".txt", ".md", ".html", ".pptx", ".odp", ".epub"},
          "spreadsheet": {".xlsx", ".xls", ".ods", ".csv", ".tsv"},
@@ -35,10 +40,47 @@ KINDS = {"document": {".pdf", ".docx", ".doc", ".odt", ".rtf", ".txt", ".md", ".
          "data": {".json", ".jsonl", ".xml", ".yaml", ".yml", ".parquet", ".sqlite", ".db"},
          "archive": {".zip", ".tar", ".gz", ".tgz", ".7z"}}
 TEXT_SUFFIXES = {".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".xml", ".yaml", ".yml", ".html", ".svg", ".log", ".py", ".js", ".sh"}
+DISK_FULL = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}   # the disk (or the user's disk quota) filled while writing
 
 
 class LibraryFileError(HomeError):
     """A missing or refused library file. The message is safe to show."""
+
+
+class LibraryClaims:
+    """The library saves in progress in this server process: for each one its hidden part file, its target and its size. One per
+    process (CLAIMS), shared by every Deliverables: the server is the only process that writes files/ (only it mounts its state).
+    Read and change it under `lock`."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self._live: dict[Path, tuple[Path, int]] = {}    # part file -> (target, bytes claimed)
+
+    def add(self, tmp: Path, target: Path, size: int) -> None:
+        self._live[tmp] = (target, size)
+
+    def remove(self, tmp: Path) -> None:
+        self._live.pop(tmp, None)
+
+    def has(self, tmp: Path) -> bool:
+        return tmp in self._live
+
+    def holds(self, target: Path) -> bool:
+        return any(t == target for t, _ in self._live.values())
+
+    def outstanding(self) -> int:
+        """Bytes the saves in progress have still to write: what each claimed minus what its part file already holds."""
+        left = 0
+        for tmp, (_, size) in self._live.items():
+            try:
+                written = tmp.stat().st_size
+            except OSError:
+                written = 0
+            left += max(0, size - written)
+        return left
+
+
+CLAIMS = LibraryClaims()
 
 
 def clean_name(name: str) -> str:
@@ -72,28 +114,98 @@ class Deliverables:
     def path(self, name: str) -> Path:
         return self._file(name)
 
-    def save(self, name: str, data: bytes, origin: str = "") -> str:
-        """Keep one result. Returns the name it was kept under (never replaces an earlier file). `origin`: the connector it came from."""
-        base = clean_name(name)
-        if not data:
-            raise LibraryFileError("empty file")
-        if len(data) > MAX_FILE:
-            raise LibraryFileError(f"file larger than {MAX_FILE // 1024**2} MB")
-        if self.home.quota:
-            self.home._check_room(len(data))
-        self.dir.mkdir(exist_ok=True, mode=0o700)
-        target, n = self.dir / base, 1
-        while target.exists():
-            target = self.dir / f"{Path(base).stem}-{n}{Path(base).suffix}"
-            n += 1
-        tmp = target.with_name("." + target.name + ".part")
-        tmp.write_bytes(data)
-        tmp.replace(target)
+    def _reserve(self, base: str, size: int) -> tuple[Path, Path]:
+        """Room for `size` more bytes (on top of what other saves in progress still have to write), a free name in files/ and its
+        hidden .part file, all in one step under CLAIMS.lock: two saves at the same time (one of them a long copy in a thread) never
+        pick the same name and never pass the storage cap or the free disk together. Returns (target, part file); end it with
+        _keep() or _drop(). Raises HomeFull."""
+        with CLAIMS.lock:
+            held = CLAIMS.outstanding()
+            if held and self.home.quota:
+                self.home.quota.invalidate()      # what the other saves already wrote is counted from the disk; `held` is the rest
+            self.home.room_for(size, held=held)
+            self.dir.mkdir(exist_ok=True, mode=0o700)
+            n = 0
+            while True:
+                target = self.dir / (base if n == 0 else f"{Path(base).stem}-{n}{Path(base).suffix}")
+                n += 1
+                tmp = target.with_name("." + target.name + ".part")
+                if target.exists() or CLAIMS.holds(target):
+                    continue
+                try:
+                    with tmp.open("xb"):
+                        pass
+                except FileExistsError:
+                    continue
+                CLAIMS.add(tmp, target, size)
+                return target, tmp
+
+    def _keep(self, tmp: Path, target: Path, origin: str) -> str:
+        with CLAIMS.lock:                         # the rename and the end of the claim together: no other save sees the name free between
+            try:
+                tmp.replace(target)
+            except BaseException:
+                tmp.unlink(missing_ok=True)       # the save failed: nothing of it stays, and its room is free again
+                raise
+            finally:
+                CLAIMS.remove(tmp)
         if origin:
             self.note_origin(target.name, origin)
         if self.home.quota:
             self.home.quota.wrote()
         return target.name
+
+    def _drop(self, tmp: Path) -> None:
+        with CLAIMS.lock:
+            tmp.unlink(missing_ok=True)
+            CLAIMS.remove(tmp)
+
+    def drop_leftovers(self) -> int:
+        """Remove part files no save in this process holds: a copy the server did not live through (it stopped or was killed in the
+        middle). They are hidden from the list but count toward the storage cap. Returns how many went."""
+        if not self.dir.is_dir():
+            return 0
+        n = 0
+        with CLAIMS.lock:
+            for p in self.dir.iterdir():
+                if p.name.startswith(".") and p.name.endswith(".part") and p.is_file() and not p.is_symlink() and not CLAIMS.has(p):
+                    p.unlink(missing_ok=True)
+                    n += 1
+        if n and self.home.quota:
+            self.home.quota.wrote()
+        return n
+
+    def save(self, name: str, data: bytes, origin: str = "") -> str:
+        """Keep one result. Returns the name it was kept under (never replaces an earlier file). `origin`: the connector it came from."""
+        base = clean_name(name)
+        if not data:
+            raise LibraryFileError("empty file")
+        target, tmp = self._reserve(base, len(data))
+        try:
+            tmp.write_bytes(data)
+        except BaseException:
+            self._drop(tmp)
+            raise
+        return self._keep(tmp, target, origin)
+
+    def save_from(self, name: str, source: Path, origin: str = "") -> str:
+        """Keep one result that is already a file on this machine (a finished browser download): copied on disk, never read into memory
+        whole. Same naming, storage cap and free-disk check as save(); its size stays claimed until the copy ends. Takes as long as the
+        copy: async callers run it in a thread. Raises LibraryFileError (empty), HomeFull (no room before the copy, or the disk filled
+        during it) and FileNotFoundError (the source is gone; the caller says what was lost). Returns the name it was kept under."""
+        base = clean_name(name)
+        size = source.stat().st_size
+        if not size:
+            raise LibraryFileError("empty file")
+        target, tmp = self._reserve(base, size)
+        try:
+            shutil.copyfile(source, tmp)
+        except BaseException as e:
+            self._drop(tmp)
+            if isinstance(e, OSError) and e.errno in DISK_FULL:
+                raise self.home.disk_full(size) from None
+            raise
+        return self._keep(tmp, target, origin)
 
     def origins(self) -> dict[str, str]:
         """{library file name: connector id} for the files that were saved from a connector (only those; others are not listed)."""
@@ -178,11 +290,12 @@ class Deliverables:
         if not pick or not src.is_file():
             raise LibraryFileError(f"nothing named {name!r} in the trash")
         self.dir.mkdir(exist_ok=True, mode=0o700)
-        target, n = self.dir / pick["name"], 1
-        while target.exists():
-            target = self.dir / f"{Path(pick['name']).stem}-{n}{Path(pick['name']).suffix}"
-            n += 1
-        src.replace(target)
+        with CLAIMS.lock:                         # a save in progress keeps its name; nothing is replaced
+            target, n = self.dir / pick["name"], 1
+            while target.exists() or CLAIMS.holds(target):
+                target = self.dir / f"{Path(pick['name']).stem}-{n}{Path(pick['name']).suffix}"
+                n += 1
+            src.replace(target)
         self._save_trash_index([r for r in rows if r["id"] != pick["id"]])
         if pick.get("origin"):
             self.note_origin(target.name, pick["origin"])
@@ -213,6 +326,7 @@ class Deliverables:
         if n or len(keep) != len(rows):
             self._save_trash_index(keep)
         self._save_shares({t: s for t, s in self._shares().items() if s["expires_at"] > now})   # expired links are forgotten too
+        self.drop_leftovers()                     # part files of copies the server did not live through
         if n and self.home.quota:
             self.home.quota.wrote()
         return n

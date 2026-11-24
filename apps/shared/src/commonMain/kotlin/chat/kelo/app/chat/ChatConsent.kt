@@ -29,7 +29,7 @@ internal class ChatConsent(private val host: ChatHost, private val turns: ChatTu
                     put("accepted", kotlinx.serialization.json.JsonPrimitive(true))
                 })
                 host.state.update { it.copy(consentAsk = null) }
-                if (!host.state.value.busy) turns.start(a.text, a.fromComposer, a.tookAttachments, a.answers, a.secrets, turns.trayFiles(a.tookAttachments))
+                if (!host.state.value.busy) turns.start(a.text, a.fromComposer, a.tookAttachments, a.answers, a.secrets, turns.trayFiles(a.tookAttachments), keepInTray = turns.trayKeep(a.tookAttachments))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

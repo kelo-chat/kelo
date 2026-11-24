@@ -96,8 +96,8 @@ def test_interval_schedules_run_every_n_minutes_from_their_start():
     assert s.create("c", "d", every_minutes=30)["description"] == "Every 30 minutes"
     started = s.create("e", "f", every_minutes=60, run_at="2026-11-07T09:30")
     assert started["next_run"] == "2026-11-07T09:30+09:00" and started["start_at"] == "2026-11-07T09:30+09:00"
-    with pytest.raises(ScheduleError, match="5 minutes"):
-        s.create("x", "y", every_minutes=3)
+    with pytest.raises(ScheduleError, match="1 or more"):
+        s.create("x", "y", every_minutes=-3)                 # no shortest spacing (owner 2026-11-22): 1 minute is a period
     with pytest.raises(ScheduleError, match="not two"):
         s.create("x", "y", every_minutes=30, cron="0 9 * * *")
     r = s._row(j["id"])
@@ -119,8 +119,8 @@ def test_window_schedules_spread_runs_around_a_time_and_stay_stable():
     assert ts(2026, 11, 8, 8, 45) <= nxt <= ts(2026, 11, 8, 9, 15)
     offsets = {s.create(f"n{i}", "p", cron="0 9 * * *", window_minutes=30)["next_run_ts"] for i in range(8)}
     assert len(offsets) > 1                                                # many jobs at "9" do not all start at once
-    with pytest.raises(ScheduleError, match="too wide"):
-        s.create("x", "y", cron="0 * * * *", window_minutes=30)            # hourly runs ±30 min would overlap
+    with pytest.raises(ScheduleError, match="overlap"):
+        s.create("x", "y", cron="0 * * * *", window_minutes=31)            # hourly runs ±31 min would overlap
     with pytest.raises(ScheduleError, match="goes with cron"):
         s.create("x", "y", run_at="2026-11-08T09:00", window_minutes=10)
 
@@ -132,7 +132,7 @@ async def test_the_tools_take_the_new_kinds_and_describe_them_in_korean():
     assert tools["schedule_create"].validate(args) is None
     assert "Every 2 hours" in await tools["schedule_create"].describe(args)
     assert "give or take 10 minutes" in await tools["schedule_create"].describe({"name": "a", "prompt": "b", "cron": "0 8 * * *", "window_minutes": 10})
-    assert "5 minutes" in tools["schedule_create"].validate({**args, "every_minutes": 1})
+    assert tools["schedule_create"].validate({**args, "every_minutes": 1}) is None
     assert "#" in await tools["schedule_create"].handler(args)
     for t in tools.values():
         assert not re.search(r"\b[\w-]+\.(com|net|org|kr|io)\b", t.description)
@@ -383,7 +383,7 @@ async def test_schedule_api_takes_intervals_windows_goals_and_archives_on_delete
         assert a["kind"] == "interval" and a["description"] == "Every 4 hours" and a["goal_id"] == g["id"]
         b = (await c.post("/api/schedules", json={"name": "아침", "prompt": "브리핑", "cron": "0 8 * * *", "window_minutes": 20})).json()
         assert b["kind"] == "window" and "give or take 20 minutes" in b["description"]
-        assert (await c.post("/api/schedules", json={"name": "x", "prompt": "y", "every_minutes": 2})).status_code == 422
+        assert (await c.post("/api/schedules", json={"name": "x", "prompt": "y", "every_minutes": -2})).status_code == 422
         assert (await c.post("/api/schedules", json={"name": "x", "prompt": "y", "cron": "0 9 * * *", "goal_id": 77})).status_code == 422
         assert [x["id"] for x in (await c.get("/api/schedules", params={"goal_id": g["id"]})).json()["items"]] == [a["id"]]
         assert [x["id"] for x in (await c.get(f"/api/goals/{g['id']}/schedules")).json()["items"]] == [a["id"]]
@@ -1003,3 +1003,20 @@ def test_schedule_create_says_to_ask_when_before_picking_a_time():
     kind = re.search(r"kind (\w+)", desc).group(1)
     assert kind == "weekdays_time" and kind in QUESTION_KINDS
     assert "until its outcome is known" in desc and "an unchanged result tells nobody" in desc and "needs the user's yes" in desc
+
+
+async def test_every_due_watcher_checks_at_once_not_three_at_a_time():
+    store, clock, pages, w, fired, offs = watch_setup()
+    started, release = [], asyncio.Event()
+
+    async def fake_check(wid):
+        started.append(wid)
+        await release.wait()
+
+    w.due = lambda now: [1, 2, 3, 4, 5]
+    w.check = fake_check
+    assert await w.check_due() == [1, 2, 3, 4, 5]
+    await asyncio.sleep(0)
+    assert sorted(started) == [1, 2, 3, 4, 5]            # all five due checks run at once, no pool of three
+    release.set()
+    await asyncio.gather(*w._checking.values())

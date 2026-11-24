@@ -18,8 +18,9 @@ from assistant.agent import Tool, emit_ui
 from assistant.avatar import AvatarError, process
 from assistant.journal import Journal, journal_tools, parse_entries
 from assistant.providers import Done, TextDelta, ToolCall
+from assistant.i18n import t
 from assistant.schedules import (
-    ScheduleError, Scheduler, Schedules, describe_cron, parse_cron, schedule_tools,
+    KEEP_RUNS, NOT_A_DATE, SKIPPED_TIMES, ScheduleError, Scheduler, Schedules, describe_cron, parse_cron, schedule_tools,
 )
 from assistant.server import Settings, create_app
 from assistant.store import Store
@@ -174,7 +175,9 @@ def test_schedules_are_checked_and_get_words_and_next_run():
     assert one["description"] == "Every Mon at 9:00 AM" and one["next_run"] == "2026-11-09T09:00+09:00" and one["timezone"] == "Asia/Seoul"
     once = s.create("병원 알림", "병원 예약 시간 알려줘", run_at="2026-11-07T10:30")
     assert once["kind"] == "once" and once["next_run"] == "2026-11-07T10:30+09:00" and once["description"].endswith("at 10:30 AM")
-    for kw, why in ((dict(cron="* * * * *"), "apart"), (dict(run_at="2026-11-06T09:00"), "past"), (dict(), "either"),
+    every = s.create("x", "y", cron="* * * * *")
+    assert every["next_run"] == "2026-11-07T08:01+09:00"
+    for kw, why in ((dict(run_at="2026-11-06T09:00"), "past"), (dict(), "either"),
                     (dict(cron="0 9 * * 1", run_at="2026-11-09T09:00"), "either"), (dict(cron="0 9 * * 1", timezone="Mars/Base"), "time zone")):
         with pytest.raises(ScheduleError, match=why):
             s.create("x", "y", **kw)
@@ -182,6 +185,70 @@ def test_schedules_are_checked_and_get_words_and_next_run():
     assert off["enabled"] is False and off["next_run"] is None
     on = s.update(one["id"], enabled=True, cron="15 6 * * *")
     assert on["next_run"] == "2026-11-08T06:15+09:00" and on["description"] == "Every day at 6:15 AM"
+
+
+def test_there_is_no_cap_on_how_many_schedules_there_are():
+    _, clock, s = make()
+    ids = [s.create(f"n{i}", "p", cron="0 9 * * *")["id"] for i in range(60)]
+    assert len(s.list()) == 60
+    assert s.delete(ids[0]) and len(s.list()) == 59
+    assert s.restore(ids[0]) is not None and len(s.list()) == 60
+
+
+def test_schedules_have_no_shortest_or_longest_spacing():
+    _, clock, s = make()
+    one_minute = s.create("1분", "p", every_minutes=1)
+    assert one_minute["kind"] == "interval" and one_minute["next_run"] == "2026-11-07T08:01+09:00"
+    assert s.create("매분", "p", cron="* * * * *")["next_run"] is not None
+    assert s.create("두달", "p", every_minutes=60 * 24 * 60)["kind"] == "interval"
+    with pytest.raises(ScheduleError, match="1 or more"):
+        s.create("x", "y", every_minutes=-5)
+    with pytest.raises(ScheduleError, match="overlap"):
+        s.create("x", "y", cron="0 * * * *", window_minutes=31)
+
+
+def test_a_time_that_is_not_a_date_is_refused_before_saving_and_the_list_still_opens():
+    store, clock, s = make()
+    for kw in (dict(every_minutes=10**15), dict(every_minutes=5_000_000_000), dict(every_minutes=1e300), dict(every_minutes=2**63),
+               dict(every_minutes=float("inf")), dict(every_minutes="1e400"), dict(every_minutes=10**400),
+               dict(every_minutes=1, run_at=-1e12), dict(every_minutes=1, run_at="0001-01-01T00:00"),
+               dict(every_minutes=10, run_at="9999-12-31T23:55"), dict(run_at=1e15), dict(run_at=float("inf")),
+               dict(run_at=float("nan")), dict(cron="0 9 * * *", ends_on="9999-12-31")):
+        with pytest.raises(ScheduleError, match="calendar"):
+            s.create("n", "p", **kw)
+    assert s.list() == [] and store._all("SELECT COUNT(*) AS n FROM schedules")[0]["n"] == 0
+    assert s.create("달", "p", every_minutes=10**9)["kind"] == "interval"          # about 1900 years: still a date
+    assert s.create("시작", "p", cron="0 9 * * *", starts_on="9999-12-30")["next_run"] is not None
+    ok = s.create("x", "y", every_minutes=60)
+    with pytest.raises(ScheduleError, match="calendar"):
+        s.update(ok["id"], every_minutes=10**15)
+    assert s.get(ok["id"])["every_minutes"] == 60
+
+
+def test_a_saved_time_that_is_not_a_date_does_not_break_the_list():
+    store, clock, s = make()
+    ok = s.create("ok", "p", cron="0 9 * * *")
+    bad = s.create("bad", "p", every_minutes=60)
+    bad2 = s.create("bad2", "p", run_at="2026-11-08T10:00")
+    store._run("UPDATE schedules SET every_seconds = ?, next_run = ? WHERE id = ?", (60 * 10**15, 6e16, bad["id"]))
+    store._run("UPDATE schedules SET run_at = ?, next_run = ? WHERE id = ?", (float("inf"), float("inf"), bad2["id"]))
+    items = {r["name"]: r for r in s.list()}
+    assert len(items) == 3
+    assert items["ok"]["next_run"] is not None and items["bad"]["next_run"] is None and items["bad2"]["next_run"] is None
+    assert items["bad2"]["description"] == i18n.t(NOT_A_DATE)
+    Scheduler(s, clock=clock).tick(clock.t + 2 * 86400)                 # does not raise
+    assert len(s.list()) == 3
+
+
+async def test_the_schedules_api_refuses_a_time_that_is_not_a_date_in_the_owners_language(tmp_path):
+    async with Running(create_app(app_settings(tmp_path), tools=[], stream_fn=answering("x"))) as srv, \
+            httpx.AsyncClient(base_url=srv.url, headers={**AUTH, "Accept-Language": "ko"}) as c:
+        await c.put("/api/profile", json={})
+        for body in ({"name": "n", "prompt": "p", "every_minutes": 10**15}, {"name": "n", "prompt": "p", "run_at": 1e300}):
+            r = await c.post("/api/schedules", json=body)
+            assert r.status_code == 422 and r.json()["detail"] == i18n.t(NOT_A_DATE, lang="ko")
+        listed = await c.get("/api/schedules")
+        assert listed.status_code == 200 and listed.json()["items"] == []
 
 
 def test_repeating_schedules_keep_to_their_first_and_last_day():
@@ -241,6 +308,68 @@ async def test_due_runs_start_once_and_one_time_jobs_are_spent(tmp_path):
     clock.t = ts(2026, 11, 9, 9, 0, 5)
     assert sch.tick() == [daily["id"]]
     await asyncio.sleep(0.05)
+
+
+def _held_runs(s, clock):
+    """A Scheduler whose runs wait until the test lets them finish, and their gates."""
+    gates: list[asyncio.Event] = []
+
+    async def run(sched):
+        g = asyncio.Event()
+        gates.append(g)
+        await g.wait()
+        return {"task_id": 1, "status": "done"}
+
+    return Scheduler(s, run, clock=clock), gates
+
+
+async def _minutes(sch, clock, gates, minutes, every_run):
+    """Tick once a minute; every `every_run` minutes the running run finishes."""
+    for m in range(1, minutes + 1):
+        clock.t += 60
+        sch.tick()
+        await asyncio.sleep(0)
+        if m % every_run == 0 and gates and not gates[-1].is_set():
+            gates[-1].set()
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+
+
+async def test_skips_in_a_row_show_as_one_line_with_their_count():
+    _, clock, s = make()
+    sch, gates = _held_runs(s, clock)
+    job = s.create("매분", "가격 확인", every_minutes=1)
+    await _minutes(sch, clock, gates, 11, 10)
+    rows = s.runs(job["id"])
+    assert [r["status"] for r in rows[:3]] == ["running", "skipped", "done"]
+    assert rows[1]["skips"] == 9 and rows[1]["result"] == t(SKIPPED_TIMES, n=9)
+    assert sum(1 for r in rows if r["status"] == "skipped") == 1
+
+
+async def test_a_one_minute_schedule_on_a_ten_minute_job_keeps_a_hundred_runs():
+    _, clock, s = make()
+    sch, gates = _held_runs(s, clock)
+    job = s.create("매분", "가격 확인", every_minutes=1)
+    await _minutes(sch, clock, gates, 150 * 10, 10)
+    rows = s.runs(job["id"], 1000)
+    assert len([r for r in rows if not r["skips"]]) == KEEP_RUNS
+    assert all(r["skips"] == 9 for r in rows if r["skips"])
+    assert len(rows) == 2 * KEEP_RUNS
+
+
+async def test_a_skip_line_never_pushes_out_a_run():
+    _, clock, s = make()
+    job = s.create("매시간", "p", every_minutes=60)
+    for i in range(KEEP_RUNS):
+        s.add_run(job["id"], "done", f"run {i}")
+        s.add_skip(job["id"])
+    runs_now = s.store._all("SELECT id FROM schedule_runs WHERE schedule_id = ? AND skips = 0 ORDER BY id", (job["id"],))
+    first = runs_now[0]["id"]
+    for _ in range(50):
+        s.add_skip(job["id"])
+    runs_after = s.store._all("SELECT id FROM schedule_runs WHERE schedule_id = ? AND skips = 0 ORDER BY id", (job["id"],))
+    assert len(runs_after) == KEEP_RUNS and runs_after[0]["id"] == first
+    assert s.runs(job["id"], 1000)[0]["skips"] == 51
 
 
 async def test_after_a_restart_a_missed_time_runs_once_however_late(tmp_path):
@@ -340,7 +469,7 @@ async def test_schedule_tools_ask_before_creating_and_deleting_but_not_before_pa
     assert tools["schedule_list"].read_only and not tools["schedule_list"].requires_approval
     args = {"name": "아침 날씨", "prompt": "오늘 날씨 알려줘", "cron": "0 7 * * *"}
     assert tools["schedule_create"].validate(args) is None
-    assert "apart" in tools["schedule_create"].validate({**args, "cron": "* * * * *"})
+    assert tools["schedule_create"].validate({**args, "cron": "* * * * *"}) is None
     assert (await tools["schedule_create"].describe(args)).startswith("Create a schedule: '아침 날씨' · Every day at 7:00 AM")
     out = await tools["schedule_create"].handler(args)
     sid = s.list()[0]["id"]
@@ -523,7 +652,9 @@ async def test_schedules_api_runs_now_as_an_unattended_turn_and_saves_the_report
         assert made.status_code == 201
         s = made.json()
         assert s["description"] == "Every day at 7:00 AM" and s["next_run"].endswith("+09:00") and s["enabled"] and s["running"] is False
-        assert (await c.post("/api/schedules", json={"name": "x", "prompt": "y", "cron": "* * * * *"})).status_code == 422
+        every_minute = await c.post("/api/schedules", json={"name": "x", "prompt": "y", "cron": "* * * * *"})
+        assert every_minute.status_code == 201
+        assert (await c.delete(f"/api/schedules/{every_minute.json()['id']}")).json() == {"ok": True}
         run = (await c.post(f"/api/schedules/{s['id']}/run")).json()
         assert run["ok"] and run["task_id"]
         await follow(c, run["turn_id"])
@@ -564,7 +695,7 @@ async def test_a_schedule_that_keeps_failing_is_turned_off_with_a_notification(t
 
 
 async def test_an_unattended_approval_notifies_waits_and_then_skips(tmp_path, monkeypatch):
-    monkeypatch.setattr("assistant.server.UNATTENDED_APPROVAL_SECONDS", 0.3)
+    monkeypatch.setattr("assistant.server.UNATTENDED_APPROVAL_SECONDS", 2.0)   # 0.3 s expired before the first poll on a loaded run
     ran = []
     script = iter([[ToolCall("c1", "send", "{}"), Done("tool_calls")], [TextDelta("승인이 없어서 건너뛰었어요."), Done("stop")]])
 

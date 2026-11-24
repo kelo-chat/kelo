@@ -14,6 +14,7 @@
     <string name="voice_server_offline">無法連線到 Kelo 伺服器，沒能轉換成文字。</string>
     <string name="voice_server_busy">Kelo 伺服器正在處理另一段錄音，請稍後再試。</string>
     <string name="voice_server_too_long">錄音太長了，請控制在 2 分鐘以內。</string>
+    <string name="voice_server_too_big">錄音太大，沒能傳到 Kelo 伺服器。</string>
     <string name="voice_page_title">語音</string>
     <string name="voice_page_intro">你的聲音會在 Kelo 伺服器上轉換成文字，文字放進輸入框。不會自動傳送。</string>
     <string name="voice_model_in_use">正在使用的語音模型</string>

@@ -33,8 +33,11 @@ field. Nothing is sent by itself.
 
 ## Limits and memory
 
-- At most 2 minutes per recording (the bar counts down the last 10 seconds; at 2:00 it stops and sends by itself). The server refuses
-  more with 413 `voice_too_long`.
+- One recording has no length limit; the recording is held in memory for one recognition (the app's buffer, the server's request body
+  and the container's samples); a recognition that takes longer than the server's transcription timeout (`voice.TIMEOUT_S`, 90 s)
+  answers 504 `voice_timeout`; requests through the kelo.chat tunnel are bound by Cloudflare's own request-body limit (the same one
+  home.MAX_UPLOAD documents). The apps show a 413 from the way there as "too large to reach your Kelo server" and only an older server's
+  own `413 voice_too_long` as the 2-minute message.
 - `VOICE_MEMORY` (default 2g) and `VOICE_CPUS` (default unlimited) cap the container; `assistant limits --voice-memory` sets them.
 - The model is loaded when first used and dropped after `VOICE_IDLE_SECONDS` (default 600) without use.
 - Disk: about 240 MB (SenseVoice) or 670 MB (Parakeet) per copy, in that copy's `voice-models` volume.
@@ -59,8 +62,8 @@ My → Voice input → Remove model deletes the model folder on the server and r
   progress, runtime (`ready` or `missing`).
 - `POST /api/voice/model` `{"model": "sensevoice-small" | "parakeet-tdt-v3"}` — choose and download (202 while downloading).
 - `POST /api/voice/decline`, `DELETE /api/voice/model`.
-- `POST /api/voice/transcribe` — body `audio/wav`, PCM16 mono 16000 Hz, up to 125 s; answers `{"text", "lang", "seconds", "took_ms"}`
-  or `{"code": ...}` with 409 `voice_not_ready`, 413 `voice_too_long`, 415 `voice_format`, 429 `voice_busy`,
+- `POST /api/voice/transcribe` — body `audio/wav`, PCM16 mono 16000 Hz; answers `{"text", "lang", "seconds", "took_ms"}`
+  or `{"code": ...}` with 409 `voice_not_ready`, 415 `voice_format`, 429 `voice_busy`,
   503 `voice_runtime_missing`, 504 `voice_timeout`.
 
 ## Upgrades
@@ -85,8 +88,9 @@ Call mode (docs/calls.md) speaks Kelo's replies with Supertonic 3, through sherp
   - `POST /api/voice/speech/model` (202 while downloading), `POST /api/voice/speech/decline`, `DELETE /api/voice/speech/model`.
   - `PUT /api/voice/speech/prefs` `{"voice"?: 0–9, "speed"?: 0.7–1.5}` — saved on the server, so all three apps sound the same.
   - `POST /api/voice/speak` `{"text", "lang", "voice"?, "speed"?}` — answers `audio/wav` (PCM16 mono at the model's 44,100 Hz) with
-    `X-Kelo-Seconds` and `X-Kelo-Took-Ms`. Errors: 409 `voice_speech_not_ready`, 413 `voice_speech_too_long` (over 1000
-    characters), 422 `voice_speech_lang` | `voice_speech_args` | `voice_speech_empty`, 429 `voice_busy`, 503
+    `X-Kelo-Seconds` and `X-Kelo-Took-Ms`. No length limit; longer text is spoken in pieces of at most `MAX_SPEAK_BYTES` and joined
+    into one WAV; the whole request may take up to 120 s (`SPEAK_TIMEOUT_S`), else 504 `voice_timeout`. Errors: 409
+    `voice_speech_not_ready`, 422 `voice_speech_lang` | `voice_speech_args` | `voice_speech_empty`, 429 `voice_busy`, 503
     `voice_runtime_missing`, 504 `voice_timeout`.
 - **Languages.** The 31 languages Supertonic 3 speaks (`voice_models.SPEAK_LANGS`). Chinese and Thai are not among them: the apps
   speak those sentences with the device's own voice.

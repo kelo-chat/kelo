@@ -39,7 +39,7 @@ CORE_TOOLS: frozenset[str] = frozenset({
     "web_search", "web_fetch",
     "browser_open", "browser_read", "browser_click", "browser_type", "browser_login", "browser_look",
     "vault_status", "request_login", "connect_service", "add_service_key",
-    "begin_order", "checkout_review", "checkout_submit", "delegate", "report", "job_progress", "remember", "react",
+    "begin_order", "checkout_review", "checkout_submit", "delegate", "report", "job_progress", "remember", "memory_search", "react",
     "weather", "start_voice_call", "kelo_help", "read_earlier_messages", "follow_list",   # start_voice_call: never hidden behind find_tools (call_tools.py)
     "set_owner_settings", "finish_first_chat",   # shown only during the first conversation (first_chat.py: the gate hides them after)
     "action_result",   # shown only while a step's result is unknown (done_once.py: the gate hides it otherwise)

@@ -1089,6 +1089,7 @@
 "work_job_line" = "%1$s · 백그라운드";
 "work_task_in_background" = "백그라운드에서 하는 중";
 "work_job_steps" = "%1$d / %2$d 단계";
+"work_job_step_count" = "%1$d단계";
 "work_job_needs_input" = "답을 기다림";
 "work_job_blocked" = "막힘";
 "work_job_interrupted" = "중단됨";
@@ -1775,6 +1776,7 @@
 "device_send_now" = "지금 보내기";
 "device_sending" = "보내는 중…";
 "device_send_failed" = "보내지 못했어요. 조금 뒤 다시 보내요.";
+"device_send_too_large" = "한 번에 보내기에는 너무 커서 보내지 못했어요. Kelo 서버가 최신 버전이 아니면 업데이트해 주세요.";
 "device_off_failed" = "껐어요. 서버에 남은 내용은 다음 연결 때 지워요.";
 "device_denied" = "권한이 꺼져 있어요. 설정에서 허용하면 켜져요.";
 "device_open_settings" = "설정 열기";
@@ -2578,6 +2580,7 @@
 "voice_server_offline" = "Kelo 서버에 닿지 않아 글자로 바꾸지 못했어요.";
 "voice_server_busy" = "Kelo 서버가 다른 녹음을 바꾸는 중이에요. 잠시 뒤 다시 해 주세요.";
 "voice_server_too_long" = "녹음이 너무 길어요. 2분 안으로 말해 주세요.";
+"voice_server_too_big" = "녹음이 너무 커서 Kelo 서버까지 가지 못했어요.";
 "voice_page_title" = "음성";
 "voice_page_intro" = "말한 소리는 Kelo 서버에서 글자로 바뀌어 입력란에 들어가요. 글자가 저절로 보내지지는 않아요.";
 "voice_model_in_use" = "쓰는 음성 모델";

@@ -131,6 +131,9 @@ struct JobPage: View {
                     ThinProgress(value: p, tone: c.job(d.status), height: 6)
                     Text(L(R.string.work_job_steps, d.steps, d.maxSteps)).font(KeloFont.label).foregroundStyle(c.muted)
                 }
+                if !Timeline.showsStepLimit(w) && d.steps > 0 {
+                    Text(L(R.string.work_job_step_count, d.steps)).font(KeloFont.label).foregroundStyle(c.muted)
+                }
                 if w.active { SecondaryButton(L(R.string.agent_task_stop), fill: true) { confirmStop = true } }
                 if w.canResume { PrimaryButton(L(R.string.work_job_resume)) { model.resumeWorker(id) { tick += 1 } } }
                 SecondaryButton(L(R.string.work_job_answer), icon: .chat, fill: true) { answering = true }

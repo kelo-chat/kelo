@@ -314,4 +314,10 @@ enum AddressSamples {
         """)) else { Issue.record("not read"); return }
         #expect(p.items.first?.quantity == 3 && p.shipping?.source == "once")
     }
+
+    @Test func orderItemsKeepEveryLine() throws {
+        let items = (0..<45).map { "{\"name\":\"item \($0)\",\"quantity\":1}" }.joined(separator: ",")
+        let parsed = OrderItem.parseList(try JSON.parse("[\(items)]"))
+        #expect(parsed.count == 45 && parsed.last?.name == "item 44")
+    }
 }

@@ -1219,6 +1219,7 @@
     <string name="work_job_line">%1$s · In background</string>
     <string name="work_task_in_background">In background</string>
     <string name="work_job_steps">Passaggio %1$d di %2$d</string>
+    <string name="work_job_step_count">Passaggio %1$d</string>
     <string name="work_job_needs_input">Aspetta te</string>
     <string name="work_job_blocked">Bloccata</string>
     <string name="work_job_interrupted">Interrotta</string>

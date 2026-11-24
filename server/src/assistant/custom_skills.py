@@ -15,7 +15,7 @@ Rules:
   (secret_guard.py) before anything is kept;
 - text read from pages, mail or files during the run never becomes a skill on its own: a proposal is only a proposal, and one made
   after outside text reached the run is marked (`outside_text`) so the app says so on the card;
-- a newer proposal for the same skill replaces the older one; at most MAX_PENDING wait (the oldest go first).
+- a newer proposal for the same skill replaces the older one; every other proposal waits until the owner approves or discards it.
 
 API (server.py):
   GET  /api/skills                                    every skill with its source (builtin | custom | installed) and state
@@ -51,10 +51,8 @@ from .packages import SKILL_FILE, SKILL_ID, PackageError, Registry
 log = logging.getLogger(__name__)
 
 PROPOSALS_FILE = "custom_skill_proposals.json"   # next to the custom skills folder (outside it, so it never counts as a skill)
-MAX_PENDING = 20
 DESC_MAX = 300           # characters
 NAME_MAX = 60
-BODY_MAX = 24_000        # characters of the skill's text
 REASON_MAX = 300
 DIFF_LINES = 400         # lines of a diff the app gets
 SECRET_PLACEHOLDER = "[secret removed]"
@@ -154,7 +152,7 @@ class SkillProposals:
     # ---- proposing
     def propose(self, skill: str, description: str, body: str, *, reason: str = "", origin: Mapping[str, Any] | None = None,
                 outside_text: bool = False, allow_code: bool = False, name: str = "") -> dict[str, Any]:
-        """Keep a proposal for the owner. `name`: what the app calls the skill, in the owner's language (default: the id in words). Raises ProposalError with the reason (a built-in or installed id, no text, code, too long)."""
+        """Keep a proposal for the owner. `name`: what the app calls the skill, in the owner's language (default: the id in words). Raises ProposalError with the reason (a built-in or installed id, no text, code)."""
         try:
             sid = self.registry.check_custom_id(str(skill or "").strip().lower())
         except PackageError as e:
@@ -168,8 +166,6 @@ class SkillProposals:
             raise ProposalError("a skill needs a one-line description of when to use it")
         if not text:
             raise ProposalError("a skill needs its text (when to use it, the steps, pitfalls, how to check it worked)")
-        if len(text) > BODY_MAX:
-            raise ProposalError(f"the text is longer than {BODY_MAX} characters; keep the steps short")
         if not allow_code and _CODE_FENCE.search(text):
             raise ProposalError("a skill here is steps in words, not code: leave out code blocks")
         if text.startswith("---"):
@@ -182,7 +178,7 @@ class SkillProposals:
                  "name": shown or skill_title(sid), "body": text, "reason": why, "origin": dict(origin or {"type": "chat"}),
                  "outside_text": bool(outside_text), "created_at": self.clock(), "secrets_removed": n1 + n2 + n3 + n4}
         items = [x for x in self._read() if x.get("skill") != sid] + [entry]
-        self._write(items[-MAX_PENDING:])
+        self._write(items)
         log.info("skill proposal %s for %s (%s)", entry["id"], sid, entry["kind"])
         return self._public(entry)
 
@@ -204,7 +200,7 @@ class SkillProposals:
                  "reason": why, "origin": dict(origin or {"type": "chat"}), "outside_text": bool(outside_text),
                  "created_at": self.clock(), "secrets_removed": n + n2}
         items = [x for x in self._read() if x.get("skill") != sid] + [entry]
-        self._write(items[-MAX_PENDING:])
+        self._write(items)
         log.info("skill note proposal %s for built-in %s", entry["id"], sid)
         return self._public(entry)
 

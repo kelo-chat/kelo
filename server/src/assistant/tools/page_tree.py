@@ -203,3 +203,70 @@ def frame_of(ref: str) -> str:
     """"f1" for "f1e3", "" for a ref of the page itself."""
     m = re.match(r"(f\d+)e\d+$", ref or "")
     return m.group(1) if m else ""
+
+
+def tree_parts(tree: str, size: int) -> list[str]:
+    """The reading cut into consecutive parts at line boundaries, each at most `size` characters (one longer line is its own part).
+    The parts joined in order are the whole reading (browser_read(part=n) reads one of them)."""
+    parts: list[str] = []
+    cur: list[str] = []
+    n = 0
+    for line in tree.splitlines(keepends=True):
+        if cur and n + len(line) > size:
+            parts.append("".join(cur))
+            cur, n = [], 0
+        cur.append(line)
+        n += len(line)
+    if cur:
+        parts.append("".join(cur))
+    return parts or [""]
+
+
+def tree_part_of(tree: str, size: int, words: str) -> int:
+    """The number (1 = the top) of the part of tree_parts(tree, size) that has a line with all the words (casefolded); 0 when no line
+    has them or there are no words. Used to show a long list at the item the job last opened."""
+    want = [w for w in str(words or "").casefold().split() if w]
+    if not want:
+        return 0
+    for k, part in enumerate(tree_parts(tree, size), 1):
+        if any(all(w in line.casefold() for w in want) for line in part.splitlines()):
+            return k
+    return 0
+
+
+def tree_find(tree: str, words: str, size: int) -> tuple[str, int]:
+    """The places of the reading whose line has all the words (casefolded): each with the lines above it that it sits under (the nearest
+    shallower ones) and the lines under it (deeper), overlaps merged, in the reading's own order and cut at `size`. Returns (text, the
+    number of places). A gap between two places shows as "..."."""
+    want = [w for w in str(words or "").casefold().split() if w]
+    if not want:
+        return "", 0
+    lines = tree.split("\n")
+    hits = [i for i, line in enumerate(lines) if all(w in line.casefold() for w in want)]
+    if not hits:
+        return "", 0
+    keep: set[int] = set()
+    for i in hits:
+        keep.add(i)
+        depth = _indent(lines[i])
+        j, need = i - 1, depth
+        while j >= 0 and need > 0:   # the ancestors: the nearest shallower line above, again and again
+            if lines[j].strip() and _indent(lines[j]) < need:
+                keep.add(j)
+                need = _indent(lines[j])
+            j -= 1
+        j = i + 1
+        while j < len(lines) and (not lines[j].strip() or _indent(lines[j]) > depth):   # its own subtree
+            keep.add(j)
+            j += 1
+    out: list[str] = []
+    prev = -2
+    for i in sorted(keep):
+        if out and i != prev + 1:
+            out.append("...")
+        out.append(lines[i])
+        prev = i
+    text = "\n".join(out)
+    if len(text) > size:
+        text = text[:size].rsplit("\n", 1)[0]
+    return text, len(hits)

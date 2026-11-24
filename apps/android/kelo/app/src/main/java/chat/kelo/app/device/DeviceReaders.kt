@@ -24,7 +24,7 @@ object DeviceReaders {
         val byId = LinkedHashMap<Long, Acc>()
         val sel = "${ContactsContract.Data.MIMETYPE} IN (${wanted.joinToString(",") { "?" }})"
         cr.query(ContactsContract.Data.CONTENT_URI, cols, sel, wanted.toTypedArray(), "${ContactsContract.Data.DISPLAY_NAME} ASC")?.use { c ->
-            while (c.moveToNext() && byId.size <= DeviceRules.MAX_CONTACTS) {
+            while (c.moveToNext()) {
                 val a = byId.getOrPut(c.getLong(0)) { Acc() }
                 if (a.name.isBlank()) a.name = c.getString(2).orEmpty()
                 val d1 = c.getString(3).orEmpty()
@@ -62,23 +62,23 @@ object DeviceReaders {
         val sel = "${Telephony.Sms.DATE} >= ? AND ${Telephony.Sms.TYPE} IN (${Telephony.Sms.MESSAGE_TYPE_INBOX}, ${Telephony.Sms.MESSAGE_TYPE_SENT})"
         runCatching {
             cr.query(Telephony.Sms.CONTENT_URI, cols, sel, arrayOf(sinceMs.toString()), "${Telephony.Sms.DATE} DESC")?.use { c ->
-                while (c.moveToNext() && out.size < DeviceRules.MAX_MESSAGES) {
+                while (c.moveToNext()) {
                     val addr = c.getString(0).orEmpty()
                     if (addr.isBlank()) continue
                     out += MessageRow(addr, c.getString(1).orEmpty(), c.getLong(2), c.getInt(3) == Telephony.Sms.MESSAGE_TYPE_SENT, thread = c.getLong(4))
                 }
             }
         }
-        runCatching { out += mms(cr, sinceMs, 500) }
+        runCatching { out += mms(cr, sinceMs) }
         return out
     }
 
-    private fun mms(cr: ContentResolver, sinceMs: Long, max: Int): List<MessageRow> {
+    private fun mms(cr: ContentResolver, sinceMs: Long): List<MessageRow> {
         val out = mutableListOf<MessageRow>()
         val cols = arrayOf(Telephony.Mms._ID, Telephony.Mms.DATE, Telephony.Mms.MESSAGE_BOX, Telephony.Mms.THREAD_ID)
         val sel = "${Telephony.Mms.DATE} >= ? AND ${Telephony.Mms.MESSAGE_BOX} IN (${Telephony.Mms.MESSAGE_BOX_INBOX}, ${Telephony.Mms.MESSAGE_BOX_SENT})"
         cr.query(Telephony.Mms.CONTENT_URI, cols, sel, arrayOf((sinceMs / 1000).toString()), "${Telephony.Mms.DATE} DESC")?.use { c ->
-            while (c.moveToNext() && out.size < max) {
+            while (c.moveToNext()) {
                 val id = c.getLong(0)
                 val sent = c.getInt(2) == Telephony.Mms.MESSAGE_BOX_SENT
                 val text = mmsText(cr, id)
@@ -113,7 +113,7 @@ object DeviceReaders {
         val out = mutableListOf<CallRow>()
         val cols = arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.CACHED_NAME, CallLog.Calls.TYPE, CallLog.Calls.DATE, CallLog.Calls.DURATION)
         cr.query(CallLog.Calls.CONTENT_URI, cols, "${CallLog.Calls.DATE} >= ?", arrayOf(sinceMs.toString()), "${CallLog.Calls.DATE} DESC")?.use { c ->
-            while (c.moveToNext() && out.size < DeviceRules.MAX_CALLS) {
+            while (c.moveToNext()) {
                 out += CallRow(c.getString(0).orEmpty(), c.getString(1).orEmpty(), c.getInt(2), c.getLong(3), c.getLong(4))
             }
         }

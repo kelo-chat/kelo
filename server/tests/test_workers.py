@@ -117,7 +117,7 @@ async def test_delegate_answers_at_once_the_job_runs_to_done_and_the_main_agent_
         assert "Handed off; you will hear back when it is done" in result["output"] and "Do not check on it" in result["output"]
         assert events[-1]["type"] == "done"                        # the chat turn is over while the job still runs
         w = await one_worker(c)
-        assert w["status"] == "running" and w["kind"] == "general" and w["tab"] == f"task:{w['id']}" and w["max_steps"] == 60
+        assert w["status"] == "running" and w["kind"] == "general" and w["tab"] == f"task:{w['id']}" and w["max_steps"] == 0   # no step budget shown
         chat_task = (await c.get("/api/tasks", params={"source": "chat"})).json()["items"][0]
         assert w["parent_task_id"] == chat_task["id"]
         gate.set()
@@ -239,7 +239,7 @@ async def test_a_browser_job_has_its_own_tab_and_a_blocked_job_goes_on_when_the_
         await follow(c, (await c.post("/api/turns", json={"text": "장바구니 봐줘"})).json()["id"])
         w = await one_worker(c, "blocked")
         key = f"task:{w['id']}"
-        assert owners == [key] and sess.open_keys() == [key] and w["max_steps"] == 200
+        assert owners == [key] and sess.open_keys() == [key] and w["max_steps"] == 0
         assert w["last_url"] == "https://shop.example.com/cart" and w["thumbnail"] == f"/api/browser/sessions/{key}/screenshot"
         assert await app.state.sweep_tabs() == [] and not made[0].is_closed()   # a paused job keeps its tab for the user
         sess.take_control(key, "7")
@@ -293,7 +293,7 @@ async def test_a_restart_keeps_the_transcript_marks_the_job_interrupted_and_resu
 
 
 # ---------------------------------------------------------------------------------------------------------- limits
-async def test_at_most_n_jobs_run_at_once_and_a_job_cannot_start_another(tmp_path):
+async def test_jobs_are_not_capped_at_once_and_a_job_cannot_start_another(tmp_path):
     gate = asyncio.Event()
 
     def chat(req, n):
@@ -302,20 +302,17 @@ async def test_at_most_n_jobs_run_at_once_and_a_job_cannot_start_another(tmp_pat
         return [ToolCall("d1", "delegate", '{"task": "첫 번째 일"}'), ToolCall("d2", "delegate", '{"task": "두 번째 일"}'), Done("tool_calls")]
 
     async def worker(req, n):
-        if n == 0:
-            return call("delegate", {"task": "더 맡기기"}, cid="c-deeper")      # not in its tool list
-        assert "unknown tool 'delegate'" in req.messages[-1]["content"]
         await gate.wait()
         return call("report", {"status": "done", "summary": "끝"}, cid="c-end")
 
     brain = Brain(chat=chat, worker=worker)
-    app = create_app(app_settings(tmp_path, workers_max=1), tools=[], stream_fn=brain, with_worker_tools=True)
+    app = create_app(app_settings(tmp_path), tools=[], stream_fn=brain, with_worker_tools=True)
     async with Running(app) as srv, httpx.AsyncClient(base_url=srv.url, headers=AUTH) as c:
         events = await follow(c, (await c.post("/api/turns", json={"text": "두 개 맡겨줘"})).json()["id"])
         outs = [e["output"] for e in events if e["type"] == "tool_result"]
-        assert outs[0].startswith("Handed off") and outs[1].startswith("Error: 1 background jobs are running already")
-        assert len(await worker_list(c)) == 1
-        assert (await c.get("/api/workers")).json()["running"] == 1
+        assert outs[0].startswith("Handed off") and outs[1].startswith("Handed off")   # no cap on jobs at once
+        assert len(await worker_list(c)) == 2
+        assert (await c.get("/api/workers")).json()["running"] == 2
         gate.set()
         await one_worker(c, "done")
     # and a job's own context refuses delegate even if it were offered
@@ -326,16 +323,29 @@ async def test_at_most_n_jobs_run_at_once_and_a_job_cannot_start_another(tmp_pat
         current_worker.reset(token)
 
 
-def test_budgets_by_kind_and_the_larger_chat_step_budget():
-    lim = Limits(steps=200, minutes=60)
-    assert lim.budget("browser") == (200, 60) and lim.budget("research") == (100, 30) and lim.budget("general") == (60, 30)
-    assert lim.budget("browser", 500)[1] == 240 and lim.budget("general", 5)[1] == 5
-    assert Settings(token="x" * 16).max_steps == 30
+async def test_a_time_the_owner_gives_a_job_is_not_cut_to_four_hours():
+    from assistant.workers import WorkerHost, Workers
+    now = [1_800_000_000.0]
+    async def nothing(*_a):
+        return None
+    host = WorkerHost(start_turn=lambda *a, **k: None, cancel_turn=lambda t: None, handoff=nothing, emit=nothing, tools=lambda: [])
+    w = Workers(Store(), host, Limits(), clock=lambda: now[0])
+    out = await w.delegate({"task": "finish the list by tomorrow", "kind": "general", "deadline_min": 1440})   # an extra argument is ignored
+    wid = out.split("(job ")[1].split(":")[0]
+    assert w.get(wid)["deadline_at"] is None
+    now[0] += 5 * 3600
+    assert w.get(wid)["status"] not in ("done", "failed", "stopped", "blocked")
+
+
+def test_stretch_shares_by_kind_and_the_larger_chat_step_budget():
+    lim = Limits(steps=200)
+    assert lim.stretch("browser") == 200 and lim.stretch("research") == 100 and lim.stretch("general") == 60
+    assert not hasattr(Settings(token="x" * 16), "max_steps")
     env = {"ASSISTANT_TOKEN": "t" * 20}
     s = Settings.from_env(env)
-    assert (s.max_steps, s.workers_max, s.worker_steps, s.worker_minutes) == (30, 3, 200, 60)
-    s = Settings.from_env({**env, "ASSISTANT_WORKERS_MAX": "5", "ASSISTANT_WORKER_STEPS": "300", "ASSISTANT_MAX_STEPS": "40"})
-    assert (s.workers_max, s.worker_steps, s.max_steps) == (5, 300, 40)
+    assert (s.workers_on, s.worker_steps) == (True, 200)
+    s = Settings.from_env({**env, "ASSISTANT_WORKERS_MAX": "5", "ASSISTANT_WORKER_STEPS": "300"})
+    assert (s.workers_on, s.worker_steps) == (True, 300)
 
 
 async def test_a_chat_turn_may_take_more_than_twelve_steps_now(tmp_path):
@@ -505,19 +515,21 @@ async def test_an_approval_inside_a_job_reaches_the_user_like_an_unattended_run_
 
 # ---------------------------------------------------------------------------------------------------------- our own words
 def test_no_site_specific_or_borrowed_words_in_the_jobs_code_tools_or_prompt():
-    code = (ROOT / "server" / "src" / "assistant" / "workers.py").read_text(encoding="utf-8")
+    code = "\n".join((ROOT / "server" / "src" / "assistant" / name).read_text(encoding="utf-8") for name in ("workers.py", "job_items.py"))
     from assistant.workers import WorkerHost, Workers
     host = WorkerHost(start_turn=lambda *a: None, cancel_turn=lambda t: None, handoff=None, emit=None, tools=lambda: [])
     para = next(t for t in Workers(Store(), host, Limits()).main_tools() if t.name == "delegate").description   # how to hand off long work
     for text in (code, para):
         assert not re.search(r"\b[\w-]+\.(com|net|org|kr|co|io)\b", text)       # no web addresses
         assert not re.search(r"lotto|로또|복권|coupang|쿠팡|naver|네이버|amazon|subagent", text, re.I)
-    assert len(para) < 780                                                      # a few short lines (600 before the checkout and phone kinds)
+    assert len(para) < 920                                                      # a few short lines (600 before the checkout and phone kinds; 780 before the job-brief rule)
 
 
 async def test_job_progress_shows_how_far_a_long_job_is_on_the_job_card(tmp_path):
-    steps = [call("job_progress", {"done": 300, "total": 1545, "label": "댓글 삭제"}),
-             call("echo_item", {}), call("report", {"status": "done", "summary": "끝났어요."})]
+    """The card's line is the server's record of the job's list (its items), not a number the model typed."""
+    recorded = [{"name": f"comment {i}", "state": "done"} for i in range(300)]
+    steps = [call("job_progress", {"total": 1545, "items": recorded, "label": "댓글 삭제"}),
+             call("echo_item", {}), call("report", {"status": "blocked", "summary": "사이트 한도예요.", "reason": "site_limit"})]
 
     def worker(req, n):
         return steps[n]
@@ -529,13 +541,27 @@ async def test_job_progress_shows_how_far_a_long_job_is_on_the_job_card(tmp_path
     app = create_app(app_settings(tmp_path), tools=[echo_tool], stream_fn=brain, with_worker_tools=True)
     async with Running(app) as srv, httpx.AsyncClient(base_url=srv.url, headers=AUTH) as c:
         await follow(c, (await c.post("/api/turns", json={"text": "댓글 전부 지워줘"})).json()["id"])
-        done = await one_worker(c, "done")
+        done = await one_worker(c, "blocked")
         assert done["status_text"] == "300 / 1,545 · 댓글 삭제"          # the next tool call did not overwrite it
         assert (await worker_list(c))[0]["status_text"] == "300 / 1,545 · 댓글 삭제"
+        assert done["progress"] == {"done": 300, "total": 1545}
         names = [t["function"]["name"] for t in brain.calls["worker"][0].tools]
         assert "job_progress" in names
         brief = next(m["content"] for m in brain.calls["worker"][0].messages if JOB_MARK in str(m.get("content")))
-        assert "job_progress(done, total, label)" in brief and "2-3 other ways" in brief
+        assert "job_progress" in brief and "2-3 other ways" in brief
+
+
+def test_without_a_list_the_job_card_shows_the_models_own_number():
+    import asyncio as aio
+    from assistant.workers import _Live, current_worker
+    ws = _bare_workers()
+    ws._live["wnum"] = _Live()
+    token = current_worker.set("wnum")
+    try:
+        out = aio.run(ws.progress_tool().handler({"done": 300, "label": "댓글 삭제"}))
+    finally:
+        current_worker.reset(token)
+    assert ws._live["wnum"].progress == "300 · 댓글 삭제" and out.startswith("Progress shown")
 
 
 def test_the_progress_line_counts_what_went_through_from_the_servers_own_records(tmp_path):
@@ -598,7 +624,47 @@ def test_a_research_job_is_told_its_browser_is_not_signed_in_and_its_tab_kind_is
     ws = _bare_workers()
     monkeypatch.setattr(ws, "_row", lambda wid: {"kind": "research"} if wid == "rjob" else {"kind": "browser"} if wid == "bjob" else None)
     assert ws.kind_of("rjob") == "research" and ws.kind_of("bjob") == "browser" and ws.kind_of("none") == ""
-    brief = ws._brief("rjob", "compare prices", "research", "", [], 10, 5)
+    brief = ws._brief("rjob", "compare prices", "research", "", [])
     assert ("This browser is not signed in to any site. When a step needs a sign-in, skip it and say in your report what you "
             "could not check.") in brief
-    assert "not signed in" not in ws._brief("bjob", "compare prices", "browser", "", [], 10, 5)
+    assert "not signed in" not in ws._brief("bjob", "compare prices", "browser", "", [])
+
+
+# ---------------------------------------------------------------------------------------------------------- newest word, only what changed (brief F; owner 2026-11-22)
+def test_a_long_job_keeps_its_brief_and_every_later_note_when_old_steps_are_left_out():
+    from assistant.workers import WorkerHost, Workers, Limits
+    host = WorkerHost(start_turn=lambda *a: None, cancel_turn=lambda t: None, handoff=None, emit=None, tools=lambda: [], window=lambda: 8000)
+    w = Workers(Store(), host, Limits())
+    msgs = [{"role": "user", "content": "BRIEF"}, {"role": "user", "content": "add to the wish list is allowed"}]
+    for i in range(30):
+        msgs.append({"role": "assistant", "content": f"step {i} " + "s" * 3000})
+        msgs.append({"role": "tool", "tool_call_id": f"t{i}", "content": f"result {i} " + "r" * 6000})
+        msgs.append({"role": "user", "content": [{"type": "text", "text": f"picture {i}"},
+                                                  {"type": "image_url", "image_url": {"url": "data:image/png;base64," + "A" * 8000}}]})
+    msgs.insert(40, {"role": "user", "content": "a later note: keep the wish list"})
+    out = w._fit(msgs)
+    assert out[0]["content"] == "BRIEF"
+    assert any(m.get("content") == "add to the wish list is allowed" for m in out)
+    assert any(m.get("content") == "a later note: keep the wish list" for m in out)
+    assert any("left out" in str(m.get("content")) for m in out)
+    assert len(out) < len(msgs)
+    pictures = sum(isinstance(m.get("content"), list) for m in out)       # the oldest pictures and tool results went first
+    assert pictures < 30 and not any("picture 0" in str(m.get("content")) for m in out)
+    assert not any(m.get("tool_call_id") == "t0" for m in out)
+
+
+def test_the_brief_asks_for_the_newest_word_and_the_relay_tools_for_only_what_changed():
+    # owner 2026-11-22 (answer ga): an update to a job carries only what changed or what comes next, never every rule again; the job
+    # keeps its brief and every note (_fit) and follows the newest (NEWEST_NOTE); the full rules go in delegate's task
+    from assistant.workers import WorkerHost, Workers, Limits
+    host = WorkerHost(start_turn=lambda *a: None, cancel_turn=lambda t: None, handoff=None, emit=None, tools=lambda: [])
+    w = Workers(Store(), host, Limits())
+    assert "newer than it" in w._brief("w1", "체험단 신청", "", "", [])
+    tools = {t.name: t for t in w.main_tools()}
+    wm, note = tools["worker_message"].description, tools["resume"].parameters["properties"]["note"]["description"]
+    for text in (wm, note):
+        assert "only what changed, or what comes next" in text and "from the start" in text and "still holds" in text
+        assert "every rule" not in text and "still applies" not in text and "in full" not in text
+    assert "answer_to" in wm and "the user's answer" in note
+    d = tools["delegate"].description
+    assert "the limits they set and no others" in d and len(d) < 920

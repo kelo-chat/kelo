@@ -1244,6 +1244,7 @@
     <string name="work_job_line">%1$s · У фоні</string>
     <string name="work_task_in_background">У фоні</string>
     <string name="work_job_steps">Крок %1$d з %2$d</string>
+    <string name="work_job_step_count">Крок %1$d</string>
     <string name="work_job_needs_input">Чекає на вас</string>
     <string name="work_job_blocked">Застрягло</string>
     <string name="work_job_interrupted">Перервано</string>

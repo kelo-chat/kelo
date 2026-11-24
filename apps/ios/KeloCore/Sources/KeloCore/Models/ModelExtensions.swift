@@ -169,8 +169,7 @@ public enum LookbackRules {
     }
 }
 
-/// Chat history kept on the phone for the next open (Android ChatHistoryCache): the newest 200 messages, at most 300k characters.
+/// Chat history kept on the phone for the next open (Android ChatHistoryCache): at most 300k characters.
 public enum ChatHistoryCache {
-    public static let maxMessages = 200
     public static let maxChars = 300_000
 }

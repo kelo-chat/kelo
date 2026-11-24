@@ -87,9 +87,9 @@ public enum DictationWay: Equatable, Sendable {
     }
 }
 
-/// What went wrong with a server recognition, for the one line near the composer.
+/// What went wrong with a server recognition, for the one line near the composer. tooLong: an older server's own limit (its 413 says voice_too_long). tooBig: something on the way to the server (a tunnel's or proxy's request-body limit) refused the recording.
 public enum VoiceProblem: Equatable, Sendable {
-    case nothingHeard, offline, busy, tooLong, notReady, failed
+    case nothingHeard, offline, busy, tooLong, tooBig, notReady, failed
 }
 
 /// httpStatus nil = no connection. nothingHeard is decided by the caller (the text came back empty).
@@ -97,7 +97,7 @@ public func voiceProblem(httpStatus: Int?, code: String?) -> VoiceProblem {
     guard let status = httpStatus else { return .offline }
     switch status {
     case 429: return .busy
-    case 413: return .tooLong
+    case 413: return code == "voice_too_long" ? .tooLong : .tooBig   // voice_too_long: an older server that still limits one recording (120 s); any other 413: refused on the way (a tunnel's or proxy's body limit)
     case 409: return .notReady
     default: return .failed
     }
@@ -200,10 +200,9 @@ public enum VoiceDownloadRing {
     }
 }
 
-/// The recording clock: two minutes at most; the countdown shows from 1:50.
+/// The recording clock: the countdown shows for the last 10 seconds of an older server's limit.
 public enum RecordingClock {
-    public static let maxMs: Int64 = 120_000
-    public static let countdownFromMs: Int64 = 110_000
+    public static let countdownMs: Int64 = 10_000
 
     /// m:ss, as the sound graph's clock reads.
     public static func clock(_ ms: Int64) -> String {

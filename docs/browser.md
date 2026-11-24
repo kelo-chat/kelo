@@ -122,6 +122,7 @@ Windows) and on Linux, and all containers keep `cap_drop: [ALL]`.
     blocked or changed to get past a refusal. The pauses are kept in memory (a server restart
     clears them). The owner lists them with `GET /api/browser/refusal-pauses` and clears one with `DELETE /api/browser/refusal-pauses/{site}`;
     there is no settings screen for them yet.
+    The owner's own request in the chat lifts a pause (`browser_try_site_again`, chat only); runs nobody watches keep the 6 hours.
 - **Notifications (2026-11-15)**: "ask" by policy, so a site reads `default` and never `denied`. Generic, for every site; no site is named.
 - **Not done yet (open, from the 2026-11-18 card)**: the live identity check (`tools/identity_check.py`) is not written or run; the
   per-user language and time zone (the app's own setting) are not in; the take-over size still uses the
@@ -169,17 +170,13 @@ purchase on the same site need no second card. Sign-ins (`browser_login`), uploa
 
 After a payment Kelo reads the confirmation page and calls `purchase_result` (`tools/purchase.py`, the checks in `receipt.py`) with the
 order number, the total charged, the items and the cancel terms the page shows. The server compares them with what the owner approved
-(a higher total, another item, option or quantity is a mismatch; a lower total is fine and said). The owner's three rules:
+(a higher total, another item, option or quantity is a mismatch; a lower total is fine and said). The owner's rules (2026-11-23):
 
-1. A wrong charge and cancelling is free right now (the page says so, or its deadline is still ahead): Kelo cancels the order at once,
-   money back first, then reports. The cancel click of that order on that site goes through without a card for a few minutes
-   (`BrowserSession.allow_cancel`, only words that cancel an order, never an account or a subscription); it is logged as a cancel of a
-   wrong charge and the owner gets an urgent notice.
-2. A wrong charge and cancelling costs a fee, or the terms are unclear: Kelo never cancels on its own, because that would lock in the
-   fee. It asks the owner at once with the amount charged against the approved one, the difference, the fee and until when cancelling
-   is free or cheaper. Allow cancels the order, Deny keeps it. An unanswered card gets the usual follow-ups, with the free-until time
-   as the deadline when known.
-3. The report says the approved condition and the real charge plainly, without excuses, and gives the next option.
+1. A charge that differs is never cancelled by Kelo. The order is recorded as placed with the difference noted, the owner gets one
+   urgent notice, and the report says in one line the approved amount, the shop's amount, what differs and the order number, with
+   the page's cancel terms when it gave any, and offers to cancel.
+2. Cancelling is a separate task, done only when the owner asks; its cancel click asks like any other deletion.
+3. Before the press nothing changes: a higher total or changed terms are refused and need a new approval.
 
 If a task ends with a paid order whose receipt was never checked, the report ends with one line saying so and asking the owner to check
 the order.
@@ -191,7 +188,7 @@ To have every click and typing step ask, as before, set `ASSISTANT_APPROVE_BROWS
 A page's own pop-ups (JavaScript `alert`, `confirm`, `prompt`, and the question a page asks before it is left) are answered the moment
 they open (`BrowserSession._watch`; the rules are in `tools/page_dialogs.py`, owner report 2026-11-19):
 
-- **OK** only for the user: they hold the tab (the pop-up came from their own tap), a purchase or cancel window they allowed on that site
+- **OK** only for the user: they hold the tab (the pop-up came from their own tap), a purchase window they allowed on that site
   is open, or it is a step of the order they asked for (`Orders.dialog_ok`).
 - Otherwise an **alert** (only OK; closing it chooses nothing) is closed and a **question** (confirm, prompt, leaving the page, a kind
   the browser did not name) is answered **Cancel**. Its words come from the site, only words would tell a sign-in question from
@@ -331,8 +328,8 @@ instead. The agent is told to answer lookups and price comparisons this way in t
 | Tool | What it does | Approval |
 |---|---|---|
 | `browser_downloads` | lists what pages of this tab downloaded (name, size, state, site) | no |
-| `browser_save_download(name, save_as?)` | copies a finished download into the user's Results (files/, ≤ 100 MB; programs refused by name and by first bytes) | no |
-| `browser_upload(selector, files)` | sets `uploads/...` or `files/...` into a file input (≤ 10 files, ≤ 50 MB) | every time, card names files and site; never remembered |
+| `browser_save_download(name, save_as?)` | copies a finished download into the user's Results (files/; programs refused by name and by first bytes) | no |
+| `browser_upload(selector, files)` | sets `uploads/...` or `files/...` into a file input (≤ 10 files; any size: a file over the browser driver's one-piece limit is handed into the page in pieces) | every time, card names files and site; never remembered |
 | `browser_save_pdf(name?)` | the page as a PDF in Results (files/) (`Page.printToPDF`) | no |
 | `browser_private(on, use_login_of?)` | a private context for a sensitive one-off visit; nothing kept; optionally copies one site's sign-in in | no |
 | `browser_site_state(action, site)` | save / load / forget / list a site's cookies + local storage (memory only, 12 h) | no |
@@ -340,7 +337,10 @@ instead. The agent is told to answer lookups and price comparisons this way in t
 
 Downloads: the browser writes them to the `browser-downloads` volume (`/downloads`, files named by download id); the server mounts it
 read-only (`BROWSER_DOWNLOADS_DIR=/browser-downloads`) and copies a file only when asked. Executables are cancelled in the browser before
-they finish; anything over 200 MB is cancelled; files older than a day are deleted by the browser container.
+they finish; files older than a day are deleted by the browser container. A download has no size limit, but one that would leave the
+disk with less than `DISK_KEEP_FREE_BYTES` free (hosting/capacity.py, the margin uploads keep) is cancelled - only that download, checked
+on every progress event; the browser deletes its partial `<id>.crdownload` file, and the tab's next reading tells the agent, with the
+user's words (`DOWNLOAD_DISK_NOTE`).
 
 Pace of input (`tools/humanize.py`): the agent handles pages the way a person at that browser would. The pointer keeps its place per tab
 and moves to a target along a curved, eased path with a little tremor (longer and slower for far or small targets, now and then a slight

@@ -70,6 +70,7 @@ LABELS: dict[str, tuple[str, bool]] = {
     "browser_profile_delete": (N_("Deleting a browser profile"), False),
     "find_login_code": (N_("Finding a sign-in code in mail"), False),
     "browser_human_check": (N_("Trying the human check"), False),
+    "browser_try_site_again": (N_("Trying the site again"), False),
     "browser_look": (N_("Looking at the page"), False),
     "view_image": (N_("Looking at a photo"), False),
     "vault_status": (N_("Checking the vault"), True),
@@ -126,6 +127,7 @@ LABELS: dict[str, tuple[str, bool]] = {
     "write_file": (N_("Saving a note"), False),
     "remember": (N_("Noting this down"), False),
     "memory_explain": (N_("Checking memory"), True),
+    "memory_search": (N_("Searching memory"), True),
     "forget_plan": (N_("Looking for what to forget"), False),
     "forget_confirm": (N_("Forgetting that information"), False),
     "react": (N_("Reacting to your message"), True),
@@ -243,7 +245,6 @@ ASKS: dict[str, str] = {
     "confirm_purchase": N_("Pay for this?"),
     "checkout_review": N_("Pay for this?"),
     "order_preapprove": N_("Approve this order in advance?"),
-    "purchase_result": N_("Cancel this order?"),
     "connector_send": N_("Send this to the service?"),
     "email_send": N_("Send this email?"),
     "email_update": N_("Move these messages to the trash?"),   # only moving to the trash asks
@@ -259,7 +260,7 @@ ASKS: dict[str, str] = {
     "phone_calendar_update": N_("Change this in the phone calendar?"),
     "phone_call": N_("Open the dialer with this number?"),
     "phone_send_text": N_("Send this text?"),
-    "request_task_permission": N_("During this task, {action} on {site}, up to {count} times. Go ahead?"),
+    "request_task_permission": N_("Until this reply ends, {action} on {site}. Go ahead?"),
     "schedule_create": N_("Create this automation?"),
     "schedule_delete": N_("Delete this automation?"),
     "schedule_update": N_("Change this automation?"),
@@ -295,30 +296,39 @@ def done(name: str) -> str:
     return t(DONE_ANY, label=label(name), n="{n}")
 
 
-# request_task_permission for many items (several sites, or a list of what was found)
-ASK_MANY = N_("{count} {what}: {action}. Go ahead?")
-ASK_ALL = N_("All {count} {what}: {action}. Go ahead?")
-ASK_MANY_PLAIN = N_("{action} for {count} items during this task. Go ahead?")
-ASK_ALL_PLAIN = N_("{action} for all {count} found. Go ahead?")
+# request_task_permission: where, what, until when; a number only for linked sites (owner 2026-11-22 21:16). The plain reply question is
+# ASKS["request_task_permission"].
+ASK_REPLY_LINKS = N_("Until this reply ends, {action} on up to {count} sites the links in what was read lead to. Go ahead?")
+ASK_REPLY_PLUS_LINKS = N_("Until this reply ends, {action} on up to {count} sites, listed or reached by the links in what was read. Go ahead?")
+ASK_JOB = N_("During this job, {action} on {site}, until it is done. Go ahead?")
+ASK_JOB_LINKS = N_("During this job, {action} on up to {count} sites the links in what was read lead to, until it is done. Go ahead?")
+ASK_JOB_PLUS_LINKS = N_("During this job, {action} on up to {count} sites, listed or reached by the links in what was read, until it is done. "
+                        "Go ahead?")
 
 
-def _ask_many(args: dict[str, Any]) -> str:
-    from .tools.task_permission import many, plan_of
+def _in_job() -> bool:
+    """The question is asked inside a background job: its permission holds until the job ends."""
+    from .tools.task_permission import current_scope, is_job
+    return is_job(current_scope())
+
+
+def _ask_permission(args: dict[str, Any]) -> str:
+    """request_task_permission's question: where and what, until the reply / job ends; no count, except how many linked sites it reaches
+    at most (the number on the card the owner approves)."""
+    from .tools.task_permission import job_where, plan_of
     p = plan_of(args)
-    if not (many(p) or p["targets"]) or not p["action"] or p["count"] < 1:
+    where, links = job_where(p)
+    if not p["action"] or not (where or links):
         return ""
-    if p["what"]:
-        return t(ASK_ALL if p["all"] else ASK_MANY, what=p["what"], action=p["action"], count=p["count"])
-    return t(ASK_ALL_PLAIN if p["all"] else ASK_MANY_PLAIN, action=p["action"], count=p["count"])
+    job = _in_job()
+    if links:
+        key = (ASK_JOB_PLUS_LINKS if where else ASK_JOB_LINKS) if job else (ASK_REPLY_PLUS_LINKS if where else ASK_REPLY_LINKS)
+        return t(key, count=p["count"], action=p["action"])
+    return t(ASK_JOB if job else ASKS["request_task_permission"], site=where, action=p["action"])
 
 
 def _ask_fields(name: str, args: dict[str, Any]) -> dict[str, Any]:
     """The words a question with {fields} is filled with (from the call's own arguments)."""
-    if name == "request_task_permission":
-        from .tools.task_permission import _site
-        site, action = _site(str(args.get("site") or "")), " ".join(str(args.get("action") or "").split())[:80]
-        count = str(args.get("max_count") or "").strip()[:6]
-        return {"site": site, "action": action, "count": count} if site and action and count else {}
     return {}
 
 
@@ -333,8 +343,8 @@ def ask(name: str, args: dict[str, Any] | None = None) -> str:
         return ""
     if name == "email_update" and str((args or {}).get("action") or "").strip().lower() in MAIL_ASKS:
         return t(MAIL_ASKS[str(args["action"]).strip().lower()])
-    if name == "request_task_permission" and (whole := _ask_many(args or {})):
-        return whole
+    if name == "request_task_permission":
+        return _ask_permission(args or {})
     fields = _ask_fields(name, args or {})
     if "{" in ASKS[name] and not fields:
         return ""

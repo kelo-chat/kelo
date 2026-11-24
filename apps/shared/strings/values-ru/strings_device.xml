@@ -34,6 +34,7 @@
     <string name="device_send_now">Отправить сейчас</string>
     <string name="device_sending">Отправка…</string>
     <string name="device_send_failed">Не удалось отправить. Скоро попробую снова.</string>
+    <string name="device_send_too_large">Слишком большой объём, чтобы отправить за один раз. Если сервер Kelo не обновлён, обновите его.</string>
     <string name="device_off_failed">Выключено. Остатки на сервере удалятся при следующем подключении.</string>
     <string name="device_denied">Разрешение выключено. Чтобы включить это, разрешите доступ в настройках.</string>
     <string name="device_open_settings">Открыть настройки</string>

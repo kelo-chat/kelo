@@ -34,6 +34,7 @@
     <string name="device_send_now">Gửi ngay</string>
     <string name="device_sending">Đang gửi…</string>
     <string name="device_send_failed">Chưa gửi được. Mình sẽ thử lại sau ít phút.</string>
+    <string name="device_send_too_large">Quá lớn để gửi một lần. Nếu máy chủ Kelo chưa phải bản mới nhất, hãy cập nhật.</string>
     <string name="device_off_failed">Đã tắt. Dữ liệu còn trên máy chủ sẽ bị xóa ở lần kết nối tới.</string>
     <string name="device_denied">Quyền đang tắt. Hãy cho phép trong Cài đặt để bật.</string>
     <string name="device_open_settings">Mở Cài đặt</string>

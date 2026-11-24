@@ -1059,6 +1059,7 @@
 "work_job_line" = "%1$s · バックグラウンド";
 "work_task_in_background" = "バックグラウンドで実行中";
 "work_job_steps" = "ステップ %1$d / %2$d";
+"work_job_step_count" = "ステップ %1$d";
 "work_job_needs_input" = "あなたの返事待ち";
 "work_job_blocked" = "行き詰まり";
 "work_job_interrupted" = "中断";
@@ -1742,6 +1743,7 @@
 "device_send_now" = "今すぐ送る";
 "device_sending" = "送信中…";
 "device_send_failed" = "送れませんでした。少ししたらもう一度送ります。";
+"device_send_too_large" = "一度に送るには大きすぎて送れませんでした。Kelo サーバーが最新でなければアップデートしてください。";
 "device_off_failed" = "オフにしました。サーバーに残った内容は次に接続したときに削除します。";
 "device_denied" = "許可がオフです。設定で許可するとオンにできます。";
 "device_open_settings" = "設定を開く";
@@ -2544,6 +2546,7 @@
 "voice_server_offline" = "Kelo サーバーに接続できず、文字に変換できませんでした。";
 "voice_server_busy" = "Kelo サーバーが別の録音を処理中です。少し経ってからもう一度お試しください。";
 "voice_server_too_long" = "録音が長すぎます。2 分以内にお話しください。";
+"voice_server_too_big" = "録音が大きすぎて Kelo サーバーに届きませんでした。";
 "voice_page_title" = "音声";
 "voice_page_intro" = "話した声は Kelo サーバーで文字になり、入力欄に入ります。自動で送信されることはありません。";
 "voice_model_in_use" = "使用中の音声モデル";

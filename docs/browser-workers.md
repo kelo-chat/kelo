@@ -61,6 +61,7 @@ says briefly that it started.
   (`prompt.buying_filled`): `buying-job.md` (payment switch off) or `buying-job-specialist.md` (on) with the browser switch on; `buying-specialist.md`
   with only the payment switch on; the paragraph of `system.md` with both off. Jobs read the same system prompt, so the brief of a browser /
   general / checkout / research job ends with `BROWSER_NOTE` ("you are that job: click and type yourself").
+  A job a scheduled run starts also gets that schedule's own instructions in its brief (`STARTED_BY_BRIEF`).
 - Question ids (the reference's `answer_to`): a job's `report(status="needs_input")` stores `question_id` (`q_` + 16 hex digits) on the job row
   (column `workers.question_id`, migrated). The id is in the handoff text the chat gets ("Question id: ..."), in `worker_status` and in the job's
   API object while the job waits. `worker_message(id, text, answer_to=<id>)` delivers the text as the answer to that question (the job goes on);
@@ -143,6 +144,35 @@ instance without touching it:
 - on exit, also on failure or Ctrl-C, removes the container (and with it the database copy) and the image tag.
 The eval's own checks stay: OpenAI is refused, `--yes` is needed, CI refuses. The run spends the owner's model quota (about 5-30 requests a
 run); it needs the owner's OK to start.
+
+## Long jobs (2026-11-22, card p-bulk-job-through)
+
+A job has no step, time or token budget and no cap on how many run at once (owner decision 2026-11-22). It goes on in stretches: a stretch
+is the loop check's window (`Limits.steps`, `ASSISTANT_WORKER_STEPS`, research half, general under a third); a stretch in which no new
+distinct tool call succeeded stops the job, and any other stretch is followed by the next one by itself. A job that works through a list
+keeps the list on the server (`job_items.py`, table `job_items`, written by `job_progress(items=...)`): an item recorded done stays done,
+and each stretch, resume or pick-up is told the record (finished, skipped with why, left for later). `report` ends the job only when the
+list is finished, it needs the user, or no permitted way is left: while items are left, a report without a reason is refused by the
+server. The owner hears the record's counts and names once, at the end. `ASSISTANT_WORKERS=0` turns jobs off in a copy. A page too long
+for one reading is read in parts (`browser_read(part=n)`) or by words (`browser_read(find="words")`).
+A task permission (`request_task_permission`) has no count, no step count per item, no cut of its list and no time limit (owner
+decisions 2026-11-22): a chat reply's lasts until that reply ends, a job's until that job ends, and one the reply hands to the job it
+starts with `delegate` lasts there until that job ends. A job ends when it is done, fails or is stopped, and its permission ends at that
+moment (`WorkerHost.on_over`); a job waiting for the owner keeps it for itself, and a stopped job that is resumed asks again. A permission with a list covers every step of its kind on its sites, not only
+the listed items. The one number that limits is linked sites (`from_links`): at most the number on the card the owner approved, in a
+reply and in a job, a site counting from its first covered step whatever the tool (a typed submit too); the next new site asks again. A step on a site or of a kind the permission does not name still asks, payments,
+sign-ups, account changes and password fields always ask, and a finished reply's or job's permission is never used again. The card
+says what the permission really allows: every site it holds on (no "+N"), the kind of step, until when ("until this reply ends" and,
+if the reply hands the work to a background job, until that job is done; "until this job is done"), a number only for linked sites,
+and with a list that the list does not limit it. Its lines are sent with `full`, so the released apps draw them whole (owner
+2026-11-22: a card shows everything it allows).
+When a job comes back to a long list, its reading starts at the part around the item it last clicked (`[A long page: part k of n shown,
+around the item last opened ...]`), general for every site.
+A step of the job that went through (done_once's ledger) after the job's newest list record is named in that record line, so the next stretch,
+resume or pick-up checks it on the site and records the item (done, not "skipped, already done") before going on (card p-job-unrecorded-steps).
+When a job ends with a report (done, needs_input, blocked or failed) and such steps are still unrecorded, the owner's report says how many:
+the handoff gets a line next to the item counts, and the job page's report details end with the same number in the owner's language
+(`job_items.UNRECORDED_LINE`, every locale); nothing when there are none or the job keeps no list (card p-job-report-unrecorded).
 
 ## Product search (2026-11-19, card p-shopping-like-reference)
 The shopping flow matches the reference flow (F1-F9):

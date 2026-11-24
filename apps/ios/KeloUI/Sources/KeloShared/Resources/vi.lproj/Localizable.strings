@@ -1057,6 +1057,7 @@
 "work_job_line" = "%1$s · Chạy nền";
 "work_task_in_background" = "Đang chạy nền";
 "work_job_steps" = "Bước %1$d/%2$d";
+"work_job_step_count" = "Bước %1$d";
 "work_job_needs_input" = "Đang chờ bạn";
 "work_job_blocked" = "Bị kẹt";
 "work_job_interrupted" = "Bị gián đoạn";
@@ -1740,6 +1741,7 @@
 "device_send_now" = "Gửi ngay";
 "device_sending" = "Đang gửi…";
 "device_send_failed" = "Chưa gửi được. Mình sẽ thử lại sau ít phút.";
+"device_send_too_large" = "Quá lớn để gửi một lần. Nếu máy chủ Kelo chưa phải bản mới nhất, hãy cập nhật.";
 "device_off_failed" = "Đã tắt. Dữ liệu còn trên máy chủ sẽ bị xóa ở lần kết nối tới.";
 "device_denied" = "Quyền đang tắt. Hãy cho phép trong Cài đặt để bật.";
 "device_open_settings" = "Mở Cài đặt";
@@ -2542,6 +2544,7 @@
 "voice_server_offline" = "Không kết nối được tới máy chủ Kelo để chuyển thành văn bản.";
 "voice_server_busy" = "Máy chủ Kelo đang xử lý một bản ghi khác. Thử lại sau ít phút.";
 "voice_server_too_long" = "Bản ghi quá dài. Vui lòng nói dưới 2 phút.";
+"voice_server_too_big" = "Bản ghi âm quá lớn nên không tới được máy chủ Kelo.";
 "voice_page_title" = "Giọng nói";
 "voice_page_intro" = "Giọng nói của bạn được chuyển thành văn bản trên máy chủ Kelo, rồi văn bản được đưa vào ô nhập. Không có gì tự gửi đi.";
 "voice_model_in_use" = "Mô hình giọng nói đang dùng";

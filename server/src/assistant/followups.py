@@ -335,7 +335,7 @@ class Followups:
         return "gone" if not c else "saved" if c.get("secret") else "waiting"
 
     def _card_deadline(self, card: dict[str, Any]) -> float | None:
-        """The time a card itself says matters (purchase_result: until when cancelling a wrong charge is free or cheaper), if ahead."""
+        """The time a card itself says matters (its deadline_at), if ahead."""
         try:
             at = float(card.get("deadline_at") or 0)
         except (TypeError, ValueError):

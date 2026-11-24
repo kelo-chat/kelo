@@ -1297,6 +1297,7 @@
     <string name="work_job_line">%1$s · في الخلفية</string>
     <string name="work_task_in_background">في الخلفية</string>
     <string name="work_job_steps">الخطوة %1$d من %2$d</string>
+    <string name="work_job_step_count">الخطوة %1$d</string>
     <string name="work_job_needs_input">بانتظارك</string>
     <string name="work_job_blocked">عالقة</string>
     <string name="work_job_interrupted">مقاطَعة</string>

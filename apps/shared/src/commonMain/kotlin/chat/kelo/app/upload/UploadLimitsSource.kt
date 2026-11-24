@@ -15,6 +15,8 @@ class UploadLimitsSource(private val api: KeloApi) {
     private val lock = Mutex()
     @Volatile private var known: UploadLimits? = null
 
+    fun knownNow(): UploadLimits? = known
+
     suspend fun get(): UploadLimits {
         known?.let { return it }
         return lock.withLock {

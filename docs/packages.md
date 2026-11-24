@@ -233,9 +233,10 @@ approved by the owner"); `GET /api/skills` lists every skill with its `source` (
   tool), and the owner can ask for a draft from a finished task or background job ("Save as skill" on its page; the draft has the
   sections When to use / Steps / Pitfalls / How to check it worked, no code, secrets removed). Either way the text waits in
   My → Records next to the learned preferences, shown in full (a change as a diff), until the owner approves or discards it.
-  Approving writes exactly that text and records its content hash in `<state>/custom_skills/.kelo-sources.json` with the approved
-  text (`Registry.write_custom`).
-- **A change outside the app needs a new approval.** When a custom skill's files no longer match the approved hash, or a folder
+  Approving writes exactly that text: it is kept as the skill's approved copy in `<state>/custom_skills/.approved/<id>/` (a custom
+  skill is used only while its folder matches that copy), and where it came from is noted in `<state>/custom_skills/.kelo-sources.json`
+  (`Registry.write_custom`).
+- **A change outside the app needs a new approval.** When a custom skill's files no longer match the approved copy, or a folder
   without an approval appears, it is not used and shows up in the same list ("Changed outside the app", with the diff against the
   approved text). Approve it as it is now, or discard to put the approved text back (a folder never approved is removed).
 - **Built-in ids are refused.** A custom skill cannot take a built-in skill's id (server updates replace built-in skills); on a clash

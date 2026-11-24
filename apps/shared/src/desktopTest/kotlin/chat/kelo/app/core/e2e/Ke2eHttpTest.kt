@@ -161,6 +161,32 @@ class Ke2eHttpTest {
         try { api().get<JsonElement>("/api/profile"); fail() } catch (e: ApiError) { assertTrue(e.isE2eUnsupported) }
     }
 
+    @Test fun aPlain413OnTheWayIsTooLargeAndNothingFromItsBodyIsUsed() = runBlocking {
+        plain = MockResponse().setResponseCode(413).setHeader("Content-Type", "application/json")
+            .setBody("""{"code":"voice_too_long","detail":"leaked?"}""")
+        val failures = mutableListOf<ApiError>()
+        try { api(failures = failures).post<JsonObject>("/api/voice/transcribe", buildJsonObject {}); fail() } catch (e: ApiError) {
+            assertEquals(413, e.status)
+            assertEquals("request_too_large", e.code)
+            assertFalse(e.isE2eUnsupported)
+            assertFalse(e.isTransient)
+            assertFalse(e.detail.contains("leaked"))
+            assertEquals("request_too_large", failures.single().code)
+        }
+    }
+
+    @Test fun aSizeRefusalOnTheWayIsTooLargeForTheRowLine() = runBlocking {
+        plain = MockResponse().setResponseCode(413).setHeader("Content-Type", "text/html").setBody("<html>413 Request Entity Too Large</html>")
+        try { api().put<JsonElement>("/api/phone/contacts", buildJsonObject { put("items", "x") }); fail() } catch (e: ApiError) {
+            assertEquals(413, e.status)
+            assertEquals(ApiError.CODE_TOO_LARGE, e.code)
+            assertTrue(e.isTooLarge)
+            assertFalse(e.isE2eUnsupported)
+            assertFalse(e.isTransient)
+            assertFalse(e.detail.contains("html"))
+        }
+    }
+
     @Test fun aClockAnswerCorrectsTheClockAndTriesOnce() = runBlocking {
         val clock = Ke2eClock { 1_000_000_000_000L }   // the phone thinks it is 2001
         reply = { h, _ ->

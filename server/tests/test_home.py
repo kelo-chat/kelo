@@ -63,18 +63,20 @@ def test_overwrites_keep_history_and_it_is_capped(home):
 
 def test_context_block_injects_core_files_the_people_roster_and_truncates(home):
     home.write("MEMORY.md", "# MEMORY.md\n- " + "a" * 20000, by="user")
+    home.write("assistant.md", "# assistant.md\n\n## Tone\n" + "b" * 1000 + "\n", by="user")
     home.write("memory/people/kim.md", "---\nname: Kim\nrelation: friend\n---\n# Kim", by="user")
     home.write("memory/people/lee.md", "# Lee, no front matter", by="user")
     block = home.context_block(per_file=500)
-    assert "### MEMORY.md" in block and "[truncated; read_file MEMORY.md" in block
+    assert "### MEMORY.md" in block and "a" * 20000 in block and "[truncated; read_file MEMORY.md" not in block   # injected whole
+    assert "### assistant.md" in block and "[truncated; read_file assistant.md" in block
     assert "- Kim (friend): memory/people/kim.md" in block and "- lee: memory/people/lee.md" in block
-    for name in ("assistant.md", "user.md", "AGENTS.md"):     # still the bare templates: named once, not injected
+    for name in ("user.md", "AGENTS.md"):     # still the bare templates: named once, not injected
         assert f"### {name}" not in block
-    assert "Still empty (only the template's headings): assistant.md, user.md, AGENTS.md." in block
+    assert "Still empty (only the template's headings): user.md, AGENTS.md." in block
     home.write("user.md", "# user.md\n\n## Name and how to address them\nMina\n", by="user")
     assert "### user.md" in home.context_block() and "Mina" in home.context_block()
     home.write("MEMORY.md", "# MEMORY.md\n- " + "b" * 20000, by="user")
-    assert len(home.context_block()) < 6_000 + 3_000     # the per-file cap bounds what one file adds
+    assert len(home.context_block()) < 20_000 + 3_000 + 1_000   # MEMORY.md whole; the per-file cap bounds one other file
 
 
 def test_skills_index_comes_from_front_matter_and_reads_by_name_only(tmp_path):

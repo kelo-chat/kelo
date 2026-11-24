@@ -16,7 +16,7 @@ signing up or changing the account, anything on another site, sending messages o
 details that are not the order's address (an e-mail, an address Kelo only remembers), and anything that may spend money: the final
 payment goes through `checkout_review` (one card, or none for an auto-pay card within the user's rules), and after it the order covers
 nothing more (a second payment in the same order asks again, also with auto-pay). The order ends when the user denies the payment, when
-the task (the chat reply or the job) ends, after ORDER_MINUTES, or with `end_order`.
+the task (the chat reply or the job) ends, or with `end_order`.
 
 The address: the user's shipping profiles (shipping.py) by nickname; or, when the site account has none saved and Kelo has no profile,
 `ask_shipping` shows ONE form in the chat (country-aware fields, prefilled with what Kelo remembers for the user to check, "use for next
@@ -46,8 +46,6 @@ from .sites import registrable as site_key
 from .commits import coupon_box
 from .task_permission import current_scope
 
-ORDER_MINUTES = 45.0
-MAX_STEPS = 80                 # covered steps in one order (a runaway loop stops asking for nothing)
 FORM_SECONDS = 900.0           # how long the address form waits in a chat
 MAX_WHAT = 120
 STEP_LOGGED = N_("Part of your order: {what}")
@@ -73,7 +71,6 @@ class Order:
     site: str                # registrable domain
     what: str                # the user's words
     started: float
-    until: float
     profile: dict[str, Any] | None = None     # the order's address (a saved profile, or one given once in the form)
     source: str = ""                          # profile | once
     grant: dict[str, Any] | None = None       # the schedule's purchase permission this run works under
@@ -107,22 +104,21 @@ class Orders:
     def start(self, site: str, what: str, *, grant: dict[str, Any] | None = None) -> Order:
         now = self.clock()
         o = Order("or" + secrets.token_hex(4), self.owner(), self.scope(), _site(site), " ".join(what.split())[:MAX_WHAT], now,
-                  now + ORDER_MINUTES * 60, grant=grant)
+                  grant=grant)
         self._orders[o.owner] = o
         return o
 
     def open_now(self) -> bool:
         """An order is open on any tab (not run out, its task still going): a purchase may be in progress. The VPN connector never changes
         the route in the middle of one (vpn.py)."""
-        now = self.clock()
-        return any(now < o.until and self._alive(o.scope) for o in list(self._orders.values()))
+        return any(self._alive(o.scope) for o in list(self._orders.values()))
 
     def current(self) -> Order | None:
         """The order of this tab in the task running now (None when there is none, it ran out or its task is over)."""
         o = self._orders.get(self.owner())
         if o is None:
             return None
-        if self.clock() >= o.until or not self._alive(o.scope):
+        if not self._alive(o.scope):
             self._orders.pop(o.owner, None)
             return None
         return o if o.scope == self.scope() else None
@@ -161,7 +157,7 @@ class Orders:
             o.paid = True
 
     def active(self) -> list[dict[str, Any]]:
-        return [o.public() for o in self._orders.values() if self.clock() < o.until and self._alive(o.scope)]
+        return [o.public() for o in self._orders.values() if self._alive(o.scope)]
 
     # ------------------------------------------------------------------ what an open order covers
     def covers(self, kind: str, host: str, *, tool: str, info: dict[str, Any] | None, selector: str, url: str, text: str = "",
@@ -169,7 +165,7 @@ class Orders:
         """True = this committing step only prepares the order going on here, so it needs no card (it is counted and logged).
         False = ask as usual."""
         o = self.current()
-        if kind == "unknown" or o is None or o.paid or secret or o.steps >= MAX_STEPS or not host or site_key(host.lower()) != o.site:
+        if kind == "unknown" or o is None or o.paid or secret or not host or site_key(host.lower()) != o.site:
             return False   # (unknown: a step whose target could not be read is never covered)
         if info and info.get("signup_form"):
             return False   # a sign-up form (a new-password field): its steps ask
@@ -196,7 +192,7 @@ class Orders:
         """A pop-up on the order's site while the order is prepared (before any payment): accepted. Paying itself is never a plain
         click (checkout_submit, inside its purchase window, accepts its own pop-ups)."""
         o = self._orders.get(owner)
-        if o is None or o.paid or self.clock() >= o.until or site_key((host or "").lower()) != o.site:
+        if o is None or o.paid or site_key((host or "").lower()) != o.site:
             return False
         return True
 

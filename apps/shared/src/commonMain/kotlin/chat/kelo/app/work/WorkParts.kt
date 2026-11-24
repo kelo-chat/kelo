@@ -337,6 +337,9 @@ private fun JobBody(vm: AgentViewModel, w: Worker, onOpenLive: (String) -> Unit)
             color = jobTone(w.status), trackColor = c.line, drawStopIndicator = {})
         Text(string(Res.string.work_job_steps, w.steps, w.maxSteps), style = MaterialTheme.typography.labelSmall, color = c.muted)
     }
+    if (!Timeline.showsStepLimit(w) && w.steps > 0) {
+        Text(string(Res.string.work_job_step_count, w.steps), style = MaterialTheme.typography.labelSmall, color = c.muted)
+    }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Timeline.tabFor(w)?.let { tab -> CardAction(string(Res.string.work_live_view), KeloIcons.Eye) { onOpenLive(tab) } }
         if (w.running) CardAction(string(Res.string.agent_task_stop), KeloIcons.Stop, danger = true) { confirmStop = true }

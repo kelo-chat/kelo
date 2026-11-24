@@ -49,11 +49,13 @@ async def wait_for_chat_reply(running_turns: Callable[[], list[Any]]) -> None:
 
 
 async def worker_handoff(ctx: Any, w: dict[str, Any], text: str, head: str, quiet: bool = False, *, again: dict[str, Any] | None = None,
-                         cond: str = "", self_started: bool = False, owner_asked: bool = False, once_key: str = "") -> None:
+                         cond: str = "", self_started: bool = False, owner_asked: bool = False, once_key: str = "",
+                         stored: Callable[[], None] | None = None) -> None:
     """A job's report reaches the main conversation: stored as a hidden message (GET /api/messages leaves it out) and answered by the
     main agent in a turn of its own, one at a time, right after a chat reply that is running ends (no time limit).
     `again`: the same turn once more after a restart or a model outage ({"message_id", "note", "from", "restarts"}): the hidden
-    message is already stored, the note says why it goes on."""
+    message is already stored, the note says why it goes on.
+    `stored`: called once the hidden message is in the conversation (now, or found there from an earlier try)."""
     S = _server()   # read at each call (tests tune some of these on assistant.server)
     BACKGROUND_NOTE = S.BACKGROUND_NOTE
     HTTPException = S.HTTPException
@@ -62,6 +64,13 @@ async def worker_handoff(ctx: Any, w: dict[str, Any], text: str, head: str, quie
     i18n = S.i18n
     log = S.log
     secrets = S.secrets
+
+    def _stored() -> None:
+        if stored is not None:
+            try:
+                stored()
+            except Exception:  # noqa: BLE001 - the chat's bookkeeping never stops the hand-off
+                log.exception("stored callback failed")
     TurnContext = ctx.TurnContext
     activity = ctx.activity
     handoff_lock = ctx.handoff_lock
@@ -83,6 +92,7 @@ async def worker_handoff(ctx: Any, w: dict[str, Any], text: str, head: str, quie
         tz = store.profile()["timezone"]
         if again is None and once_key and (old := store.message_by_once_key(once_key)) is not None:
             # the hidden message of this report is stored already (an earlier try): the turn that answers it goes on, once
+            _stored()
             if activity.has_resume_for(old):
                 workers.report_handed(w["id"], once_key)
                 return
@@ -92,6 +102,7 @@ async def worker_handoff(ctx: Any, w: dict[str, Any], text: str, head: str, quie
             if said:
                 text = f"{text}\n{ALREADY_SAID_NOTE.format(said=said)}"
             mid = store.add_message("user", text, once_key=once_key)
+            _stored()
             ctx = TurnContext(tz, [{"role": "user", "content": text}], mid)
         else:
             mid = int(again["message_id"])
@@ -197,7 +208,8 @@ def worker_limit_text(ctx: Any, until: float | None) -> str:
     if main and limit_guard.balance_out(main[0]):
         return i18n.t(model_limits.BALANCE_STOPPED, provider=model_limits.provider_name(main[0]))
     busy = bool(main and limit_guard.busy_now(main[0]))   # a busy model (429, reset unknown): "busy", not "used up"
-    return model_limits.paused_text(until if until and worker_limit_known() else None, store.profile()["timezone"], busy=busy)
+    shown = (limit_guard.reset_of(main[0]) if main else None) or until   # the owner hears the real reset, not the day's retry
+    return model_limits.paused_text(shown if shown and worker_limit_known() else None, store.profile()["timezone"], busy=busy)
 
 
 def worker_limit_notice(ctx: Any, row: dict[str, Any], until: float) -> bool:

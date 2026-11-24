@@ -14,6 +14,7 @@
     <string name="voice_server_offline">Server Kelo Anda tidak bisa dihubungi untuk mengubah suara menjadi teks.</string>
     <string name="voice_server_busy">Server Kelo Anda sedang memproses rekaman lain. Coba lagi sebentar lagi.</string>
     <string name="voice_server_too_long">Rekaman terlalu panjang. Bicaralah di bawah 2 menit.</string>
+    <string name="voice_server_too_big">Rekaman terlalu besar untuk sampai ke server Kelo Anda.</string>
     <string name="voice_page_title">Suara</string>
     <string name="voice_page_intro">Suara Anda diubah menjadi teks di server Kelo, lalu teksnya masuk ke kolom. Tidak ada yang terkirim otomatis.</string>
     <string name="voice_model_in_use">Model suara yang dipakai</string>

@@ -4,7 +4,7 @@ import KeloCore
 #if os(iOS)
 
 /// The server path of the mic (Android: voice/ServerMicController.kt): record in memory, send the WAV to the Kelo server when the owner
-/// ends it, and hand the text back. The text goes to `onText` with what the owner asked for: the field (■, the two-minute cap) or sent
+/// ends it, and hand the text back. The text goes to `onText` with what the owner asked for: the field (■, an older server's limit) or sent
 /// at once (↑). A lost connection keeps the recording for "다시 하기", which puts the text in the field. The bar is the composer while
 /// it records (ComposerVoice.swift); `bar` is what it draws.
 @MainActor
@@ -54,6 +54,8 @@ final class ServerDictationModel {
     @ObservationIgnored var onBegin: () -> Void = {}
     /// The recognised words (trimmed, never empty) and what the owner asked for.
     @ObservationIgnored var onText: (String, AfterSpeech) -> Void = { _, _ in }
+    /// An older server's limit in milliseconds (nil = no limit).
+    @ObservationIgnored var maxMs: () -> Int64? = { nil }
 
     init(api: @escaping () -> KeloApi? = { nil },
          transcribe: @escaping (KeloApi, Data) async throws -> String = { api, wav in try await VoiceAPI.transcribe(api, wav: wav) }) {
@@ -67,7 +69,7 @@ final class ServerDictationModel {
     var bar: RecordingBarState? {
         switch phase {
         case .idle: return nil
-        case .recording: return RecordingBarState(stage: .listening, elapsedMs: elapsedMs, endsInSeconds: RecordingBarRules.endsIn(elapsedMs: elapsedMs), held: false)
+        case .recording: return RecordingBarState(stage: .listening, elapsedMs: elapsedMs, endsInSeconds: RecordingBarRules.endsIn(elapsedMs: elapsedMs, maxMs: maxMs()), held: false)
         case .sending: return RecordingBarState(stage: .turningToText, elapsedMs: elapsedMs, endsInSeconds: nil, held: false)
         }
     }
@@ -108,12 +110,12 @@ final class ServerDictationModel {
                 let now = Int64(DispatchTime.now().uptimeNanoseconds)
                 for level in drained.levels { self.trail.push(level, atNanos: now) }
                 self.elapsedMs = drained.bytes * 1000 / 32_000
-                if self.elapsedMs >= RecordingClock.maxMs { self.stop(); return }   // the two-minute cap: into the field, never sent
+                if let cap = self.maxMs(), self.elapsedMs >= cap { self.stop(); return }   // an older server's limit: into the field, never sent
             }
         }
     }
 
-    /// ■ (or the two-minute cap): the words go into the field.
+    /// ■ (or an older server's limit): the words go into the field.
     func stop() { finish(.field) }
 
     /// ↑ or ■: the recording goes to the server, and the reply goes to `onText` with `after`.
@@ -201,6 +203,7 @@ struct ServerProblemLine: View {
         case .offline: return L(R.string.voice_server_offline)
         case .busy: return L(R.string.voice_server_busy)
         case .tooLong: return L(R.string.voice_server_too_long)
+        case .tooBig: return L(R.string.voice_server_too_big)
         case .notReady: return L(R.string.voice_server_download_failed)
         case .failed: return L(R.string.voice_dictation_failed)
         }

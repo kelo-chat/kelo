@@ -16,7 +16,7 @@ Code: `server/src/assistant/approval_sign.py` (pure functions), `api/approvals.p
 - `confirm_purchase` (the purchase card: it carries `payment`), and any card with a `payment` field;
 - a browser click the page judged to be the paying click (`commit` = `pay`).
 
-Not payments: denials, every other tool, `purchase_result` (a wrong charge: the card asks to cancel an order, no money moves),
+Not payments: denials, every other tool (`purchase_result` asks no card),
 `payment_step_wait` and the PIN steps (they do not answer with Allow), and the messenger buttons (a payment card gets no buttons there).
 
 ## Endpoints

@@ -14,6 +14,7 @@
     <string name="voice_server_offline">เชื่อมต่อเซิร์ฟเวอร์ Kelo ไม่ได้ จึงแปลงเป็นข้อความไม่ได้</string>
     <string name="voice_server_busy">เซิร์ฟเวอร์ Kelo กำลังประมวลผลการบันทึกอื่นอยู่ ลองใหม่อีกครั้งในอีกสักครู่</string>
     <string name="voice_server_too_long">การบันทึกยาวเกินไป กรุณาพูดไม่เกิน 2 นาที</string>
+    <string name="voice_server_too_big">ไฟล์บันทึกเสียงใหญ่เกินไป จึงส่งไปถึงเซิร์ฟเวอร์ Kelo ไม่ได้</string>
     <string name="voice_page_title">เสียง</string>
     <string name="voice_page_intro">เสียงของคุณจะถูกแปลงเป็นข้อความบนเซิร์ฟเวอร์ Kelo แล้วข้อความจะไปอยู่ในช่องพิมพ์ ไม่มีการส่งเองอัตโนมัติ</string>
     <string name="voice_model_in_use">โมเดลเสียงที่ใช้อยู่</string>

@@ -19,7 +19,6 @@ import asyncio
 import re
 import secrets
 import time
-from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -33,9 +32,6 @@ REFUSAL = ("this is a checkout step: use checkout_review / checkout_submit. chec
            "url = this page); a background job reports done with a checkout brief in details instead.")
 
 REVIEW_SECONDS = 20 * 60        # a review that was approved stays usable this long
-# True inside the run of a later check of an unknown order (order_checks.py): it may open and read the tab, which is otherwise
-# blocked while an attempt of that task is pressed or unknown. It has no pay tools.
-CHECKING: ContextVar[bool] = ContextVar("order_check_run", default=False)
 MIN_FRAME = (100, 30)           # a frame smaller than this (width, height) is a hidden helper frame, not a form
 
 

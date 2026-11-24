@@ -468,7 +468,7 @@ def payment_step_tools(session: BrowserSession | None, steps: PaymentSteps | Non
         return bool(turn_info().get("unattended"))
 
     def approved_here() -> Any:
-        return ledger.last(browser_owner.get(), session.current_host())
+        return ledger.paying(browser_owner.get(), session.current_host())
 
     def base_event(kind: str, payment: Any, instruction: str) -> dict[str, Any]:
         info = turn_info()
@@ -615,7 +615,7 @@ def payment_step_tools(session: BrowserSession | None, steps: PaymentSteps | Non
         if sid_outcome == "cancel":
             session.end_purchase()
             ended = orders.end() if orders is not None else None
-            ledger.forget(browser_owner.get())
+            ledger.cancelled_on_card(payment)
             if pin_deliveries is not None and payment.pin_slot:
                 pin_deliveries.discard(payment.pin_slot)
             return ("The user CANCELLED this payment on the card. Do NOT click pay, confirm, approve or complete, and do not try another way "

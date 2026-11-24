@@ -2,7 +2,7 @@ import json
 import re
 
 from assistant.agent import AgentDone, AssistantText, StepLimit, Tool, ToolResult, ToolStarted, run_agent
-from assistant.agent.loop import MAX_TOOL_OUTPUT_CHARS
+from assistant.agent.loop import LIMIT_NOTE, MAX_TOOL_OUTPUT_CHARS, NO_PROGRESS_NOTE
 from assistant.providers import Done, TextDelta, ToolCall, Usage
 
 
@@ -170,6 +170,16 @@ async def test_near_the_limit_the_model_is_told_to_hand_the_rest_over():
     notes = [m["content"] for r in fn.seen for m in r.messages if m.get("role") == "system" and "steps are left" in m["content"]]
     assert notes and "delegate" in notes[0]
     assert len({n for n in notes}) == 1                       # said once
+
+
+async def test_a_background_jobs_run_is_not_told_its_steps_are_running_out():
+    """A job (wrap_up=False) goes on in a fresh stretch; the chat run (wrap_up=True) still hears the near-limit note."""
+    for wrap_up, expect in ((False, False), (True, True)):
+        fn = scripted(*[[ToolCall(f"c{i}", "echo", json.dumps({"x": str(i)}))] for i in range(8)], [TextDelta("x"), Done("stop")])
+        delegate = Tool("delegate", "d", {"type": "object"}, echo_tool().handler)
+        await run([echo_tool(), delegate], fn, max_steps=8, wrap_up=wrap_up)
+        notes = [m["content"] for r in fn.seen for m in r.messages if m.get("role") == "system" and "steps are left" in m["content"]]
+        assert bool(notes) is expect
 
 
 async def test_a_model_that_stays_silent_after_tools_gets_one_pass_without_tools():
@@ -610,3 +620,37 @@ async def test_no_note_when_nothing_was_written_before_the_step():
     fn = scripted([ToolCall("c1", "echo", '{"x":"A"}'), Done("tool_calls")], [TextDelta("It is A."), Done("stop")])
     await run([echo_tool()], fn)
     assert not any(m.get("content") == SAID_NOTE for request in fn.seen for m in request.messages)
+
+
+async def test_a_run_without_a_budget_goes_on_while_it_makes_progress():
+    fn = scripted(*[[ToolCall(f"c{i}", "echo", json.dumps({"x": str(i)}))] for i in range(45)], [TextDelta("45개 다 했어요."), Done("stop")])
+    events = await run([echo_tool()], fn, stretch=5)
+    assert not any(isinstance(e, StepLimit) for e in events)
+    done = events[-1]
+    assert isinstance(done, AgentDone) and done.steps == 46
+    sent = [m["content"] for r in fn.seen for m in r.messages if m.get("role") == "system"]
+    assert not any(c in (LIMIT_NOTE, NO_PROGRESS_NOTE) for c in sent)
+
+
+async def test_a_run_without_a_budget_stops_after_a_window_without_progress():
+    async def handler(args):
+        if not handler.failed:
+            handler.failed = True
+            raise RuntimeError("the button is not there")
+        return "pressed"
+    handler.failed = False
+    seen = []
+
+    async def fn(provider, request, **kw):
+        seen.append(request)
+        if request.tools:
+            yield ToolCall(f"c{len(seen)}", "press", "{}"); yield Done("tool_calls")
+        else:
+            yield TextDelta("같은 버튼이 계속 안 눌려요."); yield Done("stop")
+
+    tools = [Tool("press", "d", {"type": "object"}, handler)]
+    events = [e async for e in run_agent("p", "m", [{"role": "user", "content": "press"}], tools, stream_fn=fn, stretch=5)]
+    assert seen[-1].tools == [] and NO_PROGRESS_NOTE in seen[-1].messages[-1]["content"]
+    limit = next(e for e in events if isinstance(e, StepLimit))
+    assert limit.progress == 0 and isinstance(events[-1], AgentDone)
+    assert any(isinstance(e, AssistantText) and "안 눌려요" in e.text for e in events)

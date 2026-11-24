@@ -77,8 +77,8 @@ def router(ctx: AppContext) -> APIRouter:
         return deliverables
 
     # the library of results (files_api.py has the contracts); before /api/files/{path}, which would otherwise take these paths
-    _files_api, _files_public = files_routers(need_library, settings.public_url)
-    app.include_router(_files_api, dependencies=[Depends(require_auth)])
+    _files_api, _files_public = files_routers(need_library, settings.public_url, require_auth=require_auth)
+    app.include_router(_files_api)
     app.include_router(_files_public)
 
     @router.get("/api/files", dependencies=[Depends(require_auth)])
@@ -154,10 +154,13 @@ def router(ctx: AppContext) -> APIRouter:
         return {"ok": True}
 
     # UPLOADS (contract for the apps; all under the bearer token).
-    #   GET  /api/uploads/limits -> {"single_max": 99000000 | null, "part_size": 90000000, "image_max": 15000000}. single_max is the most
-    #        one PUT /api/uploads/{name} may carry on THIS route: a number when the request came through Cloudflare (it has a CF-Ray header:
-    #        the tunnel or a proxied own domain refuses bodies over 100 MB), null on Tailscale or a direct own domain (no per-file limit,
-    #        only the storage cap and free disk). Files over single_max, and on any route files over part_size if the app prefers, go in parts:
+    #   GET  /api/uploads/limits -> {"single_max": ..., "part_size": ..., "image_max": ..., "attachments_per_message": null}
+    #        attachments_per_message: how many uploads one chat message may carry; null = no limit. Servers before 2026-11-22
+    #        did not send it and took 10.
+    #        single_max is the most one PUT /api/uploads/{name} may carry on THIS route: a number when the request came through Cloudflare
+    #        (it has a CF-Ray header: the tunnel or a proxied own domain refuses bodies over 100 MB), null on Tailscale or a direct
+    #        own domain (no per-file limit, only the storage cap and free disk). Files over single_max, and on any route files over
+    #        part_size if the app prefers, go in parts:
     #   POST   /api/uploads/{name}/parts  {"size": bytes, "sha256": hex?} -> {"upload_id", "part_size", "parts"}
     #          (413 photo over image_max, 507 no room for `size`, 409 three part-uploads already open, 422 name/size refused)
     #   PUT    /api/uploads/parts/{upload_id}/{index}  raw body = part `index` (0-based); every part exactly part_size bytes except the last
@@ -174,7 +177,7 @@ def router(ctx: AppContext) -> APIRouter:
 
     @router.get("/api/uploads/limits", dependencies=[Depends(require_auth)])
     async def upload_limits(request: Request) -> dict[str, Any]:
-        return {"single_max": one_request_limit(request), "part_size": home_mod.PART_SIZE, "image_max": MAX_IMAGE}
+        return {"single_max": one_request_limit(request), "part_size": home_mod.PART_SIZE, "image_max": MAX_IMAGE, "attachments_per_message": None}
 
     @router.put("/api/uploads/{name}", dependencies=[Depends(require_auth)])
     async def upload_document(name: str, request: Request) -> dict[str, Any]:

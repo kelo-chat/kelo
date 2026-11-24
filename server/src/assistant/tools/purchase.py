@@ -4,7 +4,8 @@
 The agent prepares the order in the browser up to the last step, then calls this tool with exactly what will be bought and the total.
 The user sees an Allow/Deny card (the app's approval broker) with those words and a fresh picture of the page; the call waits for
 the answer. Deny, or no answer in time, means no payment. Only after Allow does the final pay/confirm click go through without a
-second card (see BrowserSession.allow_purchase), for a few clicks on that same site and for a few minutes.
+second card (see BrowserSession.allow_purchase), for a few clicks on that same site and for a few minutes; purchase_result ends it
+once it records the order's outcome.
 
 Paying with a card from the user's wallet (`card`, see assistant.wallet):
 - a card with auto-pay ON whose payment fits the user's rules (limits, a site paid at before, not paused) is approved without asking;
@@ -27,6 +28,7 @@ import hashlib
 import json
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -38,11 +40,9 @@ from ..wallet import CARD_TTL, EXPLAIN, CardDeliveries, CardSecret, Decision, Wa
 from .browser import EXTRA_AUTH_NOTE, PURCHASE_WINDOW_SECONDS, BrowserPolicyError, BrowserSession, browser_owner
 from .. import order_check, pay_terms
 from ..pay_preapprovals import COVER_SOURCES, SOURCE_ALLOW, SOURCE_PREAPPROVAL, Preapprovals
-from .checkout import CHECKING, DESCRIBE_JS, Reviews, amount_over, origin_of, read_page, total_shown
+from .checkout import DESCRIBE_JS, Reviews, amount_over, origin_of, read_page, total_shown
 from .page_tree import ref_selector
 from .sites import registrable as site_key, same_site
-
-MAX_ITEMS = 20
 
 CARD_NUMBER = re.compile(r"(?:\d[ -]?){13,19}")   # a run of 13-19 digits (spaces/dashes allowed) looks like a card number
 MAX_SUMMARY = 400
@@ -113,7 +113,7 @@ def why_text(decision: Decision | None, note: str = "") -> str:
 
 
 def clean_items(raw: Any) -> list[dict[str, Any]]:
-    """The order's lines as the card shows them: [{"name", "options", "quantity", "price_text"}] (bad entries are left out)."""
+    """Every line with a name, as the card shows them: [{"name", "options", "quantity", "price_text"}] (bad entries are left out)."""
     out: list[dict[str, Any]] = []
     for it in raw if isinstance(raw, list) else []:
         if not isinstance(it, dict) or not str(it.get("name") or "").strip():
@@ -125,8 +125,6 @@ def clean_items(raw: Any) -> list[dict[str, Any]]:
         price = it.get("price")
         out.append({"name": " ".join(str(it["name"]).split())[:120], "options": " ".join(str(it.get("options") or "").split())[:160],
                     "quantity": max(1, min(qty, 9999)), "price_text": " ".join(str(price).split())[:40] if price not in (None, "") else ""})
-        if len(out) >= MAX_ITEMS:
-            break
     return out
 
 
@@ -139,7 +137,7 @@ def purchase_tools(session: BrowserSession | None, wallet: Wallet | None = None,
     watcher's hit, a job) the user allowed at setup to buy on its own completes a purchase within its limits without a card.
     `orders`: the order going on (tools/order.Orders). `pins` / `pin_deliveries` (payment_pins.py): a payment PIN saved for the site is
     released by the phone for an approved payment (with the approval's Allow, or a `pin_needed` card when there was none) and kept in
-    `pin_deliveries` for one use. `ledger`: the approved payment of each tab (the payment-step card shows it). `paths`: PaymentPaths. `notify(title, body, task_id)`: an urgent notice to the owner (purchase_result's wrong charge). `timezone()`: the
+    `pin_deliveries` for one use. `ledger`: the approved payment of each tab (the payment-step card shows it). `paths`: PaymentPaths. `notify(title, body, task_id)`: an urgent notice to the owner (purchase_result: a charge that differs from the approval). `timezone()`: the
     owner's timezone name (a cancel deadline the page gave without one). `pay_ledger`: the order terms and payment approvals
     (pay_terms.py; an in-memory one when none is given). `ask(system, user)` -> dict | None: the order check's one model request
     (model_json.ModelJson.ask; None = no model: every order check ends in open_choice). `preapprovals`: phase P3 (pay_preapprovals.py):
@@ -521,10 +519,20 @@ def purchase_tools(session: BrowserSession | None, wallet: Wallet | None = None,
         if pay_ledger is None:
             from ..store import Store
             pay_ledger = pay_terms.PayLedger(Store(":memory:"), clock)
+        if ledger is not None:   # whichever way an attempt becomes unknown (purchase_result, a press cut off, a restart), its payment waits
+            pay_ledger.attempts.on_unknown = lambda a: ledger.waits_later(str(a.get("owner") or ""), str(a.get("approval_id") or ""))
+
+        def link_review(review_id: str, *, replaces: str = "") -> None:
+            if ledger is not None:
+                ledger.link(browser_owner.get(), review_id, replaces=replaces)
+
+        def press_review(review_id: str) -> None:
+            if ledger is not None:
+                ledger.pressed(browser_owner.get(), review_id)
         tools.extend(_checkout_tools(session, reviews if reviews is not None else Reviews(), confirm=confirm, validate=validate, auto=auto,
                                      describe=describe, declined=declined, approval_extra=approval_extra, money_args=money_args,
                                      ledger=pay_ledger, ask=ask, source_of=source_of, preapprovals=preapprovals, covers=covers,
-                                     pay_label=pay_label))
+                                     pay_label=pay_label, link=link_review, pressed=press_review))
     if ledger is not None and session is not None:
         tools.append(_result_tool(session, ledger, notify=notify, timezone=timezone, clock=clock, attempts=pay_ledger.attempts))
     if wallet is None:
@@ -705,8 +713,11 @@ BLOCK_NAVIGATE = ORDER_MAY_EXIST + "This tab is not reloaded or navigated meanwh
 def _checkout_tools(session: BrowserSession, store: Reviews, *, confirm: Any, validate: Any, auto: Any, describe: Any, declined: Any,
                     approval_extra: Any, money_args: Any, ledger: pay_terms.PayLedger, ask: Any, source_of: Any,
                     preapprovals: Preapprovals | None = None, covers: dict[tuple[str, str], tuple[str, str]] | None = None,
-                    pay_label: Any = None) -> list[Tool]:
-    """The two tools that replace the final pay click.
+                    pay_label: Any = None, link: Callable[..., None] = lambda *a, **k: None,
+                    pressed: Callable[[str], None] = lambda rid: None) -> list[Tool]:
+    """The two tools that replace the final pay click. `link(review_id, replaces=...)`: ties the approval to the payment record that
+    confirm just wrote (PaymentLedger.link). `pressed(review_id)`: the press of that approval starts: its payment record now waits for
+    its check (PaymentLedger.pressed).
 
     checkout_review(status=draft) records the order terms and runs the ORDER CHECK (order_check.py); no card. checkout_review(status=ready)
     needs a passed check on the same terms (or a change of only the total after one), then finds cover (the owner's task grant or
@@ -723,10 +734,10 @@ def _checkout_tools(session: BrowserSession, store: Reviews, *, confirm: Any, va
         return attempts.open(browser_owner.get(), _task_key(), any_task=_job_tab())
 
     def nav_block() -> str | None:
-        if CHECKING.get():   # the later check of an unknown order reads and opens the tab itself
-            return None
         a = open_attempt()
-        return BLOCK_NAVIGATE.format(state=a["state"]) if a is not None else None
+        if a is None or pay_terms.later_stage(a) != "first":   # a later check has begun: it opens the shop's pages to find the order
+            return None
+        return BLOCK_NAVIGATE.format(state=a["state"])
 
     session.nav_block = nav_block
 
@@ -898,6 +909,7 @@ def _checkout_tools(session: BrowserSession, store: Reviews, *, confirm: Any, va
             tid = ledger.add_terms(owner, task, terms, "ready", float(latest["checked_at"]))   # type: ignore[index]
             pid = ledger.add_approval(terms, tid, owner, task, prior["source"], prior["approval_id"], bool(prior["signed"]),
                                       float(prior["expires_at"]), prior["approved_total_minor"], prior["approved_conditional_minor"])
+            link(pid, replaces=str(prior["id"]))
             ledger.set_state(prior["id"], "revoked")   # one live approval per order: the new row replaces it
         else:
             source = source_of()   # task_grant / auto_rule / card, or a P3 cover (preapproval, schedule_allow)
@@ -912,6 +924,7 @@ def _checkout_tools(session: BrowserSession, store: Reviews, *, confirm: Any, va
                 if source == SOURCE_PREAPPROVAL and (row := preapprovals.get(cover[1])) is not None:   # type: ignore[union-attr]
                     expires = float(row["expires_at"])
             pid = ledger.add_approval(terms, tid, owner, task, source, card, bool(card) and source == "card", expires)
+            link(pid)
             sid = schedule_run()
             if (source == "card" and sid and preapprovals is not None and preapprovals.enabled() and pay_label is not None):
                 # the owner's Allow on a scheduled task's payment card also covers its later purchases: same shop, same payment method
@@ -1026,6 +1039,7 @@ def _checkout_tools(session: BrowserSession, store: Reviews, *, confirm: Any, va
         if probe.path != rv.path or probe.marked is not True or (rv.total and not total_shown(probe.text, rv.total) and over is None):
             return changed
         aid = attempts.reserve(approval, browser_owner.get(), _task_key())   # the journal row comes before the press
+        pressed(approval["id"])
         if preapprovals is not None and approval["source"] == SOURCE_PREAPPROVAL:
             preapprovals.mark_used(approval["approval_id"])   # one order
         try:
@@ -1063,14 +1077,29 @@ RESULT_CHECKED = "Checked: matches what was approved."
 def _result_tool(session: BrowserSession, ledger: Any, *, notify: Any = None, timezone: Any = None, clock: Any = time.time,
                  attempts: Any = None) -> Tool:
     """After a payment: the confirmation page's order number, total, items and cancel terms, checked against what was approved
-    (assistant.receipt). Owner's rules: a charge that differs (higher total, another item, option or quantity) is cancelled at once when
-    cancelling is free now (the cancel window of BrowserSession.allow_cancel opens, the owner gets an urgent notice); with a fee, or when
-    that is unknown, the owner is asked first (an approval card, Allow = cancel the order, Deny = keep it) and nothing is cancelled
-    before the answer. Every report states the approved condition and the real charge plainly, and the next option."""
+    (assistant.receipt). Owner's rule (2026-11-23): a charge that differs (a higher total, another item, option or quantity) is never
+    cancelled by Kelo. The order is recorded as placed with the difference noted, the owner gets one urgent notice, and the report
+    names the approved amount, the shop's amount, what differs and the order number, and offers to cancel; cancelling is a separate
+    task, done only when the owner asks. Nothing here acts on the shop, so no card is asked. Recording any outcome also ends the
+    purchase's click window (end_window)."""
     from ..receipt import cancel_terms, compare
 
-    def pay() -> Any:
-        return ledger.last(browser_owner.get())
+    def pick(args: dict[str, Any]) -> tuple[Any, str]:
+        """(the payment this receipt is of, "" | "none" | "several"): PaymentLedger.receipt_of with what the call identifies."""
+        from ..receipt import parse_money
+        a = journal_open()
+        total, currencies = parse_money(args.get("charged_total"))
+
+        def fits(p: Any) -> bool:   # the receipt's total is this payment's approved total
+            return (total is not None and p.amount is not None and (not currencies or p.currency in currencies)
+                    and pay_terms.minor_units(total, p.currency) == pay_terms.minor_units(p.amount, p.currency))
+        return ledger.receipt_of(browser_owner.get(), current_task(), any_task=_job_tab(),
+                                 review_id=str(a["approval_id"]) if a is not None else "",
+                                 order_no=" ".join(str(args.get("order_no") or "").split())[:60],
+                                 host=session.current_host(), fits=fits)
+
+    def pay(args: dict[str, Any]) -> Any:
+        return pick(args)[0]
 
     def current_task() -> int | None:
         from ..workers import current_turn
@@ -1090,15 +1119,21 @@ def _result_tool(session: BrowserSession, ledger: Any, *, notify: Any = None, ti
         counts every run of the job: a picked-up run sees the press of the run it was cut from (job_cuts.py)."""
         return attempts.open(browser_owner.get(), _task_key(), any_task=_job_tab()) if attempts is not None else None
 
+    def unknown_open() -> bool:
+        """The press still waiting for its outcome is unknown: its later checks may find the order after its payment record is gone
+        (the records are memory only: a restart)."""
+        a = journal_open()
+        return a is not None and a["state"] == "unknown"
+
     def validate(args: dict[str, Any]) -> str | None:
         out = outcome_of(args)
         if out not in ("placed", "not_placed", "unknown"):
             return "outcome must be placed, not_placed or unknown"
         if out != "placed" and journal_open() is None:
             return "no pressed or unknown attempt of this task is waiting for an outcome"
-        if out == "placed" and not str(args.get("order_no") or "").strip() and args.get("cancelled") is not True:
+        if out == "placed" and not str(args.get("order_no") or "").strip():
             return "order_no is required: the order, booking or receipt number as the page shows it"
-        if out != "placed" or (journal_open() is not None and args.get("cancelled") is not True):
+        if out != "placed" or journal_open() is not None:
             evidence = " ".join(str(args.get("evidence") or "").split())
             if not evidence:
                 return ("evidence is required: for placed, the words of the SHOP's own confirmation (an order number or confirmation "
@@ -1109,13 +1144,19 @@ def _result_tool(session: BrowserSession, ledger: Any, *, notify: Any = None, ti
                 return "it contains what looks like a card number. Never put card numbers in a request"
         if out != "placed":
             return None
-        p = pay()
+        if any(CARD_NUMBER.search(str(args.get(k) or "")) for k in ("order_no", "charged_total", "items", "cancel")):
+            return "it contains what looks like a card number. Never put card numbers in a request"
+        p, why = pick(args)
+        if p is None and why == "several":
+            return ("more than one payment of this task waits for its receipt check here and nothing in this call tells which one this "
+                    "receipt is of (its order number, site and total match none or several of them): nothing was compared. Do not check "
+                    "again; tell the owner each payment you made (amount and what) and that they should look at those orders themselves")
+        if p is None and unknown_open():
+            return None                          # recorded without a compare (result says so)
         if p is None:
             return ("no approved payment here: purchase_result checks the receipt of a payment that checkout_review approved in this "
                     "task (within the last half hour), on this browser tab")
-        if any(CARD_NUMBER.search(str(args.get(k) or "")) for k in ("order_no", "charged_total", "items", "cancel")):
-            return "it contains what looks like a card number. Never put card numbers in a request"
-        if args.get("cancelled") is True or p.state == "closed":
+        if p.state == "closed":
             return None
         from ..receipt import parse_money
         if parse_money(args.get("charged_total"))[0] is None:
@@ -1129,30 +1170,24 @@ def _result_tool(session: BrowserSession, ledger: Any, *, notify: Any = None, ti
         return None
 
     def judge(args: dict[str, Any]) -> tuple[str, Any]:
-        """(kind, details): cancelled | closed | match | lower | free (cancel now, free) | ask (the owner decides)."""
-        p = pay()
-        if args.get("cancelled") is True:
-            return "cancelled", None
+        """(kind, details): closed | match | lower | differs (with the page's cancel terms, only to report them)."""
+        p = pay(args)
         if p.state == "closed":
             return "closed", None
         chk = compare(p.amount, p.currency, p.items, args.get("charged_total"), clean_items(args.get("items")))
         if chk.ok:
             return ("match" if chk.status == "match" else "lower"), chk
-        terms = cancel_terms(args.get("cancel"), clock(), tz())
-        # free now by the page's own words / deadline; or the owner already chose to cancel (state "cancel")
-        return ("free" if terms.free_now or p.state == "cancel" else "ask"), (chk, terms)
+        return "differs", (chk, cancel_terms(args.get("cancel"), clock(), tz()))
 
-    def auto(args: dict[str, Any]) -> bool:
-        return outcome_of(args) != "placed" or judge(args)[0] != "ask"
-
-    def settle(args: dict[str, Any], state: str) -> None:
-        """Record the outcome of the open attempt with its evidence (the merchant's confirmation for placed)."""
+    def settle(args: dict[str, Any], state: str, note: str = "") -> None:
+        """Record the outcome of the open attempt with its evidence (the merchant's confirmation for placed); `note` (a difference
+        from the approval) is kept with the receipt."""
         a = journal_open()
         if a is None or attempts is None:
             return
         text = " ".join(str(args.get("evidence") or "").split())
         digest = hashlib.sha256(f"{args.get('order_no') or ''}|{args.get('charged_total') or ''}|{text}".encode()).hexdigest()
-        attempts.settle(a["id"], state, text, receipt=text, digest=digest)
+        attempts.settle(a["id"], state, text, receipt=f"{text} | {note}" if note else text, digest=digest)
 
     def _diff_text(p: Any, chk: Any) -> str:
         parts = list(chk.problems)
@@ -1160,105 +1195,104 @@ def _result_tool(session: BrowserSession, ledger: Any, *, notify: Any = None, ti
             parts.insert(0, f"{'+' if chk.difference > 0 else '-'}{money(abs(chk.difference), p.currency)}")
         return "; ".join(parts) or "-"
 
-    def _until_text(terms: Any) -> str:
-        if terms.until is not None:
-            return str(terms.until_text or time.strftime("%Y-%m-%d %H:%M", time.localtime(terms.until)))
-        return terms.until_text or t("not stated on the page")
-
     def title_of(p: Any, chk: Any) -> str:
         return t("Charged {charged} instead of {approved} at {site}", charged=chk.charged_text, approved=p.amount_text, site=p.host)
 
-    def approval_extra(approval_id: str, args: dict[str, Any]) -> dict[str, Any]:
-        p = pay()
-        if p is None or (got := judge(args))[0] != "ask":
-            return {}
-        chk, terms = got[1]
-        lines = [{"label": t("Difference"), "value": _diff_text(p, chk)},
-                 {"label": t("Cancel fee"), "value": terms.fee or t("not stated on the page")},
-                 {"label": t("Free or cheaper until"), "value": _until_text(terms)},
-                 {"label": t("Order number"), "value": " ".join(str(args.get("order_no") or "").split())[:60] or t("not shown")}]
-        return {"ask": title_of(p, chk), "notice_title": title_of(p, chk), "lines": lines, "urgent": True,
-                "deadline_at": terms.until, "charge_check": {"site": p.host, "approved": p.amount_text, "charged": chk.charged_text,
-                                                             "allow": t("Cancel the order"), "deny": t("Keep")}}
-
-    async def describe(args: dict[str, Any]) -> str:
-        p = pay()
-        if p is None or (got := judge(args))[0] != "ask":
-            return t("Checking the receipt at {site}", site=p.host if p else "")
-        chk, terms = got[1]
-        return t("{title} · Difference: {difference} · Cancel fee: {fee} · Free or cheaper until: {until} · Allow = cancel the order, Deny = keep it",
-                 title=title_of(p, chk), difference=_diff_text(p, chk), fee=terms.fee or t("not stated on the page"),
-                 until=_until_text(terms))[:300]
-
-    def declined(args: dict[str, Any]) -> str:
-        p = pay()
-        if p is None:
-            return "The owner did not choose to cancel."
-        p.state = "closed"
-        session.end_cancel()
-        return ("The owner chose to KEEP the order (or did not answer in time). Do NOT cancel it. Tell the owner plainly: approved "
-                f"{p.amount_text} ({p.summary}), charged {args.get('charged_total')}, what differs, and that they can still cancel it "
-                "themselves or tell you to. Do not buy again.")
-
-    def sums(p: Any, chk: Any, args: dict[str, Any]) -> str:
+    def sums(p: Any, chk: Any) -> str:
         return f"approved {p.amount_text} ({p.summary}), charged {chk.charged_text}; {_diff_text(p, chk)}"
 
-    async def result(args: dict[str, Any]) -> str:
+    def terms_text(terms: Any) -> str:
+        """The page's cancel terms in plain words for the report: the owner decides whether to cancel."""
+        passed = " (already passed)" if terms.until is not None and not terms.free_now else ""
+        bits = [f"free until {terms.until_text}{passed}" if terms.until_text else ("free now" if terms.free_now else ""),
+                f"fee {terms.fee}" if terms.fee else "", f"its cancel control: {terms.how}" if terms.how else ""]
+        said = "; ".join(b for b in bits if b)
+        return f"The page's cancel terms: {said}. " if said else "The page gave no cancel terms. "
+
+    def tell_owner(p: Any, chk: Any, order_no: str) -> None:
+        """One urgent notice of the difference (the report says it too; a quiet run has no other way to reach the owner)."""
+        if notify is None:
+            return
+        try:
+            notify(title_of(p, chk), _diff_text(p, chk) + (f" · {order_no}" if order_no else ""), current_task())
+        except Exception:  # noqa: BLE001 - the notice never stops the report
+            pass
+
+    async def record(args: dict[str, Any]) -> str:
         if (out := outcome_of(args)) != "placed":
             a = journal_open()
+            # the payment of that press, found by its approval id only (never another payment of the tab)
+            mine = pay(args) if a is not None and a.get("approval_id") else None
             settle(args, out)
             if out == "not_placed":
+                if mine is not None:
+                    ledger.not_placed(mine)
                 return ("Recorded: the order was NOT placed (evidence kept). A retry is allowed now: call checkout_review again, "
                         "a new payment approval is asked for. Tell the owner what happened.")
-            if a is not None and attempts.get(a["id"])["state"] == "unknown":
+            row = attempts.get(a["id"]) if a is not None else None
+            if row is None or row["state"] != "unknown":
+                return "Recorded."
+            stage = pay_terms.later_stage(row)
+            if stage == "first":
                 return ("Recorded: the outcome is UNKNOWN. Do NOT press again, do NOT buy again and do NOT reload the tab. Kelo looks for "
-                        "the order in this browser task in about 10 minutes and again later; tell the owner it is being checked.")
-            return "Recorded."
-        p = pay()
-        kind, data = judge(args)
-        if kind not in ("cancelled", "closed"):
+                        f"this order again in this browser task in about {pay_terms.FIRST_CHECK_SECONDS // 60} minutes, by itself: set up "
+                        "nothing. Report three things for the owner: the order was submitted, the shop has not confirmed it yet, and Kelo "
+                        "will check again shortly.")
+            if stage == "final":
+                return ("Recorded: still not confirmed. Do NOT press or buy again. Kelo makes one final check in about "
+                        f"{pay_terms.FINAL_CHECK_SECONDS // 60} minutes, by itself: set up nothing. Report what you saw and that one final "
+                        "check follows.")
+            return ("Recorded: still not confirmed after the final check, and Kelo checks no more. Do NOT press or buy again. Report what "
+                    "you saw, and that the owner can look for the shop's confirmation in their email or in their account on the shop's site.")
+        p = pay(args)
+        if p is None:   # validate let it through: a later check of an unknown order whose payment record is gone (a restart)
+            facts = attempts.facts(journal_open()["id"])   # read before settle: afterwards the attempt is no longer open
             settle(args, "placed")
-        order_no = " ".join(str(args.get("order_no") or "").split())[:60]
-        if kind == "cancelled":
-            p.state = "closed"
-            session.end_cancel()
-            return ("Closed: the cancel is done. Tell the owner plainly, without excuses: what they approved, what was really charged, "
-                    "that you cancelled the order, and the refund state the page shows (amount, when). Then the next option (buy again "
-                    "at the right price, only if they ask). Do not buy again on your own.")
+            approved = (pay_terms.money_minor(int(facts["total_minor"]), str(facts.get("currency") or ""))
+                        if facts.get("total_minor") is not None else "not recorded")
+            return ("Recorded: the order was placed (evidence kept). Its payment record is gone (the Kelo server restarted since), so the "
+                    "charge was not compared with the approval. Report the order number, the total the page shows "
+                    f"({args.get('charged_total') or 'not shown'}) and the approved total ({approved}) for the owner. Do not buy again.")
+        kind, data = judge(args)
         if kind == "closed":
             return "This payment's receipt was already checked and closed. Do not check it again; tell the owner the result."
+        order_no = " ".join(str(args.get("order_no") or "").split())[:60]
+        p.order_no = order_no   # a later look at the same order (any spelling) finds this payment as checked
+        p.state = "closed"
         if kind == "match":
-            p.state = "closed"
+            settle(args, "placed")
             return RESULT_CHECKED + (f" Order {order_no}." if order_no else "") + " Tell the owner the result with the order number."
         if kind == "lower":
-            p.state = "closed"
+            settle(args, "placed")
             return (f"Checked: the charge {data.charged_text} is lower than the approved {p.amount_text}; everything else matches. "
                     "That is fine: say so plainly with the order number.")
         chk, terms = data
-        first = p.state != "cancel"
-        p.state = "cancel"
-        session.allow_cancel(p.host, order_no)
-        until = f" (free until {_until_text(terms)})" if terms.until_text or terms.until else ""
-        how = f" Its cancel control on the page: {terms.how}." if terms.how else ""
-        if kind == "free" and first and notify is not None:
-            try:
-                notify(t("Kelo was charged {charged} instead of {approved} at {site}; it is cancelling it now (free).",
-                         charged=chk.charged_text, approved=p.amount_text, site=p.host), _diff_text(p, chk)
-                       + (f" · {order_no}" if order_no else ""), current_task())
-            except Exception:  # noqa: BLE001 - the notice never stops the cancel
-                pass
-        who = "The owner chose to cancel it." if kind == "ask" else "Cancelling is free now" + until + "."
-        return ("It does NOT match what was approved (" + sums(p, chk, args) + "). " + who + " Cancel this order at once on the page" +
-                (f" (order {order_no})" if order_no else "") + f".{how} The cancel click needs no card for the next few minutes, on "
-                f"{p.host} only; click nothing else. Then read the page and call purchase_result again with cancelled=true (order_no). "
-                "Do not buy again. Afterwards tell the owner plainly what was approved, what was really charged, that it is cancelled "
-                "and the refund the page shows.")
+        settle(args, "placed", note=f"Differs from the approval: {sums(p, chk)}")
+        tell_owner(p, chk, order_no)
+        return ("Recorded: the order was placed, and it does NOT match what was approved (" + sums(p, chk) + "). " + terms_text(terms) +
+                "Do not cancel, change, return or buy anything on your own. Tell the owner in one plain line: the approved amount, the "
+                f"amount {p.host} charged, what differs and the order number" + (f" ({order_no})" if order_no else "") + "; then offer "
+                "to cancel it, with the page's cancel terms when it gave any. Cancel only when the owner asks: that is a separate task.")
+
+    def end_window() -> None:
+        """An outcome is recorded: the clicks that finished this payment are over, so the purchase's click window ends (a later
+        cancel, a return or another purchase asks like any step). Kept only for a newer approval of this tab that is still open and
+        not waiting for later checks: that payment's own finishing clicks."""
+        newer = ledger.paying(browser_owner.get())
+        if newer is None or newer.later:
+            session.end_purchase()
+
+    async def result(args: dict[str, Any]) -> str:
+        try:
+            return await record(args)
+        finally:
+            end_window()
 
     return Tool(
         "purchase_result",
         "Right after a payment went through: copy what the confirmation page shows (order number, charged total, items, cancel terms) "
-        "and the server checks it against what the owner approved. If the charge differs and cancelling is free, it opens the cancel "
-        "for you; with a fee, the owner decides. Call it again with cancelled=true after you cancelled.",
+        "and the server checks it against what the owner approved. A charge that differs is recorded and reported to the owner, never "
+        "cancelled on your own: cancelling is a separate task, only when the owner asks.",
         {"type": "object", "properties": {
             "order_no": {"type": "string", "description": "the order, booking or receipt number as the page shows it"},
             "charged_total": {"type": "string", "description": "the total charged, as the page writes it (number and currency)"},
@@ -1268,12 +1302,10 @@ def _result_tool(session: BrowserSession, ledger: Any, *, notify: Any = None, ti
                        "properties": {"free_until": {"type": "string", "description": "until when cancelling is free, as an ISO 8601 time (a date alone is fine); leave out when the page gives no deadline"},
                                       "fee": {"type": ["number", "string"], "description": "the cancel fee as an amount, 0 when the page says cancelling costs nothing; leave out when unknown"},
                                       "how": {"type": "string", "description": "the words of the page's cancel button or link"}}},
-            "cancelled": {"type": "boolean", "description": "true on the second call, after the order was cancelled"},
             "outcome": {"type": "string", "enum": ["placed", "not_placed", "unknown"],
                         "description": "after checkout_submit: placed only when the shop's own confirmation shows the order; not_placed when "
                                        "you saw it was not ordered; unknown when neither is clear (default placed)"},
             "evidence": {"type": "string", "description": "what shows the outcome: the shop's confirmation words, or what you saw"}},
          "required": []},
-        result, requires_approval=True, describe=describe, validate=validate, declined=declined, auto_approve=auto,
-        approval_extra=approval_extra,
+        result, validate=validate,
     )

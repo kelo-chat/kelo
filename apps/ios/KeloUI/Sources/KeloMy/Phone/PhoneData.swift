@@ -11,6 +11,7 @@ struct FeatureStatus: Equatable {
     var lastAt: Double = 0
     var count = 0
     var failed = false
+    var tooLarge = false
 }
 
 /// What the phone sync needs from the signed-in app: the API and this phone's name (the AppModel).
@@ -119,6 +120,7 @@ extension AppModel: PhoneSource {}
         if status[f]?.busy == true { return true }
         status[f, default: FeatureStatus()].busy = true
         status[f]?.failed = false
+        status[f]?.tooLarge = false
         do {
             let count = try await send(f, api: api, device: app.deviceName)
             prefs.set("phone.last.\(f.rawValue)", Int(now))
@@ -128,6 +130,7 @@ extension AppModel: PhoneSource {}
         } catch {
             status[f]?.busy = false
             status[f]?.failed = true
+            status[f]?.tooLarge = PhoneSendRules.tooLarge(error)
             return false
         }
     }
@@ -151,8 +154,8 @@ extension AppModel: PhoneSource {}
             return 0
         case .contacts:
             let rows = try await Task.detached(priority: .utility) { try PhoneReaders.contacts() }.value
-            try await api.request("PUT", f.path, body: ContactRules.body(rows, device: device))
-            return min(rows.count, ContactRules.maxContacts)
+            try await api.requestStreamed("PUT", f.path, body: ContactRules.body(rows, device: device))
+            return rows.count
         }
     }
 
@@ -300,7 +303,6 @@ enum PhoneReaders {
             let b = c.birthday
             rows.append(ContactRow(name: name, phones: phones, emails: emails, org: c.organizationName, title: c.jobTitle,
                                    birthday: ContactRules.birthday(year: b?.year, month: b?.month, day: b?.day)))
-            if rows.count >= ContactRules.maxContacts { stop.pointee = true }
         }
         return rows
     }

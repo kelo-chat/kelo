@@ -26,6 +26,8 @@ public struct ApiError: Error, Equatable, Sendable, CustomStringConvertible {
 
     public var isNetwork: Bool { status == ApiError.noResponse }
     public var isUnauthorized: Bool { status == 401 }
+    /// Refused for its size (413): by the server, or by a tunnel or proxy on the way to it (`KE2ETransport.outerFailure` keeps that 413).
+    public var isTooLarge: Bool { status == 413 }
     /// Worth trying again (a network failure, a server error, a timeout or a rate limit). Not a 507: storage is full (the cap, or the
     /// server's own disk, `"code": "disk_full"`), which trying again does not fix; its words say what to do.
     public var isTransient: Bool { isNetwork || (status >= 500 && status != ApiError.insufficientStorage) || status == 408 || status == 429 }

@@ -110,9 +110,9 @@ open class VoiceApi(private val api: KeloApi) : Transcriber {
     private data class ModelChoice(val model: String)
 
     companion object {
-        /** A long clip takes seconds on a small server; the default 60 s read timeout is too short for the 2-minute cap. */
+        /** A long recording takes a while on a small server; the default 60 s read timeout is too short, so a transcription waits 120 s (kept, owner 2026-11-22). */
         const val TRANSCRIBE_READ_SECONDS = 120L
-        /** Speech synthesis timeout (brief §4.6: sendWithReadTimeout 40 s). */
-        const val SPEAK_READ_SECONDS = 40L
+        /** As long as the server may take for one speak request (its 120 s limit). */
+        const val SPEAK_READ_SECONDS = 120L
     }
 }

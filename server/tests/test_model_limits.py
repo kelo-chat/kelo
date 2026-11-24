@@ -61,6 +61,24 @@ def test_limit_errors_are_told_apart_from_outages_and_bad_requests():
     assert is_outage(QuotaExhausted("x", provider="p", reset_at=NOW + 60))
 
 
+async def test_a_reset_days_away_holds_one_day_and_still_tells_the_real_reset():
+    store, clock = Store(), Clock(NOW)
+    g = ml.QuotaGuard(store, clock=clock)
+    hit = await g.hit("agy", "gemini-3-pro", agy_used_up("120h"))
+    assert hit.until == NOW + 86400                                    # background calls are tried again after a day
+    assert hit.reset_at == NOW + 120 * 3600 + ml.RESET_MARGIN          # and the owner still hears the real reset
+    assert "on 11/14 at 10:01 AM" in ml.chat_line(hit, "Asia/Seoul", NOW)
+    await g.before("agy", "gemini-3-pro", "chat")
+    with pytest.raises(QuotaExhausted):
+        await g.before("agy", "gemini-3-pro", "schedule")
+    clock.t = NOW + 86400 + 1
+    await g.before("agy", "gemini-3-pro", "schedule")                  # one background call goes out after the day
+
+
+def test_an_epoch_reset_a_week_away_is_still_read_as_the_reset():
+    assert ml.reset_from_error(ProviderError(f"usage limit reached|{int(NOW + 7 * 86400)}"), NOW) == int(NOW + 7 * 86400)
+
+
 def test_the_reset_time_comes_from_the_errors_own_words():
     assert ml.reset_from_error(agy_used_up("2h3m10s"), NOW) == NOW + 2 * 3600 + 3 * 60 + 10
     assert ml.reset_from_error(ProviderError("please try again in 5 minutes and 30 seconds"), NOW) == NOW + 330
@@ -364,8 +382,11 @@ async def test_a_balance_that_ran_out_says_top_up_with_no_reset_time_and_nothing
         with pytest.raises(QuotaExhausted) as e:
             await g.before("openrouter", "some/model", kind)
         assert e.value.balance
-    clock.t = NOW + 3 * 86400
-    with pytest.raises(QuotaExhausted):                                # no backoff that runs out and tries again by itself
+    clock.t = NOW + 86400 + 1                                          # one day on: one background call is tried
+    await g.before("openrouter", "some/model", "schedule")
+    again = await g.classify("openrouter", "some/model", err)          # still empty: held again, with no time
+    assert again.balance and again.reset_at is None
+    with pytest.raises(QuotaExhausted):
         await g.before("openrouter", "some/model", "schedule")
     token = i18n.use("ko")
     try:

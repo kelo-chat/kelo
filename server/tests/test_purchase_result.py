@@ -1,15 +1,15 @@
-"""purchase_result: after a payment, the confirmation page is checked against what was approved; a wrong charge is cancelled at once
-only when that is free, else the owner decides. Neutral fake shop."""
+"""purchase_result: after a payment, the confirmation page is checked against what was approved; a charge that differs is recorded and
+reported, never cancelled by Kelo (owner 2026-11-23). Neutral fake shop."""
 
 import json
 import time
 
 from assistant.agent import ToolResult, run_agent
-from assistant.payment_pins import PaymentLedger
+from assistant.payment_pins import ApprovedPayment, PaymentLedger
 from assistant.providers import Done, ToolCall
 from assistant.receipt import cancel_terms, compare, parse_money
 from assistant.tools.browser import browser_owner, browser_tools
-from assistant.tools.purchase import RESULT_CHECKED, purchase_tools
+from assistant.tools.purchase import RESULT_CHECKED, clean_items, purchase_tools
 from assistant.workers import current_turn
 
 from test_purchase import END, ORDER, PAY, by_name, shop
@@ -26,13 +26,17 @@ def result_call(args, cid="c4"):
     return [ToolCall(cid, "purchase_result", json.dumps(args)), Done("tool_calls")]
 
 
-async def paid(task_id=7):
+async def paid(task_id=7, window=False, approve_actions=True):
+    """`window`: the purchase's own click window stays real (else it is stubbed off, as if browser_open had ended it);
+    `approve_actions`: every click asks (False: only committing clicks ask, the default of a real server)."""
     session, page = shop()
     ledger, notes = PaymentLedger(), []
     current_turn.set({"task_id": task_id})
-    tools = [*browser_tools(session, approve_actions=True), *purchase_tools(session, ledger=ledger, notify=lambda *a: notes.append(a))]
+    tools = [*browser_tools(session, approve_actions=approve_actions),
+             *purchase_tools(session, ledger=ledger, notify=lambda *a: notes.append(a))]
     await session.page()
-    session.use_purchase_action = lambda: False     # the purchase's own click window is over (browser_open ends it): only the cancel window counts
+    if not window:
+        session.use_purchase_action = lambda: False
     return session, page, ledger, tools, notes
 
 
@@ -48,7 +52,7 @@ async def drive(tools, script, answers):
 
 
 def only(ledger):
-    return next(iter(ledger._last.values()))
+    return ledger.every()[0]
 
 
 async def test_matching_receipt_closes_the_check():
@@ -65,75 +69,10 @@ async def test_a_lower_total_is_fine_and_said():
     assert "lower" in res[-1].output and "fine" in res[-1].output
 
 
-async def test_a_higher_total_with_free_cancel_opens_the_window_notifies_and_logs():
-    s, page, ledger, tools, notes = await paid()
-    logged = []
-    s.on_cancel_click = lambda host, words, no: logged.append((host, words, no))
-    bad = {**GOOD, "charged_total": "48,000원", "cancel": FREE}
-    other = [ToolCall("c6", "browser_click", '{"selector": "text=Delete account"}'), Done("tool_calls")]
-    res, asked = await drive(tools, [PAY2, result_call(bad), CANCEL_CLICK, other, END], [True, False])
-    out = res[1].output
-    assert "does NOT match" in out and "free" in out and "Cancel this order at once" in out
-    # the window covers a few clicks the step judge says only delete something (docs/click-judge.md); closing the account is also
-    # "opts out" (a membership), so it asks even inside the window, and the owner said no
-    assert [a.name for a in asked] == ["confirm_purchase", "browser_click"]
-    assert ("click", "text=Cancel order") in page.calls and ("click", "text=Delete account") not in page.calls
-    assert len(notes) == 1 and "48,000" in notes[0][0] and "free" in notes[0][0]
-    assert logged and logged[0][0] == "shop.example.com" and logged[0][2] == "A-1"
-
-
-async def test_the_cancel_window_is_for_that_site_only_and_can_be_ended():
-    s, page, *_ = await paid()
-    s.allow_cancel("shop.example.com", "A-1")
-    assert s.cancel_active()
-    page.url = "https://elsewhere.example.net/"
-    assert not s.cancel_active()
-    page.url = "https://shop.example.com/o"
-    s.end_cancel()
-    assert not s.cancel_active()
-
-
-async def test_no_window_without_a_wrong_charge():
+async def test_a_cancel_click_after_a_matching_receipt_asks_as_usual():
     s, _, _, tools, _ = await paid()
     res, asked = await drive(tools, [PAY2, result_call(GOOD), CANCEL_CLICK, END], [True, False])
     assert [a.name for a in asked] == ["confirm_purchase", "browser_click"]   # the cancel click asks as usual
-
-
-async def test_a_fee_asks_the_owner_first_with_the_facts_and_no_window():
-    s, _, ledger, tools, notes = await paid()
-    s_tools = by_name(tools)
-    await drive(tools, [PAY2, END], [True])
-    p = only(ledger)
-    t = s_tools["purchase_result"]
-    bad = {**GOOD, "charged_total": "48,000원", "cancel": {"free_until": "2000-01-01", "fee": "3,000원", "how": "Cancel order"}}
-    tok = browser_owner.set(p.owner)
-    try:
-        assert t.auto_approve(bad) is False
-        extra = t.approval_extra("a1", bad)
-        assert extra["urgent"] and "48,000" in extra["ask"] and "24,000" in extra["ask"]
-        vals = " ".join(x["value"] for x in extra["lines"])
-        assert "3,000원" in vals and "A-1" in vals and "+24,000" in vals
-        assert not s.cancel_active() and not notes
-        assert "KEEP" in t.declined(bad) and p.state == "closed"      # Keep closes it
-    finally:
-        browser_owner.reset(tok)
-
-
-async def test_fee_then_cancel_opens_the_window_and_the_cancelled_call_closes():
-    _, page, ledger, tools, _ = await paid()
-    bad = {**GOOD, "charged_total": "48,000원", "cancel": {"fee": "3,000원", "how": "Cancel order"}}
-    done = result_call({"order_no": "A-1", "cancelled": True}, "c7")
-    res, asked = await drive(tools, [PAY2, result_call(bad), CANCEL_CLICK, done, END], [True, True])
-    assert [a.name for a in asked] == ["confirm_purchase", "purchase_result"]
-    assert "The owner chose to cancel" in res[1].output and ("click", "text=Cancel order") in page.calls
-    assert "Closed" in res[3].output and not ledger.unchecked(7)
-
-
-async def test_fee_keep_closes_and_does_not_cancel():
-    s, _, ledger, tools, _ = await paid()
-    bad = {**GOOD, "charged_total": "48,000원", "cancel": {"fee": "3,000원"}}
-    res, _ = await drive(tools, [PAY2, result_call(bad), END], [True, False])
-    assert "KEEP" in res[1].output and not s.cancel_active() and not ledger.unchecked(7)
 
 
 def test_quantity_item_and_total_checks():
@@ -194,3 +133,239 @@ def test_confirm_purchase_loads_purchase_result_into_the_running_box():
         assert box.is_shown("purchase_result")
     finally:
         current_box.reset(token)
+
+
+def payment(amount, what, items, task_id=7, at=None, owner="owner"):
+    return ApprovedPayment(owner=owner, host="shop.example.com", summary=what, amount_text=f"{amount:,}원", items=clean_items(items),
+                           pay_with="site balance", at=time.time() if at is None else at, amount=amount, currency="KRW", task_id=task_id)
+
+
+def test_a_tab_keeps_every_payment_of_its_task():
+    ledger = PaymentLedger()
+    a = payment(24000, "Blue mug x2", ITEMS, at=time.time() - 5)
+    b = payment(9000, "Red cup", [{"name": "Red cup", "quantity": 1}])
+    ledger.record(a)
+    ledger.record(b)
+    assert ledger.unchecked(7) == [a, b]
+    assert ledger.of_task(7) == [a, b]
+    assert ledger.paying("owner") is b
+
+
+def test_a_new_task_in_the_tab_drops_only_the_settled_payments_of_earlier_tasks():
+    ledger = PaymentLedger()
+    done = payment(10000, "Done", ITEMS, task_id=5, at=100.0)
+    done.state = "closed"
+    told = payment(12000, "Told", ITEMS, task_id=5, at=101.0)
+    told.warned = True
+    open_ = payment(15000, "Open", ITEMS, task_id=5, at=102.0)
+    ledger.record(done)
+    ledger.record(told)
+    ledger.record(open_)
+    new = payment(20000, "New", ITEMS, task_id=7, at=103.0)
+    ledger.record(new)
+    assert ledger.every() == [open_, new]
+
+
+async def test_purchase_result_checks_each_payment_of_the_tab():
+    _, _, ledger, tools, _ = await paid()
+    a = payment(24000, "Blue mug x2", ITEMS, at=time.time() - 5)
+    b = payment(9000, "Red cup", [{"name": "Red cup", "quantity": 1}])
+    ledger.record(a)
+    ledger.record(b)
+    res, asked = await drive(tools, [
+        result_call({"order_no": "B-2", "charged_total": "9,000원", "items": [{"name": "Red cup", "quantity": 1}]}),
+        result_call(GOOD, "c5"),
+        END,
+    ], [])
+    assert asked == []
+    assert all(RESULT_CHECKED in r.output for r in res)
+    assert a.state == b.state == "closed"
+    assert not ledger.unchecked(7)
+
+
+# ---- revision 2026-11-23: a receipt is matched by what identifies its payment; a card cancel leaves nothing approved
+RED_CUP = {"order_no": "B-2", "charged_total": "9,000원", "items": [{"name": "Red cup", "quantity": 1}]}
+
+
+def test_a_payment_whose_check_is_settled_approves_no_payment_step():
+    ledger = PaymentLedger()
+    a = payment(24000, "Blue mug x2", ITEMS, at=time.time() - 5)
+    ledger.record(a)
+    assert ledger.paying("owner", "shop.example.com") is a
+    a.state = "closed"
+    assert ledger.paying("owner", "shop.example.com") is None
+
+
+async def test_a_receipt_is_compared_with_the_payment_it_belongs_to_in_either_order():
+    s, _, ledger, tools, notes = await paid()
+    a = payment(24000, "Blue mug x2", ITEMS, at=time.time() - 5)
+    b = payment(9000, "Red cup", [{"name": "Red cup", "quantity": 1}])
+    ledger.record(a)
+    ledger.record(b)
+    res, asked = await drive(tools, [result_call(GOOD), result_call(RED_CUP, "c5"), END], [])
+    assert asked == []
+    assert RESULT_CHECKED in res[0].output and RESULT_CHECKED in res[1].output
+    assert a.state == b.state == "closed"
+    assert notes == []
+
+
+async def test_two_payments_a_receipt_cannot_tell_apart_are_not_compared():
+    s, _, ledger, tools, _ = await paid()
+    a = payment(24000, "Blue mug x2", ITEMS, at=time.time() - 5)
+    b = payment(24000, "Blue mug x2", ITEMS)
+    ledger.record(a)
+    ledger.record(b)
+    t = by_name(tools)["purchase_result"]
+    assert "more than one payment" in t.validate({**GOOD, "charged_total": "30,000원"})
+    assert a.state == b.state == "open"
+
+
+async def test_a_tasks_check_never_takes_an_earlier_tasks_payment():
+    _, _, ledger, tools, _ = await paid(task_id=8)
+    old = payment(24000, "Blue mug x2", ITEMS, task_id=7, at=time.time() - 60)
+    new = payment(9000, "Red cup", [{"name": "Red cup", "quantity": 1}], task_id=8)
+    new.state = "closed"
+    ledger.record(old)
+    ledger.record(new)
+    t = by_name(tools)["purchase_result"]
+    assert "no approved payment" in t.validate(GOOD)
+    assert old.state == "open"
+    _, _, ledger, tools, _ = await paid(task_id=9)
+    ledger.record(old)
+    assert "no approved payment" in by_name(tools)["purchase_result"].validate(GOOD)
+
+
+def test_a_payment_without_a_task_is_kept_only_until_the_next_payment_of_its_tab():
+    ledger = PaymentLedger()
+    x = payment(1000, "x", ITEMS, task_id=None, at=100.0)
+    y = payment(2000, "y", ITEMS, task_id=7, at=101.0)
+    ledger.record(x)
+    ledger.record(y)
+    assert ledger.every() == [y]
+
+
+def test_a_reapproved_order_keeps_its_payment_record():
+    ledger = PaymentLedger()
+    a = payment(24000, "Blue mug x2", ITEMS, at=time.time() - 5)
+    a.review_id = "pa_1"
+    ledger.record(a)
+    ledger.link("owner", "pa_2", replaces="pa_1")
+    assert a.review_id == "pa_2"
+    b = payment(24000, "Blue mug x2", ITEMS)
+    b.review_id = "pa_2"
+    ledger.record(b)
+    ledger.link("owner", "pa_3")
+    assert b.review_id == "pa_2"
+
+
+def test_a_payment_cancelled_on_its_card_is_dropped_and_nothing_earlier_is_approved_here():
+    ledger = PaymentLedger()
+    a = payment(1000, "First", ITEMS, at=time.time() - 5)
+    b = payment(2000, "Second", ITEMS)
+    ledger.record(a)
+    ledger.record(b)
+    ledger.cancelled_on_card(b)
+    assert ledger.every() == [a]
+    assert ledger.paying("owner") is None
+
+
+# ---- revision 2 2026-11-23 (review 2): an approval is a payment only from its press; an order number matches on its own site
+def test_a_reapproved_order_leaves_no_stale_payment_to_check():
+    ledger = PaymentLedger()
+    a = payment(20000, "Blue mug x2", ITEMS, at=time.time() - 30)
+    ledger.record(a)
+    ledger.link("owner", "pa_1")
+    b = payment(24000, "Blue mug x2", ITEMS)
+    ledger.record(b)
+    ledger.link("owner", "pa_2")
+    ledger.pressed("owner", "pa_2")
+    b.state, b.order_no = "closed", "4711"
+    assert a not in ledger.every()
+    assert ledger.unchecked(7) == []
+    assert ledger.of_task(7) == [b]
+    assert ledger.receipt_of("owner", 7, order_no="9999", host="shop.example.com", fits=lambda p: True) == (None, "none")
+
+
+async def test_an_order_number_counts_only_on_its_own_site():
+    s, _, ledger, tools, _ = await paid()
+    a = payment(5000, "Blue mug", ITEMS, at=time.time() - 5)
+    a.host, a.state, a.order_no = "other.example.net", "closed", "A-1"
+    b = payment(9000, "Red cup", [{"name": "Red cup", "quantity": 1}])
+    ledger.record(a)
+    ledger.record(b)
+    res, asked = await drive(tools, [
+        result_call({"order_no": "A-1", "charged_total": "9,000원", "items": [{"name": "Red cup", "quantity": 1}]}), END,
+    ], [])
+    assert asked == []
+    assert RESULT_CHECKED in res[0].output
+    assert "does NOT match" not in res[0].output
+    assert b.state == "closed" and a.state == "closed"
+
+
+async def test_a_second_look_at_a_checked_order_in_another_spelling_says_it_was_checked():
+    _, _, ledger, tools, _ = await paid()
+    a = payment(24000, "Blue mug x2", ITEMS)
+    a.state, a.order_no = "closed", "A-1"
+    ledger.record(a)
+    res, asked = await drive(tools, [result_call({**GOOD, "order_no": "#a1"}), END], [])
+    assert "already checked" in res[0].output
+
+
+# ---- owner 2026-11-23: a charge that differs after payment is reported, never cancelled by Kelo; cancelling is the owner's later ask
+FEE = {"free_until": "2000-01-01", "fee": "3,000원", "how": "Cancel order"}
+
+
+async def test_a_free_cancel_mismatch_is_not_cancelled_and_reports_both_amounts():
+    s, page, ledger, tools, notes = await paid()
+    res, asked = await drive(tools, [PAY2, result_call({**GOOD, "charged_total": "48,000원", "cancel": FREE}), END], [True])
+    out = res[1].output
+    assert "does NOT match" in out and "48,000" in out and "24,000" in out and "A-1" in out
+    assert "Cancel this order at once" not in out and "Do not cancel" in out and "offer to cancel" in out
+    assert "free until 2999-01-01" in out and "Cancel only when the owner asks" in out
+    assert [a.name for a in asked] == ["confirm_purchase"]                      # no card: nothing acts on the shop
+    assert only(ledger).state == "closed" and not ledger.unchecked(7)           # checked: no receipt round, no "did not check" line
+    assert len(notes) == 1 and "48,000" in notes[0][0] and "24,000" in notes[0][0] and "cancelling" not in notes[0][0]
+    assert "A-1" in notes[0][1] and "+24,000" in notes[0][1]
+
+
+async def test_a_fee_mismatch_asks_no_card_and_reports_the_fee():
+    s, page, ledger, tools, notes = await paid()
+    t = by_name(tools)["purchase_result"]
+    assert not t.requires_approval and t.approval_extra is None and t.auto_approve is None
+    res, asked = await drive(tools, [PAY2, result_call({**GOOD, "charged_total": "48,000원", "cancel": FEE}), END], [True, True])
+    out = res[1].output
+    assert [a.name for a in asked] == ["confirm_purchase"]                      # the cancel/keep card is gone
+    assert "does NOT match" in out and "fee 3,000원" in out and "offer to cancel" in out and "The owner chose" not in out
+    assert only(ledger).state == "closed" and not ledger.unchecked(7) and len(notes) == 1
+    res, _ = await drive(tools, [result_call({**GOOD, "charged_total": "48,000원"}), END], [])
+    assert "already checked" in res[0].output and len(notes) == 1            # a second look sends no second notice
+
+
+async def test_the_owners_later_cancel_goes_through_the_usual_card():
+    s, page, ledger, tools, notes = await paid(window=True, approve_actions=False)   # the real purchase window, the real card rules
+    bad = {**GOOD, "charged_total": "48,000원", "cancel": FREE}
+    res, asked = await drive(tools, [PAY2, result_call(bad), CANCEL_CLICK, END], [True, True])
+    assert [a.name for a in asked] == ["confirm_purchase", "browser_click"]     # the cancel click asks; no window lets it through
+    assert ("click", "text=Cancel order") in page.calls                        # allowed on its card: it is clicked
+    assert only(ledger).state == "closed"
+
+
+# ---- revision 2026-11-23: recording the outcome ends the purchase's own click window
+async def test_a_matching_receipt_also_ends_the_purchase_window():
+    s, page, ledger, tools, notes = await paid(window=True, approve_actions=False)
+    res, asked = await drive(tools, [PAY2, result_call(GOOD), CANCEL_CLICK, END], [True, False])
+    assert RESULT_CHECKED in res[1].output and not s.purchase_active()
+    assert [a.name for a in asked] == ["confirm_purchase", "browser_click"] and ("click", "text=Cancel order") not in page.calls
+
+
+async def test_the_window_of_a_newer_open_payment_is_kept_until_its_own_receipt():
+    s, page, ledger, tools, notes = await paid(window=True)
+    a = payment(24000, "Blue mug x2", ITEMS, at=time.time() - 5)
+    b = payment(9000, "Red cup", [{"name": "Red cup", "quantity": 1}])
+    ledger.record(a)
+    ledger.record(b)
+    s.allow_purchase("shop.example.com")                       # b's approval opened it: b's own finishing clicks
+    res, _ = await drive(tools, [result_call(GOOD), END], [])
+    assert RESULT_CHECKED in res[0].output and a.state == "closed" and b.state == "open" and s.purchase_active()
+    res, _ = await drive(tools, [result_call(RED_CUP), END], [])
+    assert RESULT_CHECKED in res[0].output and not s.purchase_active()

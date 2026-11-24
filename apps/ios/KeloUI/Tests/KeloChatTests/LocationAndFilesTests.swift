@@ -1,5 +1,7 @@
 import Testing
 import Foundation
+import CoreGraphics
+import ImageIO
 import KeloCore
 import KeloTestSupport
 @testable import KeloShared
@@ -245,6 +247,152 @@ struct LocationAndFilesTests {
     @MainActor private func state(_ m: ChatModel, _ id: String) -> String? {
         for i in m.items { if case .locationAsk(let l) = i, l.approvalId == id { return l.state } }
         return nil
+    }
+
+    private func tinyPng(w: Int = 4, h: Int = 3) -> Data {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let image = ctx.makeImage()!
+        let data = NSMutableData()
+        let dest = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(dest, image, nil)
+        CGImageDestinationFinalize(dest)
+        return data as Data
+    }
+
+    @MainActor @Test func twelvePastedPicturesAllGoIntoTheTray() async {
+        let (m, _) = chat { _, _, _ in (200, "[]") }
+        let png = tinyPng(w: 4, h: 3)
+        let pngs = Array(repeating: png, count: 12)
+        m.attachPictures(pngs, label: "photo")
+        #expect(await until { m.attachments.count == 12 })
+    }
+
+    @Test func aPastedPhotoKeepsTheLongEdgeAt2048() throws {
+        let bigPng = tinyPng(w: 4032, h: 3024)
+        let prepared = try PhotoPrep.prepare(bigPng, display: nil)
+        guard case .data(let data) = prepared.source else { Issue.record("no data"); return }
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { Issue.record("no src"); return }
+        guard let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else { Issue.record("no props"); return }
+        let w = props[kCGImagePropertyPixelWidth] as? Int
+        let h = props[kCGImagePropertyPixelHeight] as? Int
+        #expect(w == 2048 && h == 1536)
+    }
+
+    @MainActor @Test func anOlderServerTakesTenAndTheRestWaitInTheTray() async {
+        let (m, t) = chat { method, path, _ in
+            if method == "GET" && path == "/api/uploads/limits" { return (404, #"{"detail":"Not Found"}"#) }
+            if method == "POST" && path == "/api/turns" { return (200, #"{"id": "t1"}"#) }
+            if path.hasPrefix("/api/turns/t1") { return (200, #"{"events": [{"type": "done"}], "next": 1, "done": true}"#) }
+            return (200, "[]")
+        }
+        for i in 1...12 {
+            m.attach(image: true, label: "p\(i).jpg") {
+                PreparedUpload(name: "p\(i).jpg", source: .data(Data([1, 2, 3])), type: "image/jpeg", length: 3)
+            }
+        }
+        #expect(await until { m.attachments.count == 12 && m.attachments.allSatisfy { $0.state == .done } })
+        m.send(words: ChatWords.attachmentWords())
+        await m.waitForTurn()
+        let post = t.requests.first { $0.httpMethod == "POST" && $0.url?.path == "/api/turns" }
+        let body = try? JSON.parse(post?.httpBody ?? Data())
+        #expect(body?["attachments"]?.arrayValue?.count == 10)
+        #expect(m.attachments.count == 2)
+    }
+
+    @MainActor @Test func photosArePreparedOneAtATime() async {
+        let (m, _) = chat { _, _, _ in (200, "[]") }
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var cur = 0
+            private var max = 0
+            func enter() {
+                lock.lock()
+                cur += 1
+                if cur > max { max = cur }
+                lock.unlock()
+            }
+            func leave() {
+                lock.lock()
+                cur -= 1
+                lock.unlock()
+            }
+            var peak: Int {
+                lock.lock()
+                defer { lock.unlock() }
+                return max
+            }
+        }
+        let counter = Counter()
+        for i in 1...6 {
+            m.attach(image: true, label: "p\(i).jpg") {
+                counter.enter()
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                counter.leave()
+                return PreparedUpload(name: "p\(i).jpg", source: .data(Data([1])), type: "image/jpeg", length: 1)
+            }
+        }
+        #expect(await until { m.attachments.count == 6 && m.attachments.allSatisfy { $0.state == .done } })
+        #expect(counter.peak == 1)
+    }
+
+    @MainActor @Test func aLimitsReadThatFailedOnceStillSendsTwelveFilesAfterASuccessfulRead() async {
+        final class ServerLimits: @unchecked Sendable {
+            private let lock = NSLock()
+            private var failCount = 1
+            func handle() -> (Int, String) {
+                lock.withLock {
+                    if failCount > 0 {
+                        failCount -= 1
+                        return (0, "network offline")
+                    }
+                    return (200, #"{"single_max": null, "part_size": 0, "image_max": 15000000, "attachments_per_message": null}"#)
+                }
+            }
+        }
+        let limits = ServerLimits()
+        let (m, t) = chat { method, path, _ in
+            if method == "GET" && path == "/api/uploads/limits" { return limits.handle() }
+            if method == "POST" && path == "/api/turns" { return (200, #"{"id": "t1"}"#) }
+            if path.hasPrefix("/api/turns/t1") { return (200, #"{"events": [{"type": "done"}], "next": 1, "done": true}"#) }
+            return (200, "[]")
+        }
+        // First upload triggers limits read, which fails with network error
+        m.attach(image: true, label: "p1.jpg") {
+            PreparedUpload(name: "p1.jpg", source: .data(Data([1, 2, 3])), type: "image/jpeg", length: 3)
+        }
+        #expect(await until { m.attachments.count == 1 && m.attachments.allSatisfy { $0.state == .done } })
+
+        // Second limits read succeeds with attachments_per_message: null
+        _ = await m.api()?.uploadLimits.get()
+
+        // Attach remaining 11 files (total 12 ready)
+        for i in 2...12 {
+            m.attach(image: true, label: "p\(i).jpg") {
+                PreparedUpload(name: "p\(i).jpg", source: .data(Data([1, 2, 3])), type: "image/jpeg", length: 3)
+            }
+        }
+        #expect(await until { m.attachments.count == 12 && m.attachments.allSatisfy { $0.state == .done } })
+
+        m.send(words: ChatWords.attachmentWords())
+        await m.waitForTurn()
+        let post = t.requests.first { $0.httpMethod == "POST" && $0.url?.path == "/api/turns" }
+        let body = try? JSON.parse(post?.httpBody ?? Data())
+        #expect(body?["attachments"]?.arrayValue?.count == 12)
+        #expect(m.attachments.isEmpty)
+    }
+
+    @MainActor @Test func anUploadWhoseLimitsReadFailsStillEndsDone() async {
+        let (m, _) = chat { method, path, _ in
+            if method == "GET" && path == "/api/uploads/limits" {
+                return (500, #"{"detail":"server error"}"#)
+            }
+            return (200, "[]")
+        }
+        m.attach(image: true, label: "p1.jpg") {
+            PreparedUpload(name: "p1.jpg", source: .data(Data([1, 2, 3])), type: "image/jpeg", length: 3)
+        }
+        #expect(await until { m.attachments.first?.state == .done })
     }
 }
 

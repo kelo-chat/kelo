@@ -233,9 +233,11 @@ class ToolResult:
 class StepLimit:
     """The run used its step budget. `progress`: how many distinct tool calls of the run succeeded (a new item handled, a new result
     read): work was moving, so whoever runs the agent may carry it on (server.py hands it to a background job); 0 = it went in
-    circles. The run's last words (what is done, what is left) were written just before, without tools."""
+    circles. The run's last words (what is done, what is left) were written just before, without tools. `left`: the reader left; the run
+    stopped between two steps (no closing pass)."""
     steps: int
     progress: int = 0
+    left: bool = False    # the reader left (run_agent `leave`): the run stopped between two steps, without a closing pass
 
 
 @dataclass(slots=True)
@@ -496,6 +498,9 @@ NEAR_LIMIT_HANDOFF = (" If items of the user's request are still left, hand the 
 LIMIT_NOTE = ("[Not from the user: this run's step budget is used up and no more tools can run in it. Write the user a short note "
               "now, in their language: what is done (with numbers, e.g. 12 of 37) and what is left. Do not apologise at length and do not "
               "ask them to repeat the request.]")
+NO_PROGRESS_NOTE = ("[Not from the user: the last steps of this run added nothing new, so no more tools can run in it. Write the user a short "
+                    "note now, in their language: what is done (with numbers, e.g. 12 of 37), what is left and what kept failing. Do not "
+                    "apologise at length and do not ask them to repeat the request.]")
 
 
 async def run_agent(
@@ -519,6 +524,8 @@ async def run_agent(
     gate: Any = None,
     done_once: Any = None,
     approve_many: Callable[[list[ApprovalRequest]], Awaitable[list[bool]]] | None = None,
+    stretch: int | None = None,
+    leave: Callable[[], bool] | None = None,
     **stream_kwargs: Any,
 ) -> AsyncIterator[AgentEvent]:
     """Run until the model answers without tool calls. `messages` is not mutated.
@@ -529,8 +536,8 @@ async def run_agent(
     `toolbox` (toolbox.ToolBox): tools on demand. The model is shown the core tools, then the activated ones at the end; any tool of
     `tools` called by name still runs and is activated. Tools called in `messages` are activated up front. None: every tool is shown.
     `extra_steps()`: steps added to `max_steps`, asked before every step (a task with a permission for many items gets more).
-    Near the end of the budget the model is told once (and to hand the rest to `delegate` when it has it); at the end it gets one
-    pass without tools to say what is done and what is left (`wrap_up`; a background job's run goes on in a fresh stretch instead),
+    In a chat run, near the end of the budget the model is told once (and to hand the rest to `delegate` when it has it); at the end it gets one
+    pass without tools to say what is done and what is left (`wrap_up`; a background job's run gets no such note or pass: it goes on in a fresh stretch),
     then StepLimit (with the run's progress) closes the run.
     `gate` (permissions.Gate): the owner's per-connector limits and the privacy guard. `await gate.check(tool, args)` runs before every
     tool call, here and nowhere else, so chat, schedules and background jobs are all covered: off = the call is not run (the model is told),
@@ -538,7 +545,12 @@ async def run_agent(
     leaves a tool out of the list the model is shown when every target of it is off.
     `done_once` (done_once.DoneOnce): a step that sends, changes or deletes is done once. Right after the gate and the card, `begin` checks the
     ledger (a repeat is not run; the model is told why) and records the attempt; `settle` closes it with what the handler answered or raised.
-    `approve_many(requests)`: one answer per request for several calls of one step that share a card (Tool.shares_card): one card, one answer."""
+    `approve_many(requests)`: one answer per request for several calls of one step that share a card (Tool.shares_card): one card, one answer.
+    `stretch`: no step budget (`max_steps` and `extra_steps` are not used): every `stretch` steps the loop check looks back; when at least one
+    new distinct tool call succeeded in that window the next window starts with no note; when none did, one pass without tools
+    (NO_PROGRESS_NOTE) and StepLimit(steps, progress=0) close the run.
+    `leave`: asked before every step after the first; True stops the run there (no closing pass, no tool call is cut): StepLimit(steps, progress,
+    left=True), then AgentDone. The caller hands the rest on (a chat reply whose reader left: turn_engine `leave_end`)."""
     if images_ok is None:
         from ..providers.vision import supports_images
         images_ok = supports_images(provider)
@@ -592,6 +604,7 @@ async def run_agent(
     warned = False        # the "steps are running out" note was given
     noted = False         # the SAID_NOTE was given (once per run)
     closing = False       # the last pass, without tools, after the budget ran out
+    window_mark, window_end = 0, stretch or 0   # `stretch`: the progress at the start of this window, and the last step of it
     page_tools = frozenset(t.name for t in tools if t.source == "page")
     originals = {id(m) for m in messages}   # the caller's messages: replaced in `history`, never changed in place
 
@@ -655,19 +668,33 @@ async def run_agent(
     step = 0
     while True:
         step += 1
-        limit = budget()
-        if step > limit and not closing and not wrap_up:
-            yield StepLimit(step - 1, len(progress_keys))
+        if leave is not None and step > 1 and not closing and leave():
+            # the reader left this reply (turn_engine: TurnRegistry.sweep): stop between two steps, so no step is cut half-way; whoever
+            # runs the agent hands the rest on (a chat reply: a background job)
+            yield StepLimit(step - 1, len(progress_keys), left=True)
             yield AgentDone(total_in, total_out, step - 1, new_messages, cache_read, cache_write, reasoning)
             return
-        if step > limit and not closing:
-            # the budget is used up: one last pass without tools, for the user's note on what is done and what is left
-            closing = tools_off = True
-            history.append({"role": "system", "content": LIMIT_NOTE})
-        elif not closing and not warned and limit >= 6 and limit - step == 2 and any(m.get("role") == "tool" for m in new_messages):
-            warned = True
-            handoff = NEAR_LIMIT_HANDOFF if "delegate" in by_name else ""
-            history.append({"role": "system", "content": NEAR_LIMIT_NOTE.format(left=limit - step + 1, handoff=handoff)})
+        if stretch:   # no budget: the loop check looks at each window of steps for a new distinct success
+            if step > window_end and not closing:
+                if len(progress_keys) > window_mark:
+                    window_mark, window_end = len(progress_keys), step - 1 + stretch
+                else:
+                    closing = tools_off = True
+                    history.append({"role": "system", "content": NO_PROGRESS_NOTE})
+        else:
+            limit = budget()
+            if step > limit and not closing and not wrap_up:
+                yield StepLimit(step - 1, len(progress_keys))
+                yield AgentDone(total_in, total_out, step - 1, new_messages, cache_read, cache_write, reasoning)
+                return
+            if step > limit and not closing:
+                # the budget is used up: one last pass without tools, for the user's note on what is done and what is left
+                closing = tools_off = True
+                history.append({"role": "system", "content": LIMIT_NOTE})
+            elif wrap_up and not closing and not warned and limit >= 6 and limit - step == 2 and any(m.get("role") == "tool" for m in new_messages):
+                warned = True
+                handoff = NEAR_LIMIT_HANDOFF if "delegate" in by_name else ""
+                history.append({"role": "system", "content": NEAR_LIMIT_NOTE.format(left=limit - step + 1, handoff=handoff)})
         text_parts: list[str] = []
         calls: list[ToolCall] = []
         joining, pending = said and not resuming, ""   # a later step's text starts a new paragraph (not the rest of a cut one); marks alone ("??") are dropped
@@ -784,7 +811,7 @@ async def run_agent(
         new_messages.append(assistant)
 
         if closing:
-            yield StepLimit(step - 1, len(progress_keys))
+            yield StepLimit(step - 1, 0 if stretch else len(progress_keys))
             yield AgentDone(total_in, total_out, step, new_messages, cache_read, cache_write, reasoning)
             return
         if not calls and finish == "length" and "".join(text_parts).strip() and cut_resumes < MAX_CUT_RESUMES:

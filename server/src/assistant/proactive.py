@@ -194,7 +194,7 @@ WINDOW_KEYS = {WEEKDAY: ("wake_start", "wake_end", "hours_source"), WEEKEND: ("w
 SUGGESTION_KEYS = {WEEKDAY: ("hours_suggestion", "hours_kept_at"), WEEKEND: ("weekend_suggestion", "weekend_kept_at")}
 LIMITS = {"every_minutes": (30, 1440), "daily_regular": (0, 10), "daily_total": (0, 20), "daily_now": (0, 10), "daily_change": (0, 50),
           "unanswered_limit": (1, 10), "pause_hours": (1, 168), "pause_max_days": (1, 30),
-          "research_every_minutes": (15, 1440)}
+          "research_every_minutes": (1, 1440)}
 AHEAD_LEADS_MAX = 4           # ahead_days: at most this many lead times, each 1..big_events.AHEAD_DAYS days before
 MAX_LEVEL = 32                 # the backoff level stops growing here (the pause is long capped well before)
 
@@ -221,27 +221,12 @@ DROPPED_KEEP = 7 * 86400       # an item judged not worth telling is not looked 
 KEEP_LOG = 4000
 HOLD_MAX_DAYS = 14              # a held item is never kept longer than this, whatever deadline was read for it
 HELD_CHAT_LINES = 8             # the owner's recent chat lines shown when a held item is judged again
-UNREAD_PER_ACCOUNT = 5        # the briefing's newest unread per mailbox (briefing.py); the proactive pass reads everything since its last look
-MAIL_ACCOUNT_TIMEOUT = 45.0   # one mailbox's read for the briefing; longer is skipped this time (and shown in the settings, briefing_sources.py)
-ARRIVALS_TIMEOUT = 330.0      # one mailbox's look at everything that arrived since the last pass (a long gap is read in pages)
+MAIL_ACCOUNT_TIMEOUT = 45.0   # one mailbox's quick read when the settings check every account; longer is shown as slow (briefing_sources.py)
+FIRST_LOOK_SECONDS = 86400.0  # the first look (no pass yet) reaches this far back; the briefing's first card reads its mail from as far back
+ARRIVALS_TIMEOUT = 330.0      # one mailbox's look at everything that arrived since the last pass, or since the last briefing card (a long gap is read in pages)
 MAIL_CURSOR = "proactive:mail:"   # + account name: where the last look ended (meta; see Proactive.mail_state)
 MAIL_RESUME = "proactive:mail_resume"   # meta: when "mail_check" was turned back on, until the pass that moved every mailbox cursor to "now" is through
 SKIM_KINDS = (("junk", "spam"), ("promo", "promotions"))   # the folders skimmed once a day: (mail kind, the tag the model sees)
-
-
-async def unread_by_account(mail: Any, accounts: list[dict[str, Any]], limit: int = UNREAD_PER_ACCOUNT) -> list[tuple[dict[str, Any], Any]]:
-    """[(account, its newest unread messages | the exception)] for every account, read at the same time, each within
-    MAIL_ACCOUNT_TIMEOUT. One mailbox failing or slow never holds up or drops the others. Marketing and bulk mail is left out for every
-    mailbox and provider (mail.is_bulk: List-Unsubscribe, List-Id, Precedence, Auto-Submitted; the provider's own sorting where it has
-    one: Gmail's categories, Outlook's Other inbox; only the inbox is read, so a provider's own promotions folder stays out), before the
-    model judges what is left."""
-    async def one(acct: dict[str, Any]) -> tuple[dict[str, Any], Any]:
-        try:
-            rows = await asyncio.wait_for(mail.list(acct["name"], unread=True, limit=limit, skip_bulk=True), MAIL_ACCOUNT_TIMEOUT)
-            return acct, [m for m in rows if not m.get("bulk")]
-        except Exception as e:  # noqa: BLE001 - reported per account by the caller
-            return acct, e
-    return list(await asyncio.gather(*(one(a) for a in accounts)))
 
 
 HHMM = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
@@ -1230,7 +1215,7 @@ class Proactive:
         now, tz, cfg = self.clock(), self.tz(), self.config()
         if cfg["research"] and self.situation is not None:   # situation.py: gather what changed, research, choose; reuses this class's ledger, guard and delivery
             return await (self.situation.run_watch() if look == "watch" else self.situation.run_pass())
-        since = float(self.state().get("last_pass_at") or now - 86400)
+        since = float(self.state().get("last_pass_at") or now - FIRST_LOOK_SECONDS)
         self.expire_held(now)
         released = [] if held else self._release(now)   # held items are told only by a pass that may talk (not the change-alerts-only one)
         found, notes = await self.gather(since, mail_only=bool(held))

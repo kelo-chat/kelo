@@ -10,7 +10,8 @@ for the release list and the signature checks), and it answers only requests tha
 The commands are fixed and take no parameters (a body other than nothing or `{}` is refused):
 
     GET  /healthz     liveness (no token)
-    GET  /status      mode (registry | local), current and latest version, the running or last job with its steps, rollback point
+    GET  /status      mode (registry | local), current and latest version, the running or last job with its steps, rollback point,
+                      restart_after (seconds from a release update's start to its restart, measured in past updates; 0 if none)
     POST /check       read the release list again (kelo.chat/download/latest.json, key "server"; KELO_RELEASES_URL)
     POST /update      update every copy to the release in that list            202 + status | 409 {"detail", "code"}
     POST /rollback    go back to the rollback point of the last update          202 + status | 409 {"detail", "code"}
@@ -336,7 +337,14 @@ class Service:
             "rollback": {"available": bool(point and point.get("images")), "version": (point or {}).get("version"),
                          "created_at": (point or {}).get("created")},
             "registry": self.registry,
+            "restart_after": self._restart_after(),
         }
+
+    def _restart_after(self) -> float:
+        """How long a release update took from its start to its restart, measured in past updates (update_gate.UpdateTimes);
+        0.0 when none was measured. The server's auto-update uses it as the window for work that starts by itself (R3.1)."""
+        from .update_gate import UpdateTimes
+        return UpdateTimes(self.root / "instances").expected("release")
 
     def _job_alive(self, job: dict[str, Any]) -> bool:
         """A job marked running is real while this process runs it, or while the swap container finishes it (its heartbeat)."""

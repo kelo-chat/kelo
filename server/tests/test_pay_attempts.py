@@ -10,11 +10,12 @@ import pytest
 
 from assistant.agent import ToolResult
 from assistant.order_checks import OrderChecks
-from assistant.payment_pins import PaymentLedger
+from assistant.payment_pins import ApprovedPayment, PaymentLedger
 from assistant.pay_terms import FINAL_CHECK_SECONDS, FIRST_CHECK_SECONDS
 from assistant.step_judge import StepVerdict
 from assistant.tools.browser import BrowserPolicyError, browser_owner, browser_tools, point_tools
-from assistant.tools.checkout import CHECKING, REFUSAL
+from assistant.tools.checkout import REFUSAL
+from assistant.workers import current_turn
 
 import test_checkout as tc
 from test_checkout import ORDER, approved, call, END, ctx, ledger_of, on, results, submit, the_owners_request  # noqa: F401
@@ -50,6 +51,29 @@ def only_attempt(ledger):
     return ledger.store._all("SELECT * FROM pay_attempts")[0]
 
 
+JOB_TAB = "task:wjob1"
+
+
+@pytest.fixture
+def job_tab():
+    tok = browser_owner.set(JOB_TAB)      # a checkout job's own tab: every run of the job is one checkout (purchase._job_tab)
+    yield
+    browser_owner.reset(tok)
+
+
+def handing(told):
+    """A chat that stores each reminder at once (worker_handoff calls `stored` right after the hidden message)."""
+    def remind(text, key, stored):
+        told.append(text)
+        stored()
+    return remind
+
+
+def next_run(task_id=9):
+    """A later run of the same job (resumed by worker_message for a later check): a new task id, the same tab."""
+    return current_turn.set({"task_id": task_id, "request": "buy two blue mugs", "unattended": True})
+
+
 async def test_the_journal_row_is_reserved_before_the_press_and_pressed_after(ctx):
     session, page = await on(ctx, "https://shop.example.com/co")
     rid = await approved(session)
@@ -76,62 +100,115 @@ async def test_a_second_submit_a_ready_review_and_a_reload_are_refused_while_the
     tools = {t.name: t for t in browser_tools(session)}
     assert "may already have gone through" in (await tools["browser_open"].hold({"url": "https://shop.example.com/done"}))
     assert await page.evaluate("window.bought || 0") == 1
-    tok = CHECKING.set(True)                     # the later check's own run may read and open the tab
-    try:
-        assert await tools["browser_open"].hold({"url": "https://shop.example.com/done"}) is None
-    finally:
-        CHECKING.reset(tok)
 
 
-async def test_unknown_creates_the_plus_10_job_then_the_final_one_then_tells_the_owner_and_stays_unknown(ctx):
+async def unknown_then_first_check(ctx):
+    session, page, ledger, rid = await pressed(ctx)
+    await result_of(session, {"outcome": "unknown", "evidence": "the page shows a spinner"})
+    told = []
+    ledger.clock.now += FIRST_CHECK_SECONDS + 1
+    assert await OrderChecks(ledger, handing(told)).tick() == 1
+    return session, page, ledger, rid, told
+
+
+async def test_unknown_tells_three_things_and_leaves_no_unchecked_payment(ctx):
     session, page, ledger, rid = await pressed(ctx)
     out = await result_of(session, {"outcome": "unknown", "evidence": "the page shows a spinner"})
-    assert "UNKNOWN" in out
-    row = only_attempt(ledger)
-    jobs = json.loads(row["check_jobs"])
-    assert row["state"] == "unknown" and [j["kind"] for j in jobs] == ["first"]
-    assert jobs[0]["at"] == pytest.approx(ledger.clock() + FIRST_CHECK_SECONDS)
-    out = (await results(run(session, [call("checkout_review", {**ORDER, "status": "ready"}), END], [True])[0]))[0].output
-    assert "outcome is unknown" in out and "may already have gone through" in out        # no second approval, no second press
-    assert "already submitted" in await submit(session, rid)
-    runs, told = [], []
+    assert "UNKNOWN" in out and "was submitted" in out and "has not confirmed it yet" in out and "check again shortly" in out
+    assert f"about {FIRST_CHECK_SECONDS // 60} minutes" in out
+    assert PAYMENTS[session].unchecked(7) == []      # no "did not check the order" line and no extra receipt round for it
 
-    async def look(system, user, attempt):
-        runs.append(attempt["id"])
-        return json.dumps({"found": False, "evidence": "no order in the list"})
-    checks = OrderChecks(ledger, look, lambda *a: told.append(a))
-    assert await checks.tick() == 0                       # not due yet
-    ledger.clock.now += FIRST_CHECK_SECONDS + 1
-    assert await checks.tick() == 1 and told == []
-    jobs = json.loads(only_attempt(ledger)["check_jobs"])
-    assert [(j["kind"], j["done"]) for j in jobs] == [("first", True), ("final", False)]
-    assert jobs[1]["at"] == pytest.approx(ledger.clock() + FINAL_CHECK_SECONDS)
+
+async def test_still_unknown_at_the_first_check_announces_the_one_final_check(ctx, job_tab):
+    session, page, ledger, rid, told = await unknown_then_first_check(ctx)
+    tok = next_run()
+    try:
+        out = await result_of(session, {"outcome": "unknown", "evidence": "no order in the shop's order list"})
+    finally:
+        current_turn.reset(tok)
+    assert "one final check" in out and f"about {FINAL_CHECK_SECONDS // 60} minutes" in out
+
+
+async def test_still_unknown_at_the_final_check_ends_the_checks_with_the_email_and_account_line(ctx, job_tab):
+    session, page, ledger, rid, told = await unknown_then_first_check(ctx)
     ledger.clock.now += FINAL_CHECK_SECONDS + 1
-    assert await checks.tick() == 1 and len(told) == 1 and "mail" in told[0][1] or "email" in told[0][1]
-    assert only_attempt(ledger)["state"] == "unknown" and await checks.tick() == 0
+    assert await OrderChecks(ledger, handing(told)).tick() == 1
+    tok = next_run(10)
+    try:
+        out = await result_of(session, {"outcome": "unknown", "evidence": "still no order in the list"})
+    finally:
+        current_turn.reset(tok)
+    assert "checks no more" in out and "email" in out and "account on the shop's site" in out
+    ledger.clock.now += 24 * 3600
+    assert await OrderChecks(ledger, handing(told)).tick() == 0 and len(told) == 2
 
 
-async def test_a_later_check_that_finds_the_order_with_the_shops_words_makes_it_placed(ctx):
-    session, page, ledger, rid = await pressed(ctx)
-    await result_of(session, {"outcome": "unknown", "evidence": "no page after the press"})
-    seen = []
+async def test_at_a_later_check_the_job_may_open_the_shops_pages_but_nothing_is_paid_again(ctx, job_tab):
+    session, page, ledger, rid, told = await unknown_then_first_check(ctx)
+    tok = next_run()
+    try:
+        tools = {t.name: t for t in browser_tools(session)}
+        assert await tools["browser_open"].hold({"url": "https://shop.example.com/done"}) is None   # it may look for the order
+        out = (await results(run(session, [call("checkout_review", {**ORDER, "status": "ready"}), END], [True])[0]))[0].output
+        assert "may already have gone through" in out                                              # no second approval
+        assert "already submitted" in await submit(session, rid)                                   # no second press
+    finally:
+        current_turn.reset(tok)
+    assert await page.evaluate("window.bought || 0") == 1
 
-    async def look(system, user, attempt):
-        seen.append(system)
-        return json.dumps({"found": True, "evidence": "Order 4711 confirmed"})
+
+async def test_a_later_check_in_a_new_run_of_the_job_compares_the_found_order(ctx, job_tab):
+    session, page, ledger, rid, told = await unknown_then_first_check(ctx)
+    tok = next_run()
+    try:
+        out = await result_of(session, {"order_no": "4711", "charged_total": "24,000 KRW", "items": [{"name": "Blue mug", "quantity": 2}],
+                                        "evidence": "Thank you. Order 4711 confirmed"})
+    finally:
+        current_turn.reset(tok)
+    assert "Checked" in out and only_attempt(ledger)["state"] == "placed" and PAYMENTS[session].every()[-1].state == "closed"
+    ledger.clock.now += FINAL_CHECK_SECONDS + 1
+    assert await OrderChecks(ledger, handing(told)).tick() == 0                 # found: no final check
+
+
+async def test_a_later_check_after_a_restart_records_placed_without_a_compare(ctx, job_tab):
+    session, page, ledger, rid, told = await unknown_then_first_check(ctx)
+    PAYMENTS[session]._paid.clear()                                           # the memory-only payment records are gone (a restart)
+    PAYMENTS[session]._paying.clear()
+    tok = next_run()
+    try:
+        out = await result_of(session, {"order_no": "4711", "charged_total": "24,000 KRW", "items": [{"name": "Blue mug", "quantity": 2}],
+                                        "evidence": "Thank you. Order 4711 confirmed"})
+    finally:
+        current_turn.reset(tok)
+    assert "was not compared" in out and "approved total (24,000 KRW)" in out and only_attempt(ledger)["state"] == "placed"
+
+
+async def test_a_press_cut_off_is_followed_by_the_later_checks_and_its_found_order_is_compared(ctx, job_tab):
+    session, page = await on(ctx, "https://shop.example.com/co")
+    rid = await approved(session)
+    real = session.click
+
+    async def cut(sel):
+        await real(sel)
+        raise ConnectionError("the browser went away after the press")
+    session.click = cut
+    out = await submit(session, rid)
+    session.click = real
+    ledger = ledger_of(session)
+    assert "ConnectionError" in out and only_attempt(ledger)["state"] == "unknown"
+    pay = PAYMENTS[session].every()[-1]
+    assert pay.later and PAYMENTS[session].unchecked(7) == []          # no "did not check" line for it
+    pay.at -= PaymentLedger.KEEP + 60                                    # the check comes after the record's normal keep
+    told = []
     ledger.clock.now += FIRST_CHECK_SECONDS + 1
-    await OrderChecks(ledger, look, lambda *a: None).tick()
-    assert only_attempt(ledger)["state"] == "placed" and "4711" in only_attempt(ledger)["evidence"]
-    assert "cannot pay" in seen[0]
-    bare = OrderChecks(ledger, look, lambda *a: None)
-    from assistant.order_checks import parse
-    assert parse({"found": True, "evidence": ""}) == (False, "") and parse("no json") is None and bare
-
-
-async def test_the_check_run_has_no_pay_tool():
-    from assistant.order_checks import ORDER_CHECK_TOOLS
-    assert not {"checkout_review", "checkout_submit", "purchase_result", "confirm_purchase", "browser_click", "browser_type",
-                "browser_fill_card"} & set(ORDER_CHECK_TOOLS)
+    assert await OrderChecks(ledger, handing(told)).tick() == 1
+    tok = next_run()
+    try:
+        out = await result_of(session, {"order_no": "4711", "charged_total": "24,000 KRW", "items": [{"name": "Blue mug", "quantity": 2}],
+                                        "evidence": "Thank you. Order 4711 confirmed"})
+    finally:
+        current_turn.reset(tok)
+    assert "Checked" in out and "was not compared" not in out and only_attempt(ledger)["state"] == "placed"
 
 
 async def test_a_retry_only_after_not_placed_with_its_evidence_is_recorded(ctx):
@@ -202,3 +279,90 @@ async def test_a_point_press_outside_any_form_or_submit_is_not_judged(ctx):
     judge = session.step_judge = FakeJudge(StepVerdict(True, False, False, False, False))
     tools = {t.name: t for t in point_tools(session)}
     assert await tools["browser_click_at"].hold({"x": x, "y": y}) is None and judge.calls == 0
+
+
+async def test_the_pressed_payment_is_checked_by_its_review_even_when_another_waits(ctx):
+    session, page, ledger, rid = await pressed(ctx)
+    pay = PAYMENTS[session]
+    a = pay.every()[-1]
+    b = ApprovedPayment(owner=a.owner, host=a.host, summary="another order", amount_text="9,000원", items=[], pay_with=a.pay_with,
+                        at=a.at + 1, amount=9000.0, currency=a.currency, task_id=a.task_id)
+    pay.record(b)
+    out = await result_of(session, {"order_no": "4711", "charged_total": "24,000 KRW", "items": [{"name": "Blue mug", "quantity": 2}],
+                                    "evidence": "Thank you. Order 4711 confirmed"})
+    assert "Checked" in out
+    assert a.state == "closed" and b.state == "open"
+
+
+async def test_an_approved_review_is_linked_to_its_payment_record(ctx):
+    session, page, ledger, rid = await pressed(ctx)
+    assert PAYMENTS[session].every()[-1].review_id == rid
+
+
+async def test_not_placed_drops_the_payment_record(ctx):
+    session, page, ledger, rid = await pressed(ctx)
+    out = await result_of(session, {"outcome": "not_placed", "evidence": "the cart is still full and an error is shown"})
+    assert "NOT placed" in out
+    assert PAYMENTS[session].every() == []
+    assert PAYMENTS[session].paying(browser_owner.get()) is None
+
+
+async def test_an_approval_counts_as_a_payment_only_from_its_press(ctx):
+    session, page = await on(ctx, "https://shop.example.com/co")
+    rid = await approved(session)
+    pay = PAYMENTS[session]
+    assert pay.unchecked(7) == [] and pay.of_task(7) == []
+    await submit(session, rid)
+    assert [p.review_id for p in pay.unchecked(7)] == [rid]
+
+
+# ---- owner 2026-11-23: a differing charge after payment is recorded and reported; Kelo does not cancel it
+DIFFERS = {"order_no": "4711", "charged_total": "30,000 KRW", "items": [{"name": "Blue mug", "quantity": 2}],
+           "evidence": "Thank you. Order 4711 confirmed", "cancel": {"free_until": "2999-01-01T00:00:00Z", "how": "Cancel order"}}
+
+
+async def differs_result(session, notes):
+    agen, asked = run(session, [call("purchase_result", DIFFERS), END], [], notify=lambda *a: notes.append(a))
+    return (await results(agen))[0].output, asked
+
+
+async def test_a_later_check_that_finds_a_differing_order_records_and_reports_it_without_a_cancel(ctx, job_tab):
+    session, page, ledger, rid, told = await unknown_then_first_check(ctx)
+    notes = []
+    windows = dict(session._purchase)   # the press's own purchase window (before the check); the check must open no other window
+    tok = next_run()
+    try:
+        out, asked = await differs_result(session, notes)
+    finally:
+        current_turn.reset(tok)
+    assert "does NOT match" in out and "30,000" in out and "24,000" in out and "Cancel this order" not in out and asked == []
+    row = only_attempt(ledger)
+    assert row["state"] == "placed" and "Differs from the approval" in row["receipt_text"] and "30,000" in row["receipt_text"]
+    assert PAYMENTS[session].every()[-1].state == "closed" and len(notes) == 1
+    assert session._purchase == windows                                       # no cancel window: the check opened no window
+    ledger.clock.now += FINAL_CHECK_SECONDS + 1
+    assert await OrderChecks(ledger, handing(told)).tick() == 0              # found: no final check
+
+
+async def test_a_differing_receipt_right_after_the_press_is_recorded_placed_with_the_difference(ctx):
+    session, page, ledger, rid = await pressed(ctx)
+    notes = []
+    out, asked = await differs_result(session, notes)
+    assert "does NOT match" in out and asked == [] and len(notes) == 1
+    row = only_attempt(ledger)
+    assert row["state"] == "placed" and "Differs from the approval" in row["receipt_text"]
+    assert PAYMENTS[session].unchecked(7) == []
+    out = (await results(run(session, [call("checkout_review", {**ORDER, "status": "ready"}), END], [True])[0]))[0].output
+    assert "may already have gone through" not in out                          # settled placed: the press guard is released as before
+
+
+# ---- revision 2026-11-23: every recorded outcome ends the purchase's own click window (real Chromium)
+async def test_every_recorded_outcome_ends_the_purchase_window(ctx):
+    for args in ({"outcome": "unknown", "evidence": "the page shows a spinner"},
+                 {"outcome": "not_placed", "evidence": "the cart is still full and an error is shown"},
+                 {"order_no": "4711", "charged_total": "24,000 KRW", "items": [{"name": "Blue mug", "quantity": 2}],
+                  "evidence": "Thank you. Order 4711 confirmed"}):
+        session, page, ledger, rid = await pressed(ctx)
+        assert session.purchase_active()
+        await result_of(session, args)
+        assert not session.purchase_active(), args

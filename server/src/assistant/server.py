@@ -144,7 +144,7 @@ from .memory_claims import claims_tools
 from .reactions import Reactions, emoji as reaction_emoji
 from .memory_upkeep import MemoryUpkeep
 from .forget import Forget, Tombstones, forget_tools
-from .recall import Recall, TurnRecall
+from .recall import Recall, TurnRecall, search_tool
 from .nightly_review import NightlyReview
 from .reflection import Reflection
 from . import review
@@ -153,9 +153,11 @@ from .day_types import country_for, day_type
 from .server_updates import ServerUpdates, UpdaterClient
 from .server_updates import routes as server_update_routes
 from .server_updates import run_tick as run_server_update_tick
+from .update_work import UpdateWork
+from .update_work import routes as update_work_routes
 from .notices import NoticesFeed, REFRESH_SECONDS as NOTICES_REFRESH_SECONDS, netguard_notices_fetcher
 from .compaction import (
-    TIME_TAG, MIN_KEEP, NEXT_TURN_MARGIN, NO_REPLY, Compactor, ContextOverflow, est_tokens, message_tokens,
+    MIN_KEEP, NEXT_TURN_MARGIN, NO_REPLY, Compactor, ContextOverflow, est_tokens, message_tokens,
     request_tokens, summary_message,
 )
 from . import windows
@@ -175,8 +177,7 @@ from .situation import LinesSource, PhoneSharingSource, SituationResearch, situa
 from .situation_reads import SourceReader, declared as declared_reads
 from .phone_data import declared_items as phone_declared_items
 from .offers import build_offers, offer_routes
-from .order_checks import ORDER_CHECK_STEPS, ORDER_CHECK_TOOLS, OrderChecks
-from .tools.checkout import CHECKING
+from .order_checks import OrderChecks
 from .tools import checkout_handover
 from .tools.checkout_handover import CheckoutHandover
 from .tools.tab_book import TabBook
@@ -339,6 +340,7 @@ from .nest_drafts import NEST_SHARE_MARK
 from .tools.task_permission import COVERED as GRANT_COVERED, TaskGrants, task_permission_tools
 from .followups import Followups, followup_routes
 from .api.auth import AuthGuard
+from .api.auth_first import AuthBeforeBody
 from .api import include_api, module_router
 from .api.context import AppContext
 from .chat_attachments import AttachmentError, ChatAttachments
@@ -409,8 +411,7 @@ APPROVAL_TIMEOUT_SECONDS = 300.0
 UNATTENDED_APPROVAL_SECONDS = 1800.0   # a run nobody watches (a schedule, a background task) waits this long for an approval, then skips the step
                                        # (and a follow-up of kind approval_expired offers to try it again, followups.py)
 HANDOVER_SECONDS = 600.0               # a human check handed to the user in a chat reply waits this long (they follow it, or come back from the notification)
-HANDOVER_UNATTENDED_SECONDS = UNATTENDED_APPROVAL_SECONDS   # ...in a run nobody watches (a job, a schedule); a job's own deadline stays the upper bound
-HANDOVER_JOB_MARGIN = 120.0            # a job's hand-over ends this long before the job's deadline, so the job still has time to report
+HANDOVER_UNATTENDED_SECONDS = UNATTENDED_APPROVAL_SECONDS   # ...in a run nobody watches (a job, a schedule); a job has no deadline, so this is its wait
 HANDOVER_PER_SITE = 2                  # a site's human check is handed over at most this often in one task (then the agent goes on without it)
 HANDOVER_RESOLVED_KEEP = 900.0         # how long GET /api/approvals/pending lists a hand-over that ended (the card folds to its outcome)
 SECRET_PLACEHOLDER = i18n.N_("[hidden key]")   # shown through t(); what replaces a key or password in a message sent with "mask"
@@ -420,7 +421,7 @@ WATCHED_SECONDS = 20.0   # a reply whose reader asked within this many seconds o
 SCHEDULE_NOTE = ("[This is the automatic job '{name}' that the user set up. Nobody is watching right now and you cannot message the "
                  "user: what you write at the end is a private report, and a closing step decides whether the user is told. Do the "
                  "job and finish with a short plain report: what you did, what you found, anything that failed or was skipped, "
-                 "anything the user must decide. Any approval you need goes to the user's phone and may not be answered; skip a step "
+                 "anything the user must decide. Work you hand to a background job goes on after this run ends and its report reaches the user by itself; the job is given this job's instructions too, and its task says which part is its own. Any approval you need goes to the user's phone and may not be answered; skip a step "
                  "that is not approved and say so. Ask no questions: if something is missing, report what. If there is nothing worth "
                  "telling, reply exactly NO_REPLY. When a step cannot be done because a connected service must be connected (again), a site "
                  "needs the user's own sign-in or check, or a device is offline, say so plainly in your report; the closing step records "
@@ -438,6 +439,10 @@ TURN_NOTE = _TURN_NOTE   # providers/types.py: the agy adapter recognises it too
 NO_ANSWER_LINE = N_("I did the steps above but could not put the result into words. Press Continue and I will pick up from here.")
 STEP_LIMIT_BACKGROUND = N_("This is taking many steps, so the rest goes on in the background. I will tell you when it is done; you can "
                            "follow or stop it on the Work page.")
+LEFT_BACKGROUND = N_("You left the chat while I was still working, so the rest goes on in the background. I will tell you when it is done; "
+                     "you can follow or stop it on the Work page.")
+LEFT_STOPPED = N_("You left the chat while I was still working, and the rest could not go on in the background, so I stopped here. "
+                  "Tell me when you want me to carry on.")
 CONTINUE_JOB_TITLE = N_("Carrying on: {request}")   # the Work page title of a job that takes over a reply that ran out of steps
 STEP_LIMIT_CONTINUE = N_("I used the steps one reply can take. Press Continue and I will carry on from here.")
 STEP_LIMIT_STOPPED = N_("I stopped because the last steps kept repeating without getting anywhere. Press Continue to try again, or tell "
@@ -541,7 +546,7 @@ class TalkIn(BaseModel):
     ai_consent: str | None = Field(default=None, pattern="^check$")
     # files sent with the message (chat_attachments.py): uploads named "uploads/<name>", kept with the message; auto_text = the text
     # is the app's own "read and summarise" sentence (still sent to the agent; apps hide it)
-    attachments: list[AttachmentIn] | None = Field(default=None, max_length=10)
+    attachments: list[AttachmentIn] | None = None
     auto_text: bool = False
     # ids of items the owner picked in the app for this message (a mail, a photo, a contact, a file): what the message may use and
     # send on (data_trail.py decision 4). Kept for this turn only.
@@ -772,18 +777,20 @@ from .turn_log import INTERRUPTED, TurnLog  # noqa: E402
 #          the main agent as a hidden message led by "[New schedule from the user, not a chat message]" (left out of GET /api/messages):
 #          it checks ahead that the job can run unattended (logins, connected services, phone permissions, unclear details) and stays
 #          silent (NO_REPLY) when all is ready, else asks once in the chat (with quick_replies). Schedules the agent makes are not.
-#          422 {"detail"} for a bad cron, a past run_at, both/neither, runs closer than 5 minutes, an unknown zone, a window too wide for
-#          how often it runs, an unknown goal
+#          422 {"detail"} for a bad cron, a past run_at, both/neither, every_minutes below 1, a time too far away to be a calendar date,
+#          an unknown zone, a window too wide for how often it runs, an unknown goal
 # GET/PATCH/DELETE /api/schedules/{id}   PATCH takes any of the POST fields ("goal_id": 0 = no goal); {"enabled": false|true} is the
 #          on/off switch (true also clears a pause). DELETE archives: off and out of the list, restorable for 30 days, then removed;
 #          DELETE ?forever=true deletes it for good at once (with its run history).
 # POST   /api/schedules/{id}/run   {"ok", "task_id", "turn_id"} (409 = already running); follow it with GET /api/turns/{turn_id}
 # POST   /api/schedules/{id}/pause {"reason"?}  Schedule (paused; no notification for the user's own pause)
 # POST   /api/schedules/{id}/resume             Schedule (on again; 422 for a one-time job whose time has passed)
-# GET    /api/schedules/{id}/runs?limit=20      {"items": [Run] newest first}  (the last 100 per schedule are kept; archived ones too)
+# GET    /api/schedules/{id}/runs?limit=20      {"items": [Run] newest first}  (the last 100 runs per schedule are kept with the skip
+#          lines between them; skip lines do not count toward the 100; archived ones too)
 #   Run: {"id", "schedule_id", "started_at", "finished_at": ts|null (running), "status": running|done|quiet|failed|stopped|skipped|paused,
-#        "result": one line (the answer's first sentence, the pause reason, why it was skipped), "task_id": int|null, "error": str|null}
-#   skipped = the time came while the last run was still going.
+#        "result": one line (the answer's first sentence, the pause reason, why it was skipped), "task_id": int|null, "error": str|null,
+#        "skips": int (0 = a run; n >= 1 = a skip line that counts n skips in a row)}
+#   skipped = the time came while the last run was still going; skips in a row share one line (its "skips" counts them).
 # GET    /api/schedules/archive                 {"items": [Schedule with archived_at, purge_at], "keep_days": 30}
 # POST   /api/schedules/{id}/restore            Schedule (back as it was; a one-time job whose time passed comes back off) 404 / 422
 # DELETE /api/schedules/archive/{id}            {"ok"}: an archived one deleted for good (it cannot be restored any more); 404
@@ -953,11 +960,11 @@ from .turn_log import INTERRUPTED, TurnLog  # noqa: E402
 #          new user message since the last run (force=true: the last day anyway); 409 while one is running
 # (PUT /api/reflection/guide is gone: 410. The written guide of older versions became accepted rules at start-up.)
 # Memory pass (memory_upkeep.py): right after the look-back each night (same switch, idle wait and main model), and after a chat
-#   with 6+ new user messages has been quiet for 30 minutes (at most every 4 h), the model rewrites user.md / MEMORY.md (About the
-#   user / Ongoing / Decided & done, at most ASSISTANT_MEMORY_BUDGET characters, default 3000) / AGENTS.md / people pages from what
+#   every hour when there is something new, the model rewrites user.md / MEMORY.md (About the
+#   user / Ongoing / Decided & done, at most ASSISTANT_MEMORY_BUDGET bytes, default 20000) / AGENTS.md / people pages from what
 #   happened since the last pass. The code keeps each file's previous version under .memory-passes/ (last 10), caps sizes, scrubs
 #   secrets and drops MEMORY.md lines that repeat a rule in use. GET /api/reflection then also carries
-#   "memory": {"last_pass": {"at", "status": "done", "code": "", "added": n, "tidied": n, "files": [path], "trigger": nightly|idle|
+#   "memory": {"last_pass": {"at", "status": "done", "code": "", "added": n, "tidied": n, "files": [path], "trigger": nightly|hourly|retry|
 #              manual, "undone": bool, "can_undo": bool} | null (the last pass that changed something),
 #              "last_attempt": {"at", "status": done|skipped|failed|pending, "code": ""|no_news|switched_off|in_use|no_model|
 #              model_error|bad_output|no_room, "trigger"} | null}
@@ -1050,20 +1057,24 @@ from .turn_log import INTERRUPTED, TurnLog  # noqa: E402
 # GET    /broker/push/status       {"push": bool, "apns": bool}
 #
 # ---- WORKERS API: background jobs the agent hands off (workers.py) ----------------------------------------------------------------
-# The agent calls delegate(task, kind: browser|research|general, url?, files?, deadline_min?) and gets an answer at once; the job runs
+# The agent calls delegate(task, kind: browser|research|general, url?, files?) and gets an answer at once; the job runs
 # as turns of its own (source "worker", unattended: approvals come as a card + notification, payments only through confirm_purchase)
-# in the tab "task:<id>", with up to ASSISTANT_WORKER_STEPS (200) steps / ASSISTANT_WORKER_MINUTES (60) for kind browser (research
-# half, general less), at most ASSISTANT_WORKERS_MAX (3) running at once. It ends with report(status, summary, details?, keep_tab?);
+# in the tab "task:<id>". No step, time or token budget and no cap on jobs at once: a job goes on in stretches (ASSISTANT_WORKER_STEPS, 200,
+# is only the loop check's window: a stretch in which no new step succeeds stops it) until its work is done, it needs the user, or no
+# permitted way is left; ASSISTANT_WORKERS=0 turns jobs off in this copy. Its list (job_progress items) is kept by the server, so a resumed
+# job never redoes or recounts finished items. It ends with report(status, summary, details?, keep_tab?);
 # the report goes to the conversation as a hidden message (left out of GET /api/messages) answered by the main agent in a turn with
 # source "handoff" (its notification: "Finished" / "Needs your help" / "Got stuck" / "It did not work out: <title>"; none when it replies NO_REPLY).
 # Each run of a job and its handoff is a Task with "parent_id" (the task that called delegate) and "worker_id" (Task also carries both,
-# null for ordinary replies), so the Activity screen can show them under that task. A chat turn has ASSISTANT_MAX_STEPS (30) steps.
+# null for ordinary replies), so the Activity screen can show them under that task. A chat turn has no step budget; the loop check stops
+# one that goes in circles (agent/loop.py `stretch`); a chat reply whose reader left (TURN_IDLE_SECONDS) with work under way hands it to a
+# background job (turn_engine `leave_end`).
 # Worker: {"id": "w1a2b3", "kind", "title", "status": running|needs_input|blocked|waiting|done|failed|stopped|interrupted, "parent_task_id",
 #   "task_id" (its latest run), "turn_id" (follow it with GET /api/turns/{id})|null, "tab": "task:<id>", "started_at", "updated_at",
-#   "finished_at"|null, "steps", "max_steps", "deadline_at"|null (while running), "wake_at": float|null (when scheduled to retry; status shows as waiting),
+#   "finished_at"|null, "steps", "max_steps" (0: no step limit), "deadline_at" (always null: no time limit), "progress": {"done", "total"}|null (the list kept by the server), "wake_at": float|null (when scheduled to retry; status shows as waiting),
 #   "waiting_for": login|control|user|retry|null (paused only), "login": vault entry name|null, "reason": why it stopped (the report's summary, or the restart line)|null,
 #   "status_text" (the last step's Korean words), "last_url", "thumbnail": "/api/browser/sessions/task:<id>/screenshot" (open or ended tab)|null}
-# GET  /api/workers?limit=50&status=&parent_task_id=   {"items": [Worker] newest first, "running": n, "limit": n}
+# GET  /api/workers?limit=50&status=&parent_task_id=   {"items": [Worker] newest first, "running": n, "limit": 0 (no cap on jobs at once)}
 # GET  /api/workers/{id}       Worker + {"task", "url", "files", "report": {"status", "summary", "details", "keep_tab", "at"}|null,
 #        "lines": [{"at", "text": "Opening a site · example.com"}] (last 40 steps), "segments", "input_tokens", "output_tokens", "error",
 #        "keep_tab"}   404 = no such job
@@ -1437,6 +1448,7 @@ def create_app(
         turn_log.flush()   # the events queued since the last write
 
     app = FastAPI(title="assistant", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.add_middleware(AuthBeforeBody)   # added first, so innermost: a route's sign-in check runs before its body is read (api/auth_first.py)
     app.add_middleware(LanguageMiddleware)
     # A minimum above every released app of its platform (ASSISTANT_MIN_APP_*, or version.json min_app in a misbuilt image) would lock
     # every phone out: it is logged as an error and not enforced, and /api/about lists the platform in min_app_ignored. Never fails start-up.
@@ -1540,7 +1552,7 @@ def create_app(
     # payment PINs (payment_pins.py): only the phone's ciphertext is kept; the phone releases a PIN for one approved payment (memory only)
     payment_pins = PaymentPins(store)
     pin_deliveries = PinDeliveries()
-    payment_ledger = PaymentLedger()        # the approved payment of each tab (what a payment-step card shows)
+    payment_ledger = PaymentLedger()        # the approved payments of each tab (what a payment-step card shows, what purchase_result checks)
     payment_paths = PaymentPaths(store)     # per site, which way of paying went through without a protected keypad
     payment_steps = PaymentSteps()          # "approve in another app" / PIN keypad cards open now (payment_steps.py)
     pin_pads: dict[str, Any] = {}           # step id -> the protected keypad shown inside that card (tools/payment_step.PinPad)
@@ -1699,6 +1711,8 @@ def create_app(
         home.owner_copies = owner_copies
         owner_copies.seed(home)
     deliverables = Deliverables(home) if home else None   # the user's library of results (files/), its trash and share links
+    if deliverables:
+        deliverables.drop_leftovers()         # part files of copies a server before this one did not finish (deliverables.py)
     appctx.add(home_relativize=home.relativize if home else None)   # turn_engine: a sandbox path of the model in a reply -> Kelo's file (reply_paths.py)
     appctx.add(connector_data=ConnectorData(store, home))   # what came from a connector, counted and forgotten on the owner's word (connector_data.py)
     goal_book = GoalBook(store, home)   # each goal's facts, plan, numbers, log, documents; suggestions; quick replies (goals.py)
@@ -1744,7 +1758,7 @@ def create_app(
     def grant_used(g: Any, tool: str, kind: str, host: str) -> None:
         cur = current_turn.get() or {}
         activity.log_approval(uuid.uuid4().hex, task_id=cur.get("task_id"), tool=tool, label=tool_labels.label(tool), site=host,
-                              detail=i18n.t(GRANT_COVERED, action=g.action, used=g.used, count=g.max_count), decision="allowed_by_rule",
+                              detail=i18n.t(GRANT_COVERED, action=g.action), decision="allowed_by_rule",
                               unattended=bool(cur.get("unattended")))
 
     def schedule_grant_used(g: dict[str, Any], tool: str, host: str, detail: str) -> None:
@@ -1769,15 +1783,9 @@ def create_app(
     orders.on_use = order_step_used
 
     def wrong_charge_notice(title: str, body: str, task_id: int | None) -> None:
-        """purchase_result found the charge differs from what was approved and cancelling is free: the owner is told right away."""
+        """purchase_result found the charge differs from what was approved: the owner is told right away (Kelo never cancels it on its own)."""
         activity.notify("purchase_mismatch", title[:120], body[:400], task_id=task_id, urgent=True)
 
-    def cancel_click_used(host: str, words: str, order_no: str) -> None:
-        """A cancel click let through without a card because the charge was wrong and cancelling was free (the approval log says so)."""
-        cur = current_turn.get() or {}
-        activity.log_approval(uuid.uuid4().hex, task_id=cur.get("task_id"), tool="browser_click", label=tool_labels.label("browser_click"),
-                              site=host, detail=i18n.t("Cancel of a wrong charge: {words} (order {order})", words=words[:80], order=order_no or "-"),
-                              decision="allowed_by_rule", unattended=bool(cur.get("unattended")))
     app.state.orders, app.state.shipping, app.state.shipping_forms = orders, shipping, shipping_forms
     app.state.task_grants = task_grants
     # notes the agent jots down mid-chat (memory_inbox.py), filed later by the memory pass
@@ -1821,7 +1829,6 @@ def create_app(
             session = BrowserSession(settings.cdp_host, settings.cdp_port, allow_private=settings.allow_private_browsing)
             session.book = TabBook(store)   # the page of each tab key, kept across a server restart (tools/tab_book.py)
             session.order_dialog = orders.dialog_ok
-            session.on_cancel_click = cancel_click_used
             if settings.work_cdp_host:   # the work browser: scheduled and background tabs (work_browser.py); unset = every tab in the main browser
                 session.work = WorkBrowser(settings.work_cdp_host, settings.work_cdp_port)
                 session.work.on_connected = session.work_connected   # its frames and workers keep their tab's language
@@ -1882,7 +1889,8 @@ def create_app(
             tools = [*tools, *home_tools(home, skills, extract_upload, catalog=lambda: tool_catalog(tools), library=deliverables,
                                                 owner_file=chat_attachments.owner_attached), extract_tool(home)]
             if memory_inbox is not None:
-                tools = [*tools, *inbox_tools(memory_inbox, OwnerMessages(store), current_turn.get), *claims_tools(store, tz=lambda: store.profile()["timezone"])]
+                tools = [*tools, *inbox_tools(memory_inbox, OwnerMessages(store), current_turn.get), *claims_tools(store, tz=lambda: store.profile()["timezone"]),
+                         search_tool(lambda: turn_recall.recall if turn_recall else None)]
             if forget is not None:
                 tools = [*tools, *forget_tools(forget)]   # loaded on demand: forget on request, one card
             if skill_proposals is not None:   # loaded on demand: a proposal waits for the owner's approval (custom_skills.py)
@@ -1924,7 +1932,7 @@ def create_app(
             final = str(getattr(page, "url", "") or url)
         finally:
             browser_owner.reset(token)
-            await session.close_tab(key)
+            await session.close_check_tab(key)
         return WatchPage(final, status or 200, "text/html", html, headers, found)
 
     async def watch_tab(url: str, method: str, headers: dict[str, str], body: str | None, key: str) -> WatchPage:
@@ -1996,7 +2004,7 @@ def create_app(
     if prompts and nightly_review:
         prompts.corrections = nightly_review.prompt_section
     # the few sections of the people pages, memory pages and journal that match each message, in the turn's note (recall.py)
-    turn_recall = TurnRecall(Recall(home, store), store, memory_inbox) if home else None
+    turn_recall = TurnRecall(Recall(home, store), memory_inbox) if home else None
     if memory_upkeep and turn_recall:
         memory_upkeep.recall = turn_recall.recall   # step 14 of the memory pass refreshes the same index
     if forget is not None and turn_recall:
@@ -2004,14 +2012,12 @@ def create_app(
     if forget is not None:
         forget.upkeep = memory_upkeep
 
-    def memory_note(tail: list[dict[str, Any]], message_id: int | None) -> str:
+    def memory_note() -> str:
+        """The fresh notes of the inbox for this turn (memory itself is searched with memory_search, not attached)."""
         if turn_recall is None:
             return ""
-        last = next((m for m in reversed(tail) if m.get("role") == "user"), None)
-        content = last.get("content") if last else ""
-        text = content if isinstance(content, str) else " ".join(str(p.get("text") or "") for p in content or [] if isinstance(p, dict))
         try:
-            return turn_recall.block(TIME_TAG.sub("", text)[:2000], message_id)
+            return turn_recall.block()
         except Exception:  # noqa: BLE001 - a turn never fails over its notes
             log.exception("could not look up notes for the turn")
             return ""
@@ -2238,7 +2244,8 @@ def create_app(
             store.set_meta("ui_lang", lang)
             store.set_meta("ui_lang_from", "app")
         path = request.url.path
-        if not (path.startswith("/api/notifications") or path.startswith("/api/push") or path.startswith("/api/wallet/notifications")):
+        if not (path.startswith("/api/notifications") or path.startswith("/api/push") or path.startswith("/api/wallet/notifications")
+                or path == "/api/server-update/work"):   # an update's look at running work is not the owner using the app
             prev_use, last_use[0] = last_use[0], time.time()
             warm_on_open()
             quiet.record(last_use[0])     # learns when the app is usually left alone at night (quiet_hours.py)
@@ -2482,7 +2489,7 @@ def create_app(
             is the same as in the previous turn, so providers that cache the start of a request reuse it."""
             self.provider, self.model, self.window = provider, model, window_for(provider, model)
             system, turn = system_parts(provider, model, self.tz_name)
-            notes = memory_note(self.tail, self.before_id)   # relevant notes and the inbox: per turn, after the cached part
+            notes = memory_note()   # the fresh inbox notes: per turn, after the cached part
             turn = "\n\n".join(x for x in (turn, jobs_note(), notes) if x)
             note = [{"role": "user", "content": TURN_NOTE + turn + TURN_NOTE_END}] if turn else []
             self.fixed = est_tokens(system) + request_tokens(note + self.tail) + tools_tokens()
@@ -2691,7 +2698,7 @@ def create_app(
         if row.get("worker_id"):
             r = workers._row(row["worker_id"])
             if r is not None and r["status"] == "needs_input":
-                workers.resume(row["worker_id"], why=note, auto=True)
+                workers.resume(row["worker_id"], why=note)
                 return "queued", None
             return "none", None
         if scope_of(row.get("run_source") or "chat") != "chat":
@@ -2780,13 +2787,19 @@ def create_app(
         status = "stopped" if turn.final_status == "waiting_model" else turn.final_status   # it goes on once the model is back
         saved_as = i18n.t("[Automatic run · {name}]", name=s['name'])
         report = (turn.report or "").strip()
+        run_id = s.get("run_id")
+        jobs = workers.handed_by(turn.task_id) if status in ("done", "failed") else []
+        if jobs and run_id:   # the work goes on in background jobs: the run waits for them and takes their outcome (scheduled_runs.HandedRuns)
+            handed_runs.wait(run_id, {"task_id": turn.task_id, "status": status, "error": turn.final_error or "", "report": report,
+                                      "evidence": turn.evidence.as_dict(), "title": turn.title, "note_head": turn.note_head or "",
+                                      "retry_kind": getattr(turn, "retry_kind", "")}, jobs)
+            return {"task_id": turn.task_id, "status": "running", "handed": True}
         if status != "done":   # a stopped or failed run: what it had written stays in the chat, as before the two phases
             pending = first_try_pending(turn, status)   # its first failure: the try again tells the outcome (decision 5)
             if report and report != NO_REPLY and not pending:
                 store.add_message("assistant", f"{saved_as}\n{report}")
             return {"task_id": turn.task_id, "status": status, "error": turn.final_error, "quiet": pending or report == NO_REPLY or not report,
                     "result": ""}
-        run_id = s.get("run_id")
         if run_id:   # the result is held in the run's row until the closing phase decides and the outcome is delivered (a restart finishes it)
             schedules.hold_result(run_id, {"task_id": turn.task_id, "status": status, "error": turn.final_error or "", "report": report,
                                            "evidence": turn.evidence.as_dict(), "title": turn.title, "note_head": turn.note_head or ""})
@@ -2839,11 +2852,14 @@ def create_app(
             if s is None or not held:
                 schedules.hold_result(row["id"], None)
                 continue
+            if held.get("jobs"):   # a run that waits for its jobs is settled by them (HandedRuns), never closed here
+                continue
             evidence = scheduled_runs.RunEvidence.from_dict(held.get("evidence") or {})
             decision = await run_closer.close(s["name"], s["prompt"], held.get("report") or "", evidence)
             out = await finish_closed(s, {**held, "run_id": row["id"]}, decision, evidence)
             schedules.record_run(row["schedule_id"], held.get("task_id"), out["status"], out.get("error") or "", run_id=row["id"],
                                  result=out["result"], quiet=out["quiet"], clean=out["clean"])
+        handed_runs.reconcile()   # the runs that wait for background jobs look at them again (a job may have ended meanwhile)
 
     async def deliver_chat(t: Any) -> None:
         """The chat part of a delivery (deliveries.py): the message, its task and its notification, each keyed by the delivery."""
@@ -3017,7 +3033,7 @@ def create_app(
         nightly_jobs.append(reflection.nightly)
     if memory_upkeep:
         nightly_jobs.append(memory_upkeep.nightly)              # right after the look-back, so its rules are current
-        scheduler.add_every("memory_idle", 300, memory_upkeep.idle_tick)   # and after a busy chat has gone quiet
+        scheduler.add_every("memory_idle", 300, memory_upkeep.idle_tick)   # and every hour when there is something new
     if nightly_review:
         nightly_jobs.append(nightly_review.nightly)             # after the memory pass: looks back at Kelo's own work
     nightly = NightlyRunner(store, quiet, nightly_jobs)
@@ -3071,6 +3087,12 @@ def create_app(
     def worker_limit_notice(*args: Any, **kw: Any) -> Any:
         return turn_workers.worker_limit_notice(appctx, *args, **kw)
 
+    def started_by(source: str) -> dict[str, Any] | None:
+        """The automatic job a background job works for ("schedule:<id>"): its name and the user's instructions; None otherwise."""
+        sid = source[9:] if source.startswith("schedule:") else ""
+        s = schedules.get(int(sid)) if sid.isdigit() else None
+        return {"name": s["name"], "prompt": s["prompt"]} if s else None
+
     workers = Workers(store, WorkerHost(
         start_turn=start_worker_turn, cancel_turn=cancel_turn, handoff=worker_handoff, emit=worker_emit, tools=lambda: tools,
         browser=session is not None, pay_split=settings.payment_specialist, phone_split=settings.phone_worker, browser_split=settings.browser_worker, tab_open=lambda k: session is not None and session.has_tab(k),
@@ -3079,6 +3101,7 @@ def create_app(
         login_saved=lambda n: transient.has(n) or bool((c := store.credential(n)) and c.get("secret")), window=worker_window,
         bind_profile=lambda k, p: session is not None and session.bind_profile(k, p),
         on_delegate=delegated, on_end=lambda wid, status: (reactions.job_ended(wid, status), schedule_grants.drop_job(wid)),
+        on_over=lambda wid: task_grants.end(f"job:{wid}"),   # a job's task permissions and the links it read end with the job
         limit_text=worker_limit_text, limit_until=worker_limit_until, limit_notice=worker_limit_notice,
         progress=lambda wid: task_grants.progress(f"job:{wid}"),
         turn_on=lambda k: (src := live_sources.get(k)) is not None and src.agent_turn(k, running_turns()) is not None,
@@ -3087,10 +3110,27 @@ def create_app(
         cut_pay=lambda tab: (a := payment_pay_ledger.attempts.open_for_tab(tab)) and a["id"],
         tab_state=lambda k: session.tab_state(k) if session is not None else "none",
         adopt_records=lambda ids, task: action_ledger.move_run(ids, str(task or ""), task),
-        step_busy=lambda: done_once.busy() or payment_pay_ledger.attempts.busy()),
-        WorkerLimits(settings.workers_max, settings.worker_steps, settings.worker_minutes, settings.worker_tokens),
-        resume_on_start=settings.worker_resume_on_start)
+        step_busy=lambda: done_once.busy() or payment_pay_ledger.attempts.busy(),
+        on_state=lambda wid: job_state_changed(wid), started_by=started_by),
+        WorkerLimits(settings.worker_steps), resume_on_start=settings.worker_resume_on_start, enabled=settings.workers_on)
     workers.chat_views = chat_views   # a job's hand-off says whether its tab is shown in the chat (chat_views.py)
+
+    def handed_run_finished(out: dict[str, Any]) -> None:
+        if out.get("planned"):
+            scheduler.poke()   # its one automatic try again is planned (schedules.after_run)
+        if out.get("off") and scheduler.on_disabled is not None:
+            scheduler.on_disabled(out["off"])
+
+    def job_state_changed(wid: str) -> None:
+        with i18n.owner_language():   # the run's line is written in the owner's language, whatever request is running
+            handed_runs.job_changed(wid)
+
+    handed_runs = scheduled_runs.HandedRuns(schedules, workers.standing, on_finished=handed_run_finished, jobs_of=workers.handed_by)
+
+    async def reconcile_handed_runs() -> None:
+        with i18n.owner_language():
+            handed_runs.reconcile()
+    scheduler.add_every("handed runs", TICK_SECONDS, reconcile_handed_runs, needs_secrets=False)   # runs that wait for jobs (HandedRuns)
     done_once.relay = lambda: workers.owner_words(current_worker.get())   # the owner's own words sent to the job running now
     done_once.relay_used = lambda key: workers.owner_words_used(current_worker.get(), key)
     if session is not None:
@@ -3433,51 +3473,45 @@ def create_app(
     app.state.situation = situation
     app.include_router(module_router(situation_routes, situation, require_auth))
 
-    # later checks of an order whose outcome is unknown (order_checks.py): a restricted run in the order's own browser tab that can only
-    # read and open pages (no pay tool), at about +10 min and once more about 30 min after
-    async def run_order_check(system: str, user: str, attempt: dict[str, Any]) -> str:
-        provider, model = resolve_model(None, None)
-        by_name = {t.name: t for t in tools if t.name in ORDER_CHECK_TOOLS}
-        said, final = ReplyText(), [""]
+    # later checks of an order whose outcome is unknown (order_checks.py): about 10 minutes after it, and once more about 30 minutes
+    # after that, a hidden reminder reaches the chat; the main agent continues the browser task that pressed (its job) to find the order.
+    # Self-started: it asks the owner nothing (no card can come from it); quiet: the job's report is what the owner reads.
+    def remind_order_check(text: str, key: str, stored: Callable[[], None]) -> None:
+        task = asyncio.ensure_future(worker_handoff({"id": "", "title": i18n.t("Looking for an order"), "parent_task_id": None}, text, "",
+                                                    quiet=True, self_started=True, once_key=key, stored=stored))
+        background_folds.add(task)
+        task.add_done_callback(background_folds.discard)
+        task.add_done_callback(lambda _t: order_checks.release(key))   # not stored (no model, an error): tried again at the next tick
 
-        def observe(item: dict[str, Any] | None) -> None:
-            if item is None:
-                final[0] = said.text()
-            else:
-                said.feed(item)
-
-        owner_token, check_token = browser_owner.set(str(attempt["owner"])), CHECKING.set(True)
-        try:
-            turn = start_turn(provider, model, [{"role": "system", "content": system}, {"role": "user", "content": user}], observe,
-                              source="order_check", title=i18n.t("Looking for an order"), unattended=True,
-                              tools_=[by_name[n] for n in ORDER_CHECK_TOOLS if n in by_name], max_steps=ORDER_CHECK_STEPS,
-                              tool_scope="order_check")
-        finally:
-            CHECKING.reset(check_token)
-            browser_owner.reset(owner_token)
-        turn.quiet_end = True
-        await turn.ended.wait()
-        if turn.final_status != "done":
-            raise RuntimeError(str(turn.final_error or turn.final_status))
-        return final[0]
-
-    order_checks = OrderChecks(payment_pay_ledger, run_order_check, wrong_charge_notice)
+    order_checks = OrderChecks(payment_pay_ledger, remind_order_check, job_exists=lambda wid: workers._row(wid) is not None,
+                               timezone=lambda: store.profile().get("timezone") or "",
+                               stored_key=lambda key: store.message_by_once_key(key) is not None)
+    app.state.order_checks = order_checks   # tests reach the checks through it
     scheduler.add_every("order_checks", 60, order_checks.tick)
 
     # updating this server from the app (server_updates.py; the updater container does the work, updater_service.py): any signed-in device (not on a review copy),
     # and only on the main copy (the one whose server has UPDATER_TOKEN and reaches the updater)
     def own_version() -> str:
         return release_version.current().version   # version.json
+    # what a restart would cut or start into (update_work.py): the terminal update reads it, the nightly auto-update asks about it
+    update_work = UpdateWork(
+        store, turns=running_turns, approvals=lambda: pending_approvals,
+        approval_open=lambda aid: (f := broker.pending.get(aid)) is not None and not f.done(),
+        schedules=lambda: schedules.list(), schedule_running=scheduler.busy, attempts=payment_pay_ledger.attempts,
+        task_started=lambda tid: (activity.task(tid) or {}).get("started_at") if tid else None)
+    app.state.update_work = update_work
     server_updates = ServerUpdates(
         store, UpdaterClient(settings.updater_url, settings.updater_token, transport=updater_transport), version=own_version,
         notify=activity.notify, tz=lambda: store.profile().get("timezone"), quiet_slot=lambda now: quiet.quiet_slot(now),
         awake=lambda ts: proactive.awake(ts), last_use=lambda: last_use[0],
-        busy=lambda: any(t.source in ("chat", "api") for t in running_turns()) or workers.step_busy(), default_auto=settings.auto_update)
+        busy=lambda: any(t.source in ("chat", "api") for t in running_turns()) or workers.step_busy(), default_auto=settings.auto_update,
+        work=lambda within: update_work.public(within)["items"])
     app.state.server_updates = server_updates
     appctx.add(server_updates=server_updates)   # api/about.py: the server-update notice (X-Kelo-Server-Update)
     if settings.updater_token:
         scheduler.add_every("server_update", 300, lambda: run_server_update_tick(server_updates), needs_secrets=False)
     app.include_router(module_router(server_update_routes, server_updates, require_owner))
+    app.include_router(module_router(update_work_routes, update_work, require_owner))
     if notices_feed.enabled:
         scheduler.add_every("notices", NOTICES_REFRESH_SECONDS, notices_feed.refresh, needs_secrets=False)
 
@@ -3530,7 +3564,7 @@ def create_app(
             if w["status"] == "running":
                 ok, how = workers.message(wid, note)
             else:
-                ok, how = workers.resume(wid, why=note, auto=True)
+                ok, how = workers.resume(wid, why=note)
             if not ok:
                 raise ValueError(f"the background job could not go on ({how})")
             return {"how": f"worker_{how}", "worker_id": wid}

@@ -125,3 +125,48 @@ def test_a_site_allowed_in_a_run_covers_its_subdomains_and_its_parent():
     assert not asks.allowed_before("browser_action", "m.tworld.co.kr")
     asks.allow("web_read", "kelo.chat")
     assert asks.allowed_before("web_read", "kelo.chat") and not asks.allowed_before("web_read", "kelo.chat.evil.example")
+
+
+async def test_an_unattended_jobs_card_never_gives_its_title_as_the_reason(tmp_path):
+    from test_workers import Brain, call, one_worker, say
+
+    def chat(req, n):
+        if req.messages[-1].get("role") == "tool":
+            return say("확인 중이에요.")
+        return call("delegate", {"task": "Read the page https://example.com/a and report it", "kind": "general"})
+
+    def worker(req, n):
+        if n == 0:
+            return call("web_fetch", {"url": "https://example.com/a"})
+        return call("report", {"status": "done", "summary": "Read it."})
+
+    brain = Brain(chat=chat, worker=worker, handoff=lambda r, n: say("Done."))
+    app = create_app(app_settings(tmp_path), tools=[read_tool()], stream_fn=brain, with_worker_tools=True)
+    async with Running(app) as srv, httpx.AsyncClient(base_url=srv.url, headers=AUTH) as c:
+        phone, _ = await pair(c)
+        await start_turn(c, "example.com 페이지 읽어줘")
+        card = await pending_one(c, phone)
+        title = (await one_worker(c))["title"]
+        msgs = (await c.get("/api/messages")).json()
+        assert not any("I am going to check" in m["content"] for m in msgs)
+        assert not any(title in m["content"] for m in msgs)
+        await c.post(f"/api/approvals/{card['approval_id']}", json={"approve": False}, headers=phone)
+        await one_worker(c)
+        for _ in range(300):
+            if (await c.get("/api/workers")).json()["items"][0]["status"] != "running":
+                break
+            await asyncio.sleep(0.02)
+
+
+def test_a_resumed_run_of_the_same_job_does_not_repeat_the_line():
+    from assistant.run_asks import said_key
+    from assistant.store import Store
+
+    assert said_key("w1", 771) == said_key("w1", 772) != said_key("w2", 771)
+    assert said_key("", 771) != said_key("", 772)
+    store = Store()
+    for task in (771, 772):                       # two runs of job w1 (the second is a resume after a restart)
+        asks = RunAsks()
+        line = asks.announce("a reason", "example.com")
+        store.add_message("assistant", line, once_key=said_key("w1", task))
+    assert [m["content"] for m in store.messages()].count("Because a reason, I am going to check example.com.") == 1

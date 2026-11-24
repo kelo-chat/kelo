@@ -11,6 +11,8 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.mockwebserver.Dispatcher
@@ -212,6 +214,58 @@ class ChatViewModelTest {
         vm.send(words = words)
         until("the reply") { turnTexts().isNotEmpty() }
         assertEquals("a.pdf, b.docx 읽어줘", turnTexts().single())
+    }
+
+    @Test fun twelveFilesGoWithOneMessageWhenTheServerTakesAny() {
+        limitsAnswer = """{"single_max":null,"part_size":0,"image_max":15000000,"attachments_per_message":null}"""
+        val vm = vm()
+        for (i in 1..12) {
+            vm.attach(image = true, label = "p$i.jpg") { Prepared("p$i.jpg", byteArrayOf(1), "image/jpeg") }
+        }
+        until("all 12 ready") { vm.state.value.ready.size == 12 }
+        vm.send(words = words)
+        until("sent") { turnBodies().isNotEmpty() }
+        val atts = turnBodies().single()["attachments"]!!.jsonArray
+        assertEquals(12, atts.size)
+        assertTrue(vm.state.value.attachments.isEmpty())
+    }
+
+    @Test fun anOlderServerTakesTenAndTheRestWaitInTheTray() {
+        limitsAnswer = null   // 404 = older server
+        val vm = vm()
+        for (i in 1..12) {
+            vm.attach(image = true, label = "p$i.jpg") { Prepared("p$i.jpg", byteArrayOf(1), "image/jpeg") }
+        }
+        until("all 12 ready") { vm.state.value.ready.size == 12 }
+        vm.send(words = words)
+        until("first turn sent") { turnBodies().isNotEmpty() }
+        val firstAtts = turnBodies().first()["attachments"]!!.jsonArray
+        assertEquals(10, firstAtts.size)
+        val remaining = vm.state.value.attachments
+        assertEquals(2, remaining.size)
+        assertTrue(remaining.all { it.state == AttachState.DONE })
+        vm.send(words = words)
+        until("second turn sent") { turnBodies().size == 2 }
+        val secondAtts = turnBodies()[1]["attachments"]!!.jsonArray
+        assertEquals(2, secondAtts.size)
+        assertTrue(vm.state.value.attachments.isEmpty())
+    }
+
+    @Test fun photosAreMadeSmallerOneAtATime() {
+        val vm = vm()
+        val running = java.util.concurrent.atomic.AtomicInteger(0)
+        val maxConcurrent = java.util.concurrent.atomic.AtomicInteger(0)
+        for (i in 1..8) {
+            vm.attach(image = true, label = "p$i.jpg") {
+                val cur = running.incrementAndGet()
+                maxConcurrent.updateAndGet { maxOf(it, cur) }
+                Thread.sleep(40)
+                running.decrementAndGet()
+                Prepared("p$i.jpg", byteArrayOf(1), "image/jpeg")
+            }
+        }
+        until("all 8 ready") { vm.state.value.ready.size == 8 }
+        assertEquals(1, maxConcurrent.get())
     }
 
     @Test fun aRejectedPhotoShowsTheServersWordsAndStaysOutOfTheMessage() {

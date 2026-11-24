@@ -54,6 +54,16 @@ import Testing
         #expect(UploadLimits(json: try JSON.parse(#"{"single_max":null,"part_size":0,"image_max":15000000}"#)) == UploadLimits(singleMax: nil, partSize: nil, imageMax: 15_000_000))
     }
 
+    @Test func serverSaysHowManyFilesAMessageTakes() throws {
+        let any = UploadLimits(json: try JSON.parse(#"{"single_max":null,"part_size":0,"image_max":15000000,"attachments_per_message":null}"#))
+        #expect(any?.perMessage == nil)
+        let three = UploadLimits(json: try JSON.parse(#"{"single_max":null,"part_size":0,"image_max":15000000,"attachments_per_message":3}"#))
+        #expect(three?.perMessage == 3)
+        let missing = UploadLimits(json: try JSON.parse(#"{"single_max":null,"part_size":0,"image_max":15000000}"#))
+        #expect(missing?.perMessage == UploadLimits.oldServerPerMessage)
+        #expect(UploadLimits.legacy.perMessage == 10)
+    }
+
     @Test func aSizeIsWrittenInDecimalMegabytes() {
         #expect(UploadSizeText.of(15_000_000) == "15 MB")
         #expect(UploadSizeText.of(99_000_000) == "99 MB")

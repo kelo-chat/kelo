@@ -118,6 +118,7 @@ fun ChatPane(
             recorder, { sessions.api.value?.let(::VoiceApi) }, voiceScope,
             onBegin = { composerRef[0]?.begin() },
             onText = { words, after -> composerRef[0]?.deliver(words, after) },
+            maxMs = { voice.view.value?.maxSeconds?.let { it * 1000L } },
         )
     }
     val composerVoice = remember(dictation) { ComposerVoice(listOf(dictation)).also { composerRef[0] = it } }

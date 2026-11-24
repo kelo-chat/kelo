@@ -146,6 +146,34 @@ def job(svc):
     return svc.load()["job"]
 
 
+# ------------------------------------------------------------------------- how long an update takes until its restart (R3.1)
+def test_status_says_how_long_an_update_takes_until_its_restart(tmp_path):
+    svc, w, m, swaps, _ = make(tmp_path)
+    assert svc.status()["restart_after"] == 0.0                      # nothing measured yet
+    (tmp_path / "instances").mkdir(exist_ok=True)
+    (tmp_path / "instances" / "update-took.json").write_text(json.dumps({"release": [300, 900], "build": [5000]}))
+    assert svc.status()["restart_after"] == 900                      # the longest of the release times; builds are not counted
+    (tmp_path / "instances" / "update-took.json").unlink()
+
+
+def test_a_good_update_from_the_updater_remembers_its_release_time(tmp_path):
+    svc, w, m, swaps, _ = make(tmp_path)
+    w.add_copy(m, "alice")
+    mono = iter(range(0, 10 ** 6, 60))                               # every reading of the clock is a minute later
+    inner = svc.updater_factory
+
+    def factory(m_, **kw):
+        u = inner(m_, **kw)
+        u.monotonic = lambda: next(mono)
+        return u
+    svc.updater_factory = factory
+    svc.check()
+    svc.start("update")
+    assert job(svc)["step"] in ("self_update", "done") and job(svc)["state"] in ("running", "done")   # the updater may swap itself last
+    saved = json.loads((tmp_path / "instances" / "update-took.json").read_text())
+    assert saved["release"] and saved["release"][-1] > 0 and svc.status()["restart_after"] == saved["release"][-1]
+
+
 # ---------------------------------------------------------------------------------------------------------------- the flow
 def test_an_update_pulls_and_checks_every_image_before_any_tag_moves_then_runs_the_safe_flow_in_order(tmp_path):
     svc, w, m, swaps, _ = make(tmp_path)

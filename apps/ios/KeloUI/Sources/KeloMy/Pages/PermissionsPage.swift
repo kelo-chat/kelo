@@ -271,7 +271,7 @@ struct DeviceSheet: View {
                         }
                         .disabled(st.busy)
                     }
-                    if st.failed && !st.busy { ErrorText(L(R.string.device_send_failed), small: true) }
+                    if st.failed && !st.busy { ErrorText(L(PhoneSendRules.failedText(tooLarge: st.tooLarge)), small: true) }
                     if feature == .calendar { CalendarWriteOptions(model: CalendarWriteModel(sync: sync, source: model.source)) }
                 }
                 if model.offFailed { ErrorText(L(R.string.device_off_failed), small: true) }

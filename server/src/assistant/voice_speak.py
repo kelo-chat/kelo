@@ -1,5 +1,5 @@
 """Kelo's own voice (text to speech for call mode): which voice model the owner chose, its download, the voice and speed, and
-the sentences spoken through the voice container (voice_service.py, POST /speak).
+the sentences spoken through the voice container (voice_service.py, POST /speak; long text is spoken in pieces joined in order).
 
 The text is held in memory for one request and never stored or logged (only its length and the timings are logged). The model
 files come from voice_models.SPEECH_OUT, pinned and checked like the speech-to-text models (voice_download.py).
@@ -16,12 +16,12 @@ from typing import Any, Protocol
 from . import voice_models as vm
 from .spoken_numbers import SpokenNumbers
 from .voice_download import DownloadJob, ModelDownloader
+from .voice_service import MAX_SPEAK_BYTES
 
 log = logging.getLogger("assistant.voice_speak")
 
 SPEECH_ID = vm.SUPERTONIC_ID
-SPEAK_MAX_CHARS = 1000
-SPEAK_TIMEOUT_S = 30.0
+SPEAK_TIMEOUT_S = 120.0   # the time one speak request may take, all its pieces together (owner 2026-11-22)
 SPEAK_MAX_WAITING = 4
 DEFAULT_STEPS = 8
 SPEED_MIN, SPEED_MAX = 0.7, 1.5
@@ -30,7 +30,7 @@ SPEED_MIN, SPEED_MAX = 0.7, 1.5
 M_MODEL, M_DECLINED, M_ERROR, M_VOICE, M_SPEED = "speech_model", "speech_declined", "speech_error", "speech_voice", "speech_speed"
 
 # error codes -> the HTTP status the routes answer with (api/voice.py)
-STATUS = {"voice_speech_not_ready": 409, "voice_speech_too_long": 413, "voice_speech_lang": 422, "voice_speech_args": 422,
+STATUS = {"voice_speech_not_ready": 409, "voice_speech_lang": 422, "voice_speech_args": 422,
           "voice_speech_empty": 422, "voice_busy": 429, "voice_runtime_missing": 503, "voice_timeout": 504}
 
 
@@ -40,6 +40,74 @@ class SpeakError(Exception):
     def __init__(self, code: str):
         super().__init__(code)
         self.code = code
+
+
+SENTENCE_ENDS = ".!?…。！？\n"
+
+
+def _max_prefix(text: str, max_bytes: int) -> int:
+    low = 0
+    high = min(len(text), max_bytes)
+    while low < high:
+        mid = (low + high + 1) // 2
+        if len(text[:mid].encode("utf-8")) <= max_bytes:
+            low = mid
+        else:
+            high = mid - 1
+    return low
+
+
+def speech_pieces(text: str, max_bytes: int) -> list[str]:
+    """The text in pieces the voice container speaks one at a time, in order, each at most max_bytes of UTF-8. A piece ends after a
+    sentence end when one is in reach, else at the last space, else at a character boundary (never inside a character)."""
+    raw = text.strip()
+    if not raw:
+        return []
+    if len(raw.encode("utf-8")) <= max_bytes:
+        return [raw]
+
+    pieces: list[str] = []
+    remaining = raw
+    while remaining:
+        remaining = remaining.lstrip()
+        if not remaining:
+            break
+        if len(remaining.encode("utf-8")) <= max_bytes:
+            piece = remaining.strip()
+            if piece:
+                pieces.append(piece)
+            break
+
+        k = _max_prefix(remaining, max_bytes)
+        if k == 0:
+            break
+        prefix = remaining[:k]
+
+        last_end = -1
+        for i in range(len(prefix) - 1, 0, -1):
+            if prefix[i] in SENTENCE_ENDS:
+                last_end = i
+                break
+
+        if last_end > 0:
+            cut = last_end + 1
+        else:
+            last_space = -1
+            for i in range(len(prefix) - 1, -1, -1):
+                if prefix[i].isspace():
+                    last_space = i
+                    break
+            if last_space > 0:
+                cut = last_space + 1
+            else:
+                cut = k
+
+        piece = remaining[:cut].strip()
+        if piece:
+            pieces.append(piece)
+        remaining = remaining[cut:]
+
+    return pieces
 
 
 class SpeechClientProtocol(Protocol):
@@ -162,8 +230,6 @@ class VoiceOut:
         chosen = self._chosen()
         if chosen is None or not self.downloader.ready(chosen):
             raise SpeakError("voice_speech_not_ready")
-        if len(text) > SPEAK_MAX_CHARS:
-            raise SpeakError("voice_speech_too_long")
         sid = _check_voice(int(self.store.meta(M_VOICE) or 0) if voice is None else voice)
         speed_value = _check_speed(float(self.store.meta(M_SPEED) or 1.0) if speed is None else speed)
         code = vm.speak_lang(lang)
@@ -171,6 +237,9 @@ class VoiceOut:
             raise SpeakError("voice_speech_lang")
         spoken = self.numbers.apply(text.strip(), lang)
         if not spoken:
+            raise SpeakError("voice_speech_empty")
+        pieces = speech_pieces(spoken, MAX_SPEAK_BYTES)
+        if not pieces:
             raise SpeakError("voice_speech_empty")
         if self._sem.locked() and self._waiting >= SPEAK_MAX_WAITING:
             raise SpeakError("voice_busy")
@@ -181,19 +250,33 @@ class VoiceOut:
         finally:
             self._waiting -= 1
         started = loop.time()
+        deadline = loop.time() + SPEAK_TIMEOUT_S
+        pcm_out = bytearray()
+        first_rate: int | None = None
         try:
-            pcm, rate = await asyncio.wait_for(
-                self.client.speak(spoken, sid, speed_value, code, DEFAULT_STEPS, SPEAK_TIMEOUT_S), SPEAK_TIMEOUT_S)
-        except asyncio.TimeoutError as e:
-            raise SpeakError("voice_timeout") from e
-        except Exception as e:  # noqa: BLE001 - the container refused or is not answering
-            raise SpeakError(_container_code(e)) from e
+            for piece in pieces:
+                left = deadline - loop.time()
+                if left <= 0:
+                    raise SpeakError("voice_timeout")
+                try:
+                    pcm, rate = await asyncio.wait_for(
+                        self.client.speak(piece, sid, speed_value, code, DEFAULT_STEPS, left), left)
+                except asyncio.TimeoutError as e:
+                    raise SpeakError("voice_timeout") from e
+                except Exception as e:  # noqa: BLE001 - the container refused or is not answering
+                    raise SpeakError(_container_code(e)) from e
+                if first_rate is None:
+                    first_rate = rate
+                elif rate != first_rate:
+                    raise SpeakError("voice_runtime_missing")
+                pcm_out += pcm
         finally:
             self._sem.release()
         took = int((loop.time() - started) * 1000)
-        seconds = len(pcm) / 2 / rate if rate else 0.0
-        log.info("speech out: chars=%d seconds=%.1f took_ms=%d", len(text), seconds, took)   # never the text
-        return _wav(pcm, rate), {"seconds": round(seconds, 2), "took_ms": took}
+        rate = first_rate or 44100
+        seconds = len(pcm_out) / 2 / rate if rate else 0.0
+        log.info("speech out: chars=%d pieces=%d seconds=%.1f took_ms=%d", len(text), len(pieces), seconds, took)   # never the text
+        return _wav(bytes(pcm_out), rate), {"seconds": round(seconds, 2), "took_ms": took}
 
 
 def _container_code(e: Exception) -> str:

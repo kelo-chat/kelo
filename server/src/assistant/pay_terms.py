@@ -37,6 +37,12 @@ def exponent(currency: str) -> int:
     return 0 if c in ZERO_DECIMAL else 3 if c in THREE_DECIMAL else 2
 
 
+def money_minor(minor: int, currency: str) -> str:
+    """An amount in minor units as text for a model: 24000 KRW -> "24,000 KRW", 1999 EUR -> "19.99 EUR"."""
+    e = exponent(currency)
+    return f"{minor / 10 ** e:,.{e}f} {(currency or '').upper()}"
+
+
 def minor_units(value: Any, currency: str) -> int | None:
     """An amount (a number the model read from the page) in the currency's minor units, None when it is not a usable amount."""
     if isinstance(value, bool) or value is None:
@@ -262,8 +268,8 @@ class PayLedger:
 
 
 # ---------------------------------------------------------------- the attempt journal (phase P2, rules 6 and 7)
-FIRST_CHECK_SECONDS = 10 * 60       # an unknown outcome is looked at again this long after
-FINAL_CHECK_SECONDS = 30 * 60       # and once more this long after the first look found nothing
+FIRST_CHECK_SECONDS = 10 * 60       # an unknown outcome is looked at again this long after (value from the reference behaviour)
+FINAL_CHECK_SECONDS = 30 * 60       # and once more, the final time, this long after the first look (value from the reference behaviour)
 OPEN_STATES = ("pressed", "unknown")   # an attempt in one of these blocks a new press, a new ready review and a reload of the tab
 
 
@@ -274,6 +280,7 @@ class AttemptJournal:
     def __init__(self, store: Any, clock: Any = time.time):
         self.store, self.clock = store, clock
         self.inflight: set[str] = set()   # attempts reserved and not yet pressed or settled: busy() is true while one is
+        self.on_unknown: Any = lambda attempt: None   # called with the row each time an attempt is settled unknown (purchase_tools marks its payment)
 
     def busy(self) -> bool:
         return bool(self.inflight)
@@ -321,6 +328,13 @@ class AttemptJournal:
         """The newest pressed or unknown attempt of this tab, whichever run made it."""
         return self.open(owner, "", any_task=True)
 
+    def facts(self, aid: str) -> dict[str, Any]:
+        """What a later check names: the approved total and its currency (pay_approvals) and the shop's name (order_terms)."""
+        rows = self.store._all("SELECT a.approved_total_minor AS total_minor, a.currency AS currency, t.merchant_name AS merchant_name "
+                               "FROM pay_attempts p JOIN pay_approvals a ON a.id = p.approval_id "
+                               "LEFT JOIN order_terms t ON t.id = p.terms_id WHERE p.id = ?", (aid,))
+        return dict(rows[0]) if rows else {}
+
     def settle(self, aid: str, state: str, evidence: str, receipt: str = "", digest: str = "") -> bool:
         """placed / not_placed / unknown, with the evidence (the merchant's own words or what was seen). Only a reserved, pressed or
         unknown attempt can be settled; a placed or not_placed one stays as it is. Unknown schedules the first later check."""
@@ -334,6 +348,11 @@ class AttemptJournal:
         self._set(aid, **fields)
         if state == "unknown" and not row["check_jobs"]:
             self.add_job(aid, "first", self.clock() + FIRST_CHECK_SECONDS)
+        if state == "unknown":
+            try:
+                self.on_unknown(self.get(aid))
+            except Exception:  # noqa: BLE001 - marking the payment never stops recording the outcome
+                pass
         return True
 
     def add_job(self, aid: str, kind: str, at: float) -> str:
@@ -365,3 +384,14 @@ def _attempt(r: dict[str, Any]) -> dict[str, Any]:
     except ValueError:
         out["check_jobs"] = []
     return out
+
+
+def later_stage(attempt: dict[str, Any]) -> str:
+    """Where the later checks of an attempt stand (its parsed `check_jobs`): "first" (none was handed yet, also for an attempt without
+    checks), "final" (the first was handed, the final one is still to come), "over" (the final one was handed: no more checks)."""
+    jobs = attempt.get("check_jobs") or []
+    if any(j.get("kind") == "final" and j.get("done") for j in jobs):
+        return "over"
+    if any(j.get("kind") == "first" and j.get("done") for j in jobs):
+        return "final"
+    return "first"

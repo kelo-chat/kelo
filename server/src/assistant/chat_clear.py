@@ -27,6 +27,7 @@ DELETES: tuple[tuple[str, str], ...] = (
     ("tasks", "DELETE FROM tasks"),
     ("workers", "DELETE FROM workers"),
     ("worker_messages", "DELETE FROM worker_messages"),
+    ("job_items", "DELETE FROM job_items"),   # the list each job kept (job_items.py)
     ("approvals", "DELETE FROM approval_log"),
     ("trail_labels", "DELETE FROM trail_labels"),   # the data trail's labels of the runs (data_trail.py); the owner's recipient allows stay
     ("notifications", "DELETE FROM notifications"),

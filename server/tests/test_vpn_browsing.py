@@ -195,7 +195,7 @@ def test_a_purchase_window_or_an_order_counts_as_paying():
     o.start("shop.example", "buy a thing")
     assert o.open_now()
     now[0] += 3600 * 3
-    assert not o.open_now()
+    assert o.open_now()                                                     # an order stays open while its task runs (no 45-minute end)
     o.start("shop.example", "again")
     o.alive = lambda scope: False                                                # its task is over
     assert not o.open_now()

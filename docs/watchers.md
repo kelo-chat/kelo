@@ -9,7 +9,7 @@ contract is in the docstring of `server/src/assistant/watchers.py` and next to `
 | level | what happens | used when |
 |---|---|---|
 | `light` | the server asks for the page itself, without cookies. It presents itself as the agent browser's own Chrome (same user agent, your language) and goes through your VPN or proxy when one is on | the default |
-| `tab` | the same request is made *inside* Kelo's browser, from a background tab of that site: your sign-ins ride along, the request leaves by the browser's own route, and no cookie is ever read out of the browser. Same site only; at most 3 such tabs, each closed after 10 minutes unused | the watcher is `signed_in`, or its method is POST |
+| `tab` | the same request is made *inside* Kelo's browser, from a background tab of that site: your sign-ins ride along, the request leaves by the browser's own route, and no cookie is ever read out of the browser. Same site only; the tab is opened for one check and closed when that check ends (a page that does not close is tried again by the tab sweeper) | the watcher is `signed_in`, or its method is POST |
 | `page` | a full page load in the browser (JavaScript runs). The real HTTP status and the browser's bot-check reading come with it | the watcher uses `use_browser` |
 
 A watcher begins at the level its fields call for. When a look is **blocked** (HTTP 401 / 403 / 429 / 503, or a bot-check page such

@@ -17,7 +17,7 @@ from assistant.agent import Tool, run_agent
 from assistant.agent.loop import Ours
 from assistant.custom_skills import (SECRET_PLACEHOLDER, SECTIONS, ProposalError, SkillProposals, compose_draft, draft_from_run,
                                      run_outline, skill_md, skill_tools)
-from assistant.home import SKILL_NOTES_MAX, Home, HomeError, Skills
+from assistant.home import SKILL_NOTES_MAX, Home, HomeError, Skills, front_matter
 from assistant.packages import PackageError, Registry
 from assistant.providers import Done, TextDelta, ToolCall
 from assistant.server import Settings, create_app
@@ -67,7 +67,8 @@ def test_registry_lists_custom_skills_with_their_source(tmp_path):
     assert body.startswith("[Custom skill written on this server and approved by the owner.]") and "Press renew." in body
     # the approval is recorded with the content hash, and the approved text is kept
     rec = reg._read_records(reg.custom_dir)["renew-library-book"]
-    assert rec["approved_hash"] == reg.get("renew-library-book").content_hash and "SKILL.md" in rec["texts"]
+    assert rec["approved_hash"] == reg.get("renew-library-book").content_hash and "SKILL.md" in reg.custom_approved("renew-library-book")
+    assert "texts" not in rec                                     # the approved text is the approved copy, not a line in the records
 
 
 def test_a_built_in_id_is_refused_with_the_reason(tmp_path):
@@ -398,6 +399,21 @@ def test_propose_skill_only_records_shown_card_content_as_approved(tmp_path):
 
     records = reg._read_records(reg.custom_dir)
     rec = records["my-skill"]
-    assert rec["approved_body"] == BODY
+    assert front_matter(approved["SKILL.md"])[1].strip() == BODY   # exactly the body the card showed
     assert rec["outside_text"] is True
-    assert list(rec["texts"].keys()) == ["SKILL.md"]
+    assert "approved_body" not in rec and "texts" not in rec
+
+
+def test_every_proposal_waits_for_the_owner_however_many_there_are(tmp_path):
+    reg, props = make(tmp_path)
+    entries = [props.propose(f"renew-task-{i:02d}", "Renew a borrowed library book online.", BODY) for i in range(21)]
+    assert len(props.entries()) == 21
+    assert entries[0]["id"] in {e["id"] for e in props.entries()}
+
+
+def test_a_skill_text_longer_than_the_old_cap_is_kept_and_approved_whole(tmp_path):
+    reg, props = make(tmp_path)
+    body = BODY + "\n" + "\n".join(f"- Note {i}: look at the page again before the next step." for i in range(800))
+    e = props.propose("long-renewal", "Renew with care.", body)
+    props.approve(e["id"])
+    assert "Note 799" in Skills(registry=reg).read("long-renewal")

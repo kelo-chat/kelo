@@ -31,10 +31,12 @@ async def test_the_pace_is_a_setting(tmp_path):
     r = rig(tmp_path)
     r.p.update(research_every_minutes=120)
     assert r.sit.slot_start(ts(2026, 11, 17, 11, 20)) == ts(2026, 11, 17, 10, 0)
-    for bad in (5, 5000):
+    for bad in (0, 5000):
         with pytest.raises(ValueError):
             r.p.update(research_every_minutes=bad)
     assert r.p.config()["research"] is True and r.p.config()["research_every_minutes"] == 120
+    r.p.update(research_every_minutes=5)
+    assert r.sit.slot_start(ts(2026, 11, 17, 11, 22)) == ts(2026, 11, 17, 11, 20)
 
 
 async def test_research_on_replaces_the_old_pass_and_off_brings_it_back(tmp_path):

@@ -99,6 +99,9 @@ fun JobPage(vm: AgentViewModel, id: String, onBack: () -> Unit, onOpenLive: (Str
                             color = jobTone(d.status), trackColor = c.line, drawStopIndicator = {})
                         Text(string(Res.string.work_job_steps, d.steps, d.maxSteps), style = MaterialTheme.typography.labelSmall, color = c.muted)
                     }
+                    if (!Timeline.showsStepLimit(w) && d.steps > 0) {
+                        Text(string(Res.string.work_job_step_count, d.steps), style = MaterialTheme.typography.labelSmall, color = c.muted)
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (w.active) SecondaryButton(string(Res.string.agent_task_stop), onClick = { confirmStop = true }, modifier = Modifier.weight(1f))
                         if (w.canResume) PrimaryButton(string(Res.string.work_job_resume), onClick = { vm.resumeWorker(id) { tick++ } }, modifier = Modifier.weight(1f))

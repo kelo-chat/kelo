@@ -47,7 +47,7 @@ The storage warning and the cleanup screen cover their size.
 | `watch_events` | per check | 50 per watcher | none |
 | `goal_log` | per goal event | 300 per goal | none |
 | `vault_log` | per vault use | newest `LOG_KEEP` | none |
-| `workers`, `worker_messages`, `product_results` | per background job | purged with the job | none |
+| `workers`, `worker_messages`, `job_items`, `product_results` | per background job | purged with the job | none |
 | `secret_requests` | per request | open 1 day, answered 7 days | none |
 | `place_cache` | per looked-up place | newest `CACHE_MAX` | none |
 | `kelo_claims`, `kelo_names` | per name claim | 1 day / idle 30 days | none |
@@ -93,8 +93,8 @@ The storage warning and the cleanup screen cover their size.
 | Browser profile, crash reports (`Crashpad`) and `/tmp` leftovers of the browser | per crash / start | NONE | removed after one day, checked every 30 minutes; reports also at start |
 | Browser downloads (`/downloads`) | per download | 1 day (loop in entrypoint.sh) | none |
 | `<state>/browser-history/` (step pictures of unattended runs) | per browser step of a task or schedule | per tab 300 frames / 60 MB, 14 days, purged only when a run wrote | purge also runs on its own now; and the whole folder is capped at 1 GB, whole tabs oldest first, never one written in the last hour |
-| Work room scratch (`workroom-scratch:/work`) | per job | emptied before and after every job; one job 2 GB (`WORKROOM_DISK`) | none |
-| Work room tools (`workroom-tools:/tools`) | packages the owner approved | the owner's choice; counted in the job cap | none (not removed on its own: the owner installed them) |
+| Work room scratch (`workroom-scratch:/work`) | per job | emptied before and after every job; no cap unless the owner sets `WORKROOM_DISK`; a run is stopped when the disk has less than `DISK_KEEP_FREE_BYTES` (hosting/capacity.py, the upload margin) free | none |
+| Work room tools (`workroom-tools:/tools`) | packages the owner approved | the owner's choice; counted in the job cap; an install is stopped when the disk has less than `DISK_KEEP_FREE_BYTES` free, and what it half installed is removed | none (not removed on its own: the owner installed them) |
 | Update backups `/state/.backups` | per update | newest 3, plus the backups of the kept rollback points; downloads/, browser-history/ and .thumbs/ are not in them (2026-11-20) | none |
 | Memory pass backups `.memory-passes` | per pass | newest 3 | none |
 | `.backup` (older layouts) | once | newest 1 | none |

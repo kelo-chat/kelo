@@ -205,7 +205,7 @@ async def test_the_usage_limit_hold_that_runs_out_reports_for_a_chat_too(tmp_pat
     tid = a.start_task("Chat question", "chat", turn_id="t3")
     a.set_resume(tid, {"kind": "chat", "message_id": 0, "title": "Chat question"})
     a.wait_for_model(tid, time.time() - 1)
-    store._run("UPDATE tasks SET wait_since = ? WHERE id = ?", (time.time() - model_limits.MAX_HOLD - 60, tid))
+    store._run("UPDATE tasks SET wait_since = ? WHERE id = ?", (time.time() - model_limits.LIMIT_WAIT_GIVE_UP - 60, tid))
     deliveries = Deliveries(store)
     deliveries.on("chat", _chat_handler(store))
     sr = StopReports(store, deliveries, None)

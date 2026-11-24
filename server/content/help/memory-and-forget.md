@@ -4,7 +4,7 @@ Kelo remembers what will matter next time: facts about you, preferences, plans, 
 
 ## What is kept
 
-Short notes about you and about how Kelo works for you, a page for each person you mention (name, other names, relation), and a log of what happened on each day. Routine steps and tool output are not kept. Kelo writes things down as it learns them and tidies them in a nightly pass, which keeps a backup and can be undone. Secrets such as passwords and keys are scrubbed from notes.
+Short notes about you and about how Kelo works for you, a page for each person you mention (name, other names, relation), and a log of what happened on each day. Routine steps and tool output are not kept. Kelo writes things down as it learns them and tidies them every hour when there is something new, and at night, which keeps a backup and can be undone. How you want a task done is kept with your other notes. Secrets such as passwords and keys are scrubbed from notes.
 
 ## How Kelo uses it
 

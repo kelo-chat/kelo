@@ -5,7 +5,7 @@ Kinds of "when":
 - cron      five fields in local time (below);
 - window    a cron time with a spread of ±N minutes ("around 9"): each run lands at a fixed-per-run offset inside the window, so many
             jobs set to the same time do not all start at once;
-- interval  every N minutes (at least MIN_GAP_SECONDS apart), counted from a start time (default: one interval after it was saved);
+- interval  every N minutes, counted from a start time (default: one interval after it was saved);
 - once      one date and time.
 
 A repeating schedule (cron, window, interval) may have a first day (`starts_on`, cron and window: no run before that local date; an
@@ -16,7 +16,8 @@ Rules:
 - schedules live in the database, so they survive a restart;
 - a time that passed while the server was off: a one-time job runs as soon as the server is up; a repeating job runs once for the
   newest missed time, never once per missed time (owner 2026-11-20);
-- one schedule never runs twice at once (a time that comes while the last run is still going is skipped, and the skip is logged);
+- one schedule never runs twice at once (a time that comes while the last run is still going is skipped and counted on the skip line
+  of the run history);
 - `MAX_FAILURES` failed runs in a row turn the schedule off and say why (a scheduled time and its automatic tries count as one);
 - a run may end quietly (the agent replies NO_REPLY: nothing worth telling) — no chat message, no notification, still in the history;
 - a failed run is tried once more FAILED_RETRY_SECONDS later (owner 2026-11-20); a run that ends on a job block is tried again
@@ -24,7 +25,8 @@ Rules:
   pauses, turns off or deletes its job: the owner does;
 - a run that hits a lasting blocker (a missing login, a site that changed for good, an account problem) pauses its schedule with a
   reason (`schedule_pause`) when the user asks for it; the user or the agent turns it back on;
-- every run (and every skip) is a row of the run history (`schedule_runs`, the last KEEP_RUNS per schedule);
+- every run is a row of the run history (`schedule_runs`): the last KEEP_RUNS runs per schedule, with the skips between them
+  (skips in a row share one line that counts them, owner 2026-11-22 Q-R2 c);
 - deleting archives: the schedule is kept, off, for ARCHIVE_DAYS and can be restored; after that it is removed for good;
 - a schedule may belong to a goal (`goal_id`);
 - times are local times of the schedule's own time zone (default: the profile's), daylight saving included.
@@ -64,13 +66,12 @@ MAX_FAILURES = 3
 FAILED_RETRY_SECONDS = 5 * 60                 # owner 2026-11-20 (D1): a failed run is tried once more, 5 minutes later
 BLOCKED_RETRY_SECONDS = (10 * 60, 60 * 60)    # owner 2026-11-20 (D19): a blocked run: 10 minutes later, then 1 hour after that, then no more
 RETRY_BUSY_SECONDS = 300       # a retry that comes while the schedule is still running moves this much later
-MIN_GAP_SECONDS = 300          # runs of one schedule are at least this far apart (a cron of every minute is refused)
-MAX_SCHEDULES = 50
 TICK_SECONDS = 30.0
 MAX_WINDOW_MINUTES = 120       # "around 9": at most ±2 hours
-MAX_INTERVAL_MINUTES = 31 * 24 * 60
-KEEP_RUNS = 100                # run history rows kept per schedule
+KEEP_RUNS = 100                # runs kept in a schedule's history (skip lines between them do not count, owner 2026-11-22)
 ARCHIVE_DAYS = 30              # a deleted schedule can be restored this long
+SKIPPED_ONCE = N_("Skipped this time because the last run had not finished")
+SKIPPED_TIMES = N_("Skipped {n} times because the last run had not finished")   # skips in a row share one line (add_skip)
 RUN_STATUSES = ("running", "done", "quiet", "failed", "stopped", "skipped", "paused", "blocked")
 
 SCHEMA = """
@@ -101,7 +102,8 @@ COLUMNS = (("kind", "TEXT NOT NULL DEFAULT ''"), ("every_seconds", "INTEGER"), (
            ("retry_kind", "TEXT NOT NULL DEFAULT ''"),
            # "<reason>|<on>|<block_since>" of the block whose automatic tries already ran: the same block gets them once (owner 2026-11-20)
            ("block_tried", "TEXT NOT NULL DEFAULT ''"))
-RUN_COLUMNS = (("held_result", "TEXT"),)   # schedule_runs: a run's closing result, kept until it is delivered (a restart finishes it)
+RUN_COLUMNS = (("held_result", "TEXT"),      # schedule_runs: a run's closing result, kept until it is delivered (a restart finishes it)
+               ("skips", "INTEGER NOT NULL DEFAULT 0"))   # 0 = a run's row; n >= 1 = a skip line counting n skips
 
 
 # A schedule the USER saved in the app is handed to the main agent (like a new goal, goals.py) so it can check ahead of the first run
@@ -125,6 +127,17 @@ def schedule_check_text(s: dict[str, Any], *, edited: bool = False) -> str:
     """The hidden message that hands a schedule the user saved to the main agent."""
     return SCHEDULE_CHECK.format(mark=SCHEDULE_MARK, verb="changed" if edited else "added", id=s["id"], name=s["name"],
                                  when=s.get("description") or "", prompt=str(s.get("prompt") or "")[:1500])
+
+
+NOT_A_DATE = N_("That is too far away to be a date on the calendar. Pick a shorter interval or an earlier time or day.")
+
+
+def local_time(ts: Any, tz: ZoneInfo) -> datetime | None:
+    """`ts` (unix seconds) as a local date-time, or None when it is not one: out of the calendar's range, infinite or not a number."""
+    try:
+        return datetime.fromtimestamp(float(ts), tz)
+    except (OverflowError, ValueError, OSError, TypeError):
+        return None
 
 
 class ScheduleError(ValueError):
@@ -165,7 +178,10 @@ class Cron:
 
     def next_after(self, after: float, tz: ZoneInfo) -> float | None:
         """The first run time (unix seconds) strictly after `after`, in zone `tz`; None if there is none within ~5 years."""
-        start = datetime.fromtimestamp(after, tz).replace(second=0, microsecond=0, tzinfo=None)
+        now = local_time(after, tz)
+        if now is None:
+            return None
+        start = now.replace(second=0, microsecond=0, tzinfo=None)
         day = start.replace(hour=0, minute=0)
         for _ in range(366 * 5):
             if self.day_matches(day):
@@ -177,7 +193,10 @@ class Cron:
                         ts = local.replace(tzinfo=tz).timestamp()
                         if ts > after:
                             return ts
-            day += timedelta(days=1)
+            try:
+                day += timedelta(days=1)
+            except OverflowError:       # the end of the calendar: no later run
+                return None
         return None
 
 
@@ -311,6 +330,8 @@ def describe_window(expr: str, minutes: int) -> str:
 def parse_run_at(value: Any, tz: ZoneInfo) -> float:
     """A one-time run: ISO 8601 date-time ('2026-11-08T09:00', with or without an offset; without one it is local to `tz`) or unix seconds."""
     if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if local_time(value, tz) is None:
+            raise ScheduleError(t(NOT_A_DATE))
         return float(value)
     text = str(value or "").strip()
     if not text:
@@ -321,7 +342,13 @@ def parse_run_at(value: Any, tz: ZoneInfo) -> float:
         raise ScheduleError("run_at must be a date and time like 2026-11-08T09:00") from None
     if d.tzinfo is None:
         d = d.replace(tzinfo=tz)
-    return d.timestamp()
+    try:
+        ts = d.timestamp()
+    except (OverflowError, ValueError):
+        raise ScheduleError(t(NOT_A_DATE)) from None
+    if local_time(ts, tz) is None:
+        raise ScheduleError(t(NOT_A_DATE))
+    return ts
 
 
 def parse_day(value: Any, field: str) -> str:
@@ -389,6 +416,8 @@ class Schedules:
             for col, ddl in RUN_COLUMNS:
                 if col not in have_runs:
                     store._db.execute(f"ALTER TABLE schedule_runs ADD COLUMN {col} {ddl}")
+                    if col == "skips":   # skip lines written before this column: each counts one skip and none counts as a run
+                        store._db.execute("UPDATE schedule_runs SET skips = 1 WHERE status = 'skipped' AND task_id IS NULL")
             store._db.commit()
         # a restart ended whatever was running: say so in the history instead of showing it as running forever
         store._run("UPDATE schedule_runs SET status = 'stopped', finished_at = ?, result = ? WHERE status = 'running' AND held_result IS NULL",
@@ -409,7 +438,7 @@ class Schedules:
         tz = zone(r["timezone"], self.default_tz())
         kind = self.kind_of(r)
         if kind == "once":
-            return describe_once(r["run_at"], tz)
+            return describe_once(r["run_at"], tz) if local_time(r["run_at"], tz) else t(NOT_A_DATE)
         if kind == "interval":
             when = describe_interval(r["every_seconds"])
         elif kind == "window":
@@ -531,13 +560,19 @@ class Schedules:
                 every = int(float(every_minutes))
             except (TypeError, ValueError):
                 raise ScheduleError("every_minutes must be a number of minutes") from None
-            if every * 60 < MIN_GAP_SECONDS:
-                raise ScheduleError(f"runs must be at least {MIN_GAP_SECONDS // 60} minutes apart")
-            if every > MAX_INTERVAL_MINUTES:
-                raise ScheduleError("every_minutes is too long (at most 31 days)")
+            except OverflowError:       # infinite, or too large to be a number of minutes at all
+                raise ScheduleError(t(NOT_A_DATE)) from None
+            if every < 1:
+                raise ScheduleError("every_minutes must be a whole number of minutes, 1 or more")
             if window:
                 raise ScheduleError("window_minutes goes with cron, not with every_minutes")
-            start = parse_run_at(run_at, tz) if has_run_at else self.clock() + every * 60
+            try:
+                start = parse_run_at(run_at, tz) if has_run_at else self.clock() + every * 60
+                second = start + every * 60
+            except OverflowError:
+                raise ScheduleError(t(NOT_A_DATE)) from None
+            if local_time(start, tz) is None or local_time(second, tz) is None:   # its first run and the one after are real dates
+                raise ScheduleError(t(NOT_A_DATE))
             return "", start, tz, every * 60, 0
         if bool(cron) == has_run_at:
             raise ScheduleError("give either cron (repeating), run_at (one time) or every_minutes (interval), not both")
@@ -549,9 +584,7 @@ class Schedules:
             second = c.next_after(first, tz)
             third = c.next_after(second, tz) if second else None
             gaps = [b - a for a, b in ((first, second), (second, third)) if a and b]
-            if any(g < MIN_GAP_SECONDS for g in gaps):
-                raise ScheduleError(f"runs must be at least {MIN_GAP_SECONDS // 60} minutes apart")
-            if window and any(g < MIN_GAP_SECONDS + 2 * window * 60 for g in gaps):
+            if window and any(g < 2 * window * 60 for g in gaps):
                 raise ScheduleError("the window is too wide for how often this runs (runs would overlap)")
             return c.expr, None, tz, None, window
         if window:
@@ -582,6 +615,13 @@ class Schedules:
         ends = parse_day(ends_on, "ends_on")
         if starts and ends and ends < starts:
             raise ScheduleError("ends_on is before starts_on")
+        try:
+            if starts:
+                day_start(starts, tz)
+            if ends:
+                day_end(ends, tz)
+        except (OverflowError, ValueError):
+            raise ScheduleError(t(NOT_A_DATE)) from None
         if ends and day_end(ends, tz) <= self.clock():
             raise ScheduleError("ends_on has already passed; pick a later day")
         return starts, ends
@@ -589,9 +629,12 @@ class Schedules:
     def _next_time(self, r: dict[str, Any], after: float) -> float | None:
         if r.get("every_seconds"):
             every, anchor = float(r["every_seconds"]), float(r["anchor_at"] or r["created_at"])
-            if after < anchor:
-                return anchor
-            return anchor + (int((after - anchor) // every) + 1) * every
+            try:
+                nxt = anchor if after < anchor else anchor + (int((after - anchor) // every) + 1) * every
+            except (OverflowError, ValueError):
+                return None
+            # a stored interval whose next time leaves the calendar ends like a schedule past its last day
+            return nxt if local_time(nxt, zone(r["timezone"], self.default_tz())) is not None else None
         if r["run_at"] is not None:
             return r["run_at"] if r["run_at"] > after else None
         try:
@@ -616,8 +659,6 @@ class Schedules:
     def create(self, name: str, prompt: str, *, cron: str | None = None, run_at: Any = None, timezone: str = "",
                created_by: str = "user", enabled: bool = True, every_minutes: Any = None, window_minutes: Any = 0,
                goal_id: Any = None, starts_on: Any = None, ends_on: Any = None) -> dict[str, Any]:
-        if self.store._all("SELECT COUNT(*) AS n FROM schedules WHERE archived_at IS NULL")[0]["n"] >= MAX_SCHEDULES:
-            raise ScheduleError(f"at most {MAX_SCHEDULES} schedules; delete one first")
         expr, ts, tz, every, window = self._check(name, prompt, cron, run_at, timezone, every_minutes, window_minutes)
         gid = self._check_goal(goal_id)
         now = self.clock()
@@ -729,6 +770,29 @@ class Schedules:
         return [dict(r) for r in self.store._all("SELECT id, schedule_id, held_result FROM schedule_runs "
                                                  "WHERE status = 'running' AND held_result IS NOT NULL ORDER BY id")]
 
+    def held_run(self, run_id: int) -> dict[str, Any] | None:
+        """One run that is still running and holds a result (None when it is finished or holds none)."""
+        rows = self.store._all("SELECT id, schedule_id, held_result FROM schedule_runs WHERE id = ? AND status = 'running' "
+                               "AND held_result IS NOT NULL", (run_id,))
+        return dict(rows[0]) if rows else None
+
+    def set_run_line(self, run_id: int, line: str) -> None:
+        """The history line of a run that is still running (a run whose work goes on in a background job)."""
+        self.store._run("UPDATE schedule_runs SET result = ? WHERE id = ? AND status = 'running'", ((line or "")[:300], run_id))
+
+    def failed_run_with_try(self, task_id: int) -> dict[str, Any] | None:
+        """The newest run of a schedule, ended failed for this task, whose one try again is still pending (not started)."""
+        rows = self.store._all(
+            "SELECT r.id, r.schedule_id FROM schedule_runs r JOIN schedules s ON s.id = r.schedule_id WHERE r.task_id = ? AND r.status = 'failed' "
+            "AND s.retry_at IS NOT NULL AND s.retry_kind = 'failed' AND r.id = (SELECT MAX(id) FROM schedule_runs WHERE schedule_id = r.schedule_id "
+            "AND skips = 0)", (task_id,))
+        return dict(rows[0]) if rows else None
+
+    def reopen_run(self, run_id: int, held: dict[str, Any]) -> None:
+        """A finished run waits again (its job went on): running, no end time, its held result."""
+        self.store._run("UPDATE schedule_runs SET status = 'running', finished_at = NULL, error = '', held_result = ? WHERE id = ?",
+                        (json.dumps(held, ensure_ascii=False), run_id))
+
     # ------------------------------------------------------------------ a typed block (run_blocks.py): the job keeps running
     def block_of(self, sid: int) -> Block | None:
         r = self._row(sid)
@@ -837,8 +901,6 @@ class Schedules:
             return None
         if r["archived_at"] < self.clock() - ARCHIVE_DAYS * 86400:
             return None
-        if self.store._all("SELECT COUNT(*) AS n FROM schedules WHERE archived_at IS NULL")[0]["n"] >= MAX_SCHEDULES:
-            raise ScheduleError(f"at most {MAX_SCHEDULES} schedules; delete one first")
         now = self.clock()
         nxt = self._next(r, now) if r["enabled"] else None
         enabled = int(r["enabled"] and nxt is not None)
@@ -979,18 +1041,35 @@ class Schedules:
 
     # ------------------------------------------------------------------ run history
     def add_run(self, sid: int, status: str, result: str = "", task_id: int | None = None) -> int:
-        """A finished row at once (a skip). Returns its id."""
+        """A run's row (status "running", or a finished one at once). Returns its id. The history keeps the newest KEEP_RUNS runs and
+        the skip lines between them (a skip line never pushes a run out)."""
         now = self.clock()
         rid = int(self.store._run("INSERT INTO schedule_runs(schedule_id, started_at, finished_at, status, result, task_id) VALUES(?,?,?,?,?,?)",
                                   (sid, now, now if status != "running" else None, status, result[:300], task_id)).lastrowid or 0)
-        self.store._run("DELETE FROM schedule_runs WHERE schedule_id = ? AND id <= ? - ? AND id NOT IN "
-                        "(SELECT id FROM schedule_runs WHERE schedule_id = ? ORDER BY id DESC LIMIT ?)", (sid, rid, KEEP_RUNS, sid, KEEP_RUNS))
+        cut = self.store._all("SELECT id FROM schedule_runs WHERE schedule_id = ? AND skips = 0 ORDER BY id DESC LIMIT 1 OFFSET ?",
+                              (sid, KEEP_RUNS - 1))
+        if cut:   # the oldest run kept: everything older goes, runs and skip lines alike
+            self.store._run("DELETE FROM schedule_runs WHERE schedule_id = ? AND id < ?", (sid, cut[0]["id"]))
         return rid
 
+    def add_skip(self, sid: int) -> int:
+        """A time that came while the last run was still going (Scheduler.tick). Skips in a row share one line of the history that
+        counts them: the newest row, when it is a skip line, counts one more; else a new skip line. Returns the line's id."""
+        now = self.clock()
+        last = self.store._all("SELECT id, skips FROM schedule_runs WHERE schedule_id = ? ORDER BY id DESC LIMIT 1", (sid,))
+        if last and last[0]["skips"]:
+            n = int(last[0]["skips"]) + 1
+            self.store._run("UPDATE schedule_runs SET skips = ?, finished_at = ?, result = ? WHERE id = ?",
+                            (n, now, t(SKIPPED_TIMES, n=n)[:300], last[0]["id"]))
+            return int(last[0]["id"])
+        return int(self.store._run("INSERT INTO schedule_runs(schedule_id, started_at, finished_at, status, result, skips) "
+                                   "VALUES(?,?,?,'skipped',?,1)", (sid, now, now, t(SKIPPED_ONCE)[:300])).lastrowid or 0)
+
     def runs(self, sid: int, limit: int = 20) -> list[dict[str, Any]]:
-        rows = self.store._all("SELECT * FROM schedule_runs WHERE schedule_id = ? ORDER BY id DESC LIMIT ?", (sid, max(1, min(int(limit), KEEP_RUNS))))
+        rows = self.store._all("SELECT * FROM schedule_runs WHERE schedule_id = ? ORDER BY id DESC LIMIT ?", (sid, max(1, int(limit))))
         return [{"id": r["id"], "schedule_id": r["schedule_id"], "started_at": r["started_at"], "finished_at": r["finished_at"],
-                 "status": r["status"], "result": r["result"], "task_id": r["task_id"], "error": r["error"] or None} for r in rows]
+                 "status": r["status"], "result": r["result"], "task_id": r["task_id"], "error": r["error"] or None,
+                 "skips": int(r["skips"] or 0)} for r in rows]
 
     def runs_since(self, since: float) -> list[dict[str, Any]]:
         """Finished runs of every schedule since `since` (for the proactive pass), oldest first."""
@@ -1046,7 +1125,9 @@ class Schedules:
 
 
 def _iso(ts: float | None, tz: ZoneInfo) -> str | None:
-    return datetime.fromtimestamp(ts, tz).isoformat(timespec="minutes") if ts else None
+    """`ts` as a local ISO time; None for none, and for a stored time that is not a date (a row saved before the check: the list still opens)."""
+    d = local_time(ts, tz) if ts else None
+    return d.isoformat(timespec="minutes") if d else None
 
 
 # ---------------------------------------------------------------------------------------------------------------- the runner
@@ -1123,6 +1204,8 @@ class Scheduler:
             except Exception as e:  # noqa: BLE001 - a run that could not even start counts as a failure
                 log.warning("schedule %s could not run: %s", sid, e)
                 out = {"task_id": None, "status": "failed", "error": f"{type(e).__name__}: {str(e)[:200]}"}
+            if out.get("handed"):   # its work goes on in background jobs: their outcome finishes the run's row (scheduled_runs.HandedRuns)
+                return
             status, result, error = out.get("status", "failed"), str(out.get("result") or ""), out.get("error", "")
             off = self.schedules.record_run(sid, out.get("task_id"), status, error, run_id=run_id,
                                             result=result, quiet=bool(out.get("quiet")) and status != "skipped",
@@ -1142,7 +1225,7 @@ class Scheduler:
         for r in self.schedules.due(now):   # a time that passed while the server was off: once, for the newest one (advance)
             self.schedules.advance(r, now)
             if self.busy(r["id"]):
-                self.schedules.add_run(r["id"], "skipped", t("Skipped this time because the last run had not finished"))
+                self.schedules.add_skip(r["id"])
                 continue      # the last run is still going: this time is skipped
             if self.start_run(r):
                 started.append(r["id"])
@@ -1471,7 +1554,7 @@ def schedule_tools(schedules: Schedules, scheduler: Scheduler | None = None) -> 
                  "the server alone decides when a card is needed")},
              "cron": {"type": "string", "description": "repeating: 5-field cron in local time"},
              "window_minutes": {"type": "integer", "description": "with cron: run within ± this many minutes of the time"},
-             "every_minutes": {"type": "integer", "description": "repeating every N minutes (at least 5); run_at then is the first run"},
+             "every_minutes": {"type": "integer", "description": "repeating every N minutes; run_at then is the first run"},
              "run_at": {"type": "string", "description": "one time: local date-time"},
              "timezone": {"type": "string", "description": "IANA zone; default the user's"},
              "starts_on": {"type": "string", "description": "with cron: first local day (YYYY-MM-DD)"},
@@ -1482,7 +1565,7 @@ def schedule_tools(schedules: Schedules, scheduler: Scheduler | None = None) -> 
         Tool("schedule_create", "Save a job that runs on its own later or on a repeat. Asked in this chat it goes ahead; otherwise the user "
              "approves it on a card. Give exactly one of cron, "
              "every_minutes or run_at (run_at may start every_minutes). To wait for a condition that needs a sign-in or browsing, poll "
-             "with every_minutes as often as the request needs (5 only when minutes matter). Then ask once with task_allow for "
+             "with every_minutes as often as the request needs (every few minutes only when minutes matter). Then ask once with task_allow for "
              "what its runs will do. Tell the user the time in words, never as cron. When the user has not said when or how often "
              "it repeats, never pick it yourself: ask first in your one setup question, with quick_replies kind weekdays_time and "
              "1-2 sensible suggestions, and create it after they answer. A check that follows something through until its outcome is "

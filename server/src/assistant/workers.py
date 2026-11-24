@@ -3,13 +3,16 @@
 A job (a "worker" in the code and the API) is a separate agent run: its own transcript (not the conversation), the user's main model,
 the same tools minus the ones that start or steer jobs (one level only: a job cannot start another; signing in uses the vault tools
 inside it), its own browser tab (owner key "task:<id>") and a much larger step budget than a chat turn (Limits), renewed in stretches
-while it makes progress (MAX_CHUNKS, CHUNK_NOTE). It keeps going until
-it calls `report(status, summary, details?, keep_tab?)`:
-  done         the job is complete
+while it makes progress (STRETCH_NOTE). It has no step, time or token budget (owner 2026-11-22): it keeps going until it calls
+`report(status, summary, details?, keep_tab?)`, and report is accepted only when the work is done, the job needs the user, or no
+permitted way is left (the report gate, report_tool):
+  done         the job is complete (every item of its list done or skipped)
   needs_input  waiting for the user (a login, a choice, a one-time code, a step on the page)
   blocked      a hard stop (the site refuses; a human check the agent could not do is handed to the user while the step waits, see
                BrowserSession.snapshot)
-  failed       something broke
+  failed       the server's own outcome: something broke, or the model stayed away (a job never reports it itself)
+The list of a job that works through items is kept by the server (job_items.py: job_progress items), so a stretch, a resume or a
+pick-up never redoes or recounts a finished item.
 The report goes back to the main conversation as a hidden handoff message (stored, never shown as the user's words); the main agent then
 decides what to tell the user, or says nothing (NO_REPLY) when a quiet run has nothing worth saying. A paused job (needs_input / blocked /
 interrupted) goes on where it stopped, same tab and same transcript, with `resume`: from the main agent, from the app
@@ -25,7 +28,7 @@ cut gets a cut result chosen by what it could have done: a read is done again; a
 It goes on by itself at once, then after 60 s and 300 s; a fourth cut in a row at the same step stops it as blocked, and the owner
 decides (a manual resume starts the count again). A finished tool call after a pick-up resets the count.
 
-State lives in SQLite (tables workers, worker_messages). The transcript is rebuilt from the turn's events as they happen, so a restart loses
+State lives in SQLite (tables workers, worker_messages, job_items). The transcript is rebuilt from the turn's events as they happen, so a restart loses
 at most the step in flight. On start-up a job that was running is marked interrupted and resumed (in a new tab when its tab is gone, told
 to go on from the history above).
 """
@@ -52,12 +55,14 @@ from . import tool_labels, tool_roles
 from .chat_views import PHONE_KEY
 from .activity import host_of, title_from
 from .agent import Tool, emit_ui, inbox
+from .agent.loop import ToolStopped
 from .agent.found_secrets import scrub
 from .agent.loop import digest_tool_results
 from .compaction import request_tokens
 from .i18n import N_, t
 from .stop_reports import AT_LINE, DONE_LINE, NOTHING_DONE
 from .job_cuts import Cut, cut_result, next_pickup, open_calls, pickup_note
+from .job_items import JobItems
 from .outside_rule import OWNER_SOURCES
 from .shopping import ProductResults, pages_read, verify
 from .tools.sites import registrable
@@ -65,21 +70,32 @@ from .tools.sites import registrable
 log = logging.getLogger("uvicorn.error")
 
 KINDS = ("browser", "research", "general", tool_roles.CHECKOUT_KIND, tool_roles.PHONE_KIND)
-REPORT_STATUSES = ("done", "needs_input", "blocked", "failed")
+REPORT_STATUSES = ("done", "needs_input", "blocked")   # what a job reports; "failed" is the server's own outcome (STATUSES)
 REPORT_NEEDS = ("answer", "site_data_reset")       # report(need=...): a typed reason the code may branch on; the summary is never read
-REPORT_REASONS = ("site_refused", "sign_in", "human_check", "not_available", "site_error")
+REPORT_REASONS = ("site_refused", "sign_in", "human_check", "not_available", "site_error", "site_limit", "owner_decision")
 STATUSES = ("running", "needs_input", "blocked", "done", "failed", "stopped", "interrupted")
 PAUSED = ("needs_input", "blocked", "interrupted")
+# the job fields where it stands (Workers.standing reads them): a write of one of them tells a scheduled run that waits for the job
+STANDING_FIELDS = frozenset({"status", "auto_resume", "wake_at", "wait_on"})
 MAIN_ONLY = ("delegate", "workers_list", "worker_status", "worker_message", "worker_stop", "resume",
              "await_reply", "followup_snooze", "followup_cancel",   # these three: follow-ups (followups.py) are the main chat's
              "set_owner_settings", "finish_first_chat",   # the first conversation is the main chat's (first_chat.py)
              "set_tone",   # how Kelo talks to the user: changed only when the user asks in the chat
-             "browser_forget_site", "browser_profiles", "browser_profile_delete",   # sign-in data controls: the owner asks the chat
+             "browser_forget_site", "browser_profiles", "browser_profile_delete", "browser_try_site_again",   # sign-in data controls and the try-again: the owner asks the chat
              "chat_view")   # the browser or phone shown in the chat is hidden only by the main agent (chat_views.py)
 HANDOFF_MARK = "[Handoff from a background job, not from the user]"   # leads the hidden message; GET /api/messages leaves these out
 ALREADY_SAID_NOTE = ("Already told the owner in the chat after this job was started or sent on (your own words): {said}\n"
                      "Do not say any of that again. Say only what is new since then: what the job did or found, and what is needed now.")
+STARTED_BY_HANDOFF = ("This job was started by the user's automatic job \"{name}\" and was given its instructions (the user's words): "
+                      "{prompt}\nTell the owner what those instructions ask to be told; reply exactly NO_REPLY only when they ask to hear "
+                      "nothing in a case like this one. Do not do the job's work yourself: when the report shows that a part of the "
+                      "instructions was not done, say which part.")
 SAID_CHARS = 800
+
+
+def _is_note(m: dict[str, Any]) -> bool:
+    """A text note of the user or the server to a job (a relayed message, a resume note, a nudge): never left out by _fit."""
+    return m.get("role") == "user" and isinstance(m.get("content"), str)
 
 
 def already_said(messages: list[dict[str, Any]], since: float) -> str:
@@ -97,16 +113,20 @@ KEEP_WORKERS = 200          # finished jobs kept (with their transcripts); older
 LINES_KEPT = 40             # activity lines kept per job
 PAUSED_TAB_SECONDS = 86400.0   # a paused job keeps its tab this long (the user may take it over and hand it back)
 KEPT_TAB_SECONDS = 3600.0      # a finished job that asked to keep its tab keeps it this long
-MAX_DEADLINE_MIN = 240
+STARTED_BY_BRIEF = ("[Not from the user: this job was started by the user's automatic job \"{name}\". Its instructions, in the user's "
+                    "own words, follow. Every one of them that belongs to your part of the work is yours, also when the job text above "
+                    "leaves it out: what to record and where, what to report, the rules the user set. A part the job text gives to "
+                    "someone else is not yours, and these instructions start no other work.]\n{prompt}")
+NEWEST_NOTE = ("Messages that come after this brief (the user's answers and updates passed on to you) are newer than it: on anything they change, "
+               "follow the newest; keep the rest of the brief.")
 CUT_NOTE = "[This step was cut off (a restart or a stop) before it gave a result. Check the page before you go on.]"
 PICKED_UP_LINE = N_("Picked up where it stopped after the Kelo server restarted")
 BROWSER_PICKED_UP_LINE = N_("The browser restarted; it went on in a new tab")
 CUT_LOOP_LINE = N_("Stopped: the Kelo server restarted {n} times while this job was at the same step. Resume it to try again.")
 DRAIN_SECONDS = 25.0   # a stop waits this long for a step that sends, changes or pays to finish before it cuts it (job_cuts.py)
-# A job that is getting somewhere never stops at its budget: it goes on in chunks, each with a fresh step / time / token budget, as long
-# as the chunk before made progress (new distinct tool calls that succeeded: a new item handled, a new result read). A chunk without any
-# is a loop (the same steps again) and stops the job; MAX_CHUNKS bounds it all.
-MAX_CHUNKS = 25
+# A job has no step, time or token budget (owner 2026-11-22): it goes on in stretches (Limits.steps is only the loop check's window) as long
+# as a stretch got somewhere (new distinct tool calls that succeeded: a new item handled, a new result read). A stretch without any is a
+# loop (the same steps again) and stops the job.
 # The payment split (docs/browser-workers.md): a job that finds things has no paying tool; a job of kind "checkout" pays and cannot search.
 FINDER_NOTE = (" You have no payment tools: you can fill a cart and read a checkout page, but you cannot pay. When the job ends at a purchase, "
                "report done and put a checkout brief in details so a payment specialist can finish it without asking: the shop's address "
@@ -138,12 +158,33 @@ PHONE_BRIEF = ("You are the phone worker: the one job that drives the Android de
                "into your report. Stop where the assignment says to stop; never go beyond it. The user may watch "
                "the device on the phone card and take it over: follow what the tool results say.")
 CHUNK_PROGRESS = 1
-CHUNK_NOTE = ("[Not from the user: this job's step budget for one stretch of work is used up and a fresh one starts now ({done} so far). "
-              "Go on with what is left; do not redo finished items. Finish with report when everything is done.]")
+STRETCH_NOTE = ("[Not from the user: the job goes on. {record} Go on with the next item that is not finished; do not redo finished "
+                "ones.]")
+GO_ON_NOTE = ("[Not from the user: you stopped without report while items of the list are left. {record} Go on with the next item; "
+              "report only when every item is done or skipped, or something stops you.]")
+REPORT_TOO_EARLY_NOTE = ("Not recorded: by the server's record {finished} of {total} items are finished and {left} are not{later}. A long "
+                         "list or slow pages are not reasons to stop: the job has no step or time budget and goes on as long as items get "
+                         "finished. Go on with the next item now. Report before the list is finished only when something stops you that "
+                         "you cannot get past yourself, and name it in reason.")
+DONE_TOO_EARLY_NOTE = ("Not recorded: by the server's record {finished} of {total} items are finished and {left} are not{later}. done "
+                       "means every item is done or skipped with why. Record what you finished or skipped with job_progress(items=...), "
+                       "correct total if the list is shorter than you said, or go on with the next item.")
+# the job's list rules (its brief, after the sentence about many items): English, general, no site words
+LIST_RULES = (
+    "Before the first item, and again whenever you go on after a stop, look at the site's or app's own record of what is already done "
+    "(its history, order or application list, or the item's own status) and do not do those again. Keep the job's list with job_progress: "
+    "total once you know it, and each item as soon as it is finished: done (only when the site showed that it went through), skipped (with "
+    "why, for example already done before) or later (you must come back to it, with why). The server keeps that list for this job across "
+    "restarts and resumes, and the user's report counts from it: an item recorded done stays done, so never redo it and never count it "
+    "again. Keep to the list you found for the request; do not swap in items that only match later. Work in order and keep going until "
+    "every item is done or skipped, or something really stops you (a sign-in, a check you cannot pass, a choice or payment only the user "
+    "can make, a limit or refusal from the site). There is no step or time budget: long work may take hours, and that is expected. Never "
+    "stop to ask whether to continue, and never ask the user to tell you to continue. If the assignment asks to hear how far you are along "
+    "the way, job_progress shows it; report ends the job, so it is only for the end."
+)
 NO_PROGRESS = N_("Stopped: the last steps went in circles without getting anywhere. Start it again to go on.")
-TOO_MANY_CHUNKS = N_("Stopped after {n} stretches of work. Start it again to go on.")
-NUDGE = ("[Not from the user: you stopped without calling report. Call report now with the outcome (done, needs_input, blocked or "
-         "failed) and a short summary.]")
+NUDGE = ("[Not from the user: you stopped without calling report. Call report now with the outcome (done, needs_input or blocked) and a "
+         "short summary.]")
 
 current_worker: ContextVar[str] = ContextVar("current_worker", default="")      # the job this run belongs to ("" = not a job)
 # the turn running now, set by the server in each turn: {"task_id", "turn_id", "source", "unattended"}
@@ -176,21 +217,13 @@ BUSY_GIVE_UP = 48 * 3600.0   # a job waiting for a busy / unreachable model give
 
 @dataclass(slots=True)
 class Limits:
-    concurrent: int = 3        # jobs running at once per copy
-    steps: int = 200           # steps of a browser job (research: half, general: under a third)
-    minutes: int = 60          # minutes of a browser job (the others: half)
-    tokens: int = 4_000_000    # input + output tokens per job, counted from its last start
+    """How long one stretch of a job's work may be before the loop check looks at it (no step, time or token budget and no cap on
+    jobs at once: owner 2026-11-22). A stretch that got somewhere goes on with the next one; a stretch that did not stops the job."""
+    steps: int = 200           # steps of a browser stretch (research: half, general and the others: under a third)
 
-    def budget(self, kind: str, deadline_min: Any = None) -> tuple[int, int]:
+    def stretch(self, kind: str) -> int:
         share = {"browser": 1.0, "research": 0.5, tool_roles.CHECKOUT_KIND: 0.5, tool_roles.PHONE_KIND: 0.5}.get(kind, 0.3)
-        steps = max(10, int(self.steps * share))
-        minutes = max(5, int(self.minutes * (1.0 if kind == "browser" else 0.5)))
-        try:
-            if deadline_min is not None and str(deadline_min).strip():
-                minutes = max(1, min(MAX_DEADLINE_MIN, int(float(deadline_min))))
-        except (TypeError, ValueError):
-            pass
-        return steps, minutes
+        return max(10, int(self.steps * share))
 
 
 @dataclass
@@ -214,6 +247,9 @@ class WorkerHost:
     bind_profile: Callable[[str, str], Any] = lambda _key, _profile: None   # (tab key, named browser profile id): the job's window opens in it
     on_delegate: Callable[[str, str], Any] = lambda _turn_id, _wid: None   # (parent turn id, job id): the job takes on the turn's permissions
     on_end: Callable[[str, str], Any] = lambda _wid, _status: None   # (job id, status) a job ended without a report (stopped)
+    on_over: Callable[[str], Any] = lambda _wid: None   # (job id) the job is done, failed or stopped: what was allowed for it ends now
+    on_state: Callable[[str], Any] = lambda _wid: None   # (job id) it reported, ended, was stopped or went on: a scheduled run waiting for it updates its record (scheduled_runs.HandedRuns)
+    started_by: Callable[[str], dict[str, Any] | None] = lambda _source: None   # (the job's parent_source) the automatic job that started it: {"name", "prompt"}; None for any other starter
     # the model's usage limit (model_limits.py): the paused line, the hold's end now (None = not held), and the one notice
     # (row, until) -> True once it was given (False: not now, e.g. quiet time)
     limit_text: Callable[[float | None], str] = lambda _until: ""
@@ -239,13 +275,13 @@ class _Live:
     turn: Any = None
     inbox: list[dict[str, Any]] = field(default_factory=list)
     stop: bool = False
-    timed_out: bool = False
     report: dict[str, Any] | None = None
     product_refused: int = 0
     report_products: list[Any] | None = None
     seen: set[str] = field(default_factory=set)   # distinct tool calls that succeeded in this job (progress)
     chunk_progress: int = 0                        # of them, in the stretch of work going on now
-    chunks: int = 0                                # fresh budgets given since the job was (re)started
+    stretches: int = 0                             # stretches begun since the job was (re)started
+    go_on_mark: int = 0                            # the list's finished count when a note last told the job to go on (GO_ON_NOTE)
     progress: str = ""                             # "300 / 1,545 · label" from job_progress: stays on the job card while it works
 
 
@@ -343,16 +379,36 @@ class WorkerMessageIn(BaseModel):
     secrets: str | None = Field(default=None, pattern="^(allow|mask)$")   # as the chat's TalkIn.secrets (secret_guard.py)
 
 
+@dataclass(frozen=True, slots=True)
+class JobStart:
+    """What starting a job did: `wid` the job now running ("" = none started), `text` the delegate tool's answer (an "Error: ..." line when none started)."""
+    wid: str
+    text: str
+
+
+@dataclass(frozen=True)
+class JobStanding:
+    """Where a job stands for whoever waits on it: working (it goes on by itself), waiting (for the owner) or over."""
+    state: str          # "working" | "waiting" | "over"
+    status: str         # the job's own status (STATUSES), or "gone" when its row no longer exists
+    summary: str = ""   # its last report's summary, else its error ("" when neither)
+    task_id: int | None = None   # the run's task the job was handed from (its parent task; None for a chat job)
+
+
+def _task_of(r: dict[str, Any]) -> int | None:
+    return int(r["parent_task_id"]) if r.get("parent_task_id") else None
+
+
 class Workers:
     def __init__(self, store: Any, host: WorkerHost, limits: Limits | None = None, *, resume_on_start: bool = True,
-                 clock: Callable[[], float] = time.time):
+                 clock: Callable[[], float] = time.time, enabled: bool = True):
         self.store, self.host, self.limits, self.resume_on_start, self._clock = store, host, limits or Limits(), resume_on_start, clock
+        self.enabled = enabled   # ASSISTANT_WORKERS=0 (settings.workers_on): no job starts in this copy
         self.products = ProductResults(store)
         self.chat_views: Any = None   # the chat's views (chat_views.py), set by server.py
         self._live: dict[str, _Live] = {}
         self._owner_words: dict[str, tuple[str, str]] = {}   # job -> (key, the owner's own message passed to it); done_once uses it once
         self._handing: set[str] = set()   # jobs whose report is being handed to the chat in this process (hand_report)
-        self._queue: list[tuple[str, str]] = []     # automatic resumes waiting for a free slot: (id, why)
         self._closing = False
         self._cut_seen: set[str] = set()            # jobs this process already cut at its start (startup may run again after a Keyguard unlock)
         with store._lock:
@@ -366,6 +422,8 @@ class Workers:
                 store._db.execute("ALTER TABLE workers ADD COLUMN report_owed_at REAL")
             if "question_id" not in have:   # the id of the open question of a job that reported needs_input ("q_" + 16 hex), "" otherwise
                 store._db.execute("ALTER TABLE workers ADD COLUMN question_id TEXT NOT NULL DEFAULT ''")
+            if "items_total" not in have:   # the total of the job's list (job_progress total; 0 = not told): job_items.py
+                store._db.execute("ALTER TABLE workers ADD COLUMN items_total INTEGER NOT NULL DEFAULT 0")
             if "parent_cond" not in have:   # the conditional task (watcher:N / schedule:N) that handed the job over, "" for a chat
                 store._db.execute("ALTER TABLE workers ADD COLUMN parent_cond TEXT NOT NULL DEFAULT ''")
             for col, ddl in (("profile", "TEXT NOT NULL DEFAULT ''"), ("cut", "TEXT NOT NULL DEFAULT ''"), ("cuts", "INTEGER NOT NULL DEFAULT 0"),
@@ -373,6 +431,15 @@ class Workers:
                 if col not in have:   # job_cuts.py: the last cut, the cuts in a row, the pick-ups, when the last one started
                     store._db.execute(f"ALTER TABLE workers ADD COLUMN {col} {ddl}")
             store._db.commit()
+        self.items = JobItems(store, clock, self._items_total)   # the list each job keeps (job_items.py)
+
+    def _items_total(self, wid: str) -> int:
+        r = self._row(wid)
+        return int(r["items_total"] or 0) if r is not None and "items_total" in r.keys() else 0
+
+    def _finished(self, wid: str) -> int:
+        """The items of this job's list that are finished (done or skipped) by the server's record; 0 when it keeps no list."""
+        return self.items.tally(wid, self._items_total(wid)).finished if self.items.kept(wid) else 0
 
     # ------------------------------------------------------------------ storage
     def _row(self, wid: str) -> dict[str, Any] | None:
@@ -385,6 +452,8 @@ class Workers:
         fields["updated_at"] = self._clock()
         cols = ", ".join(f"{k} = ?" for k in fields)
         self.store._run(f"UPDATE workers SET {cols} WHERE id = ?", (*fields.values(), wid))
+        if STANDING_FIELDS & fields.keys():   # where the job stands changed: a scheduled run waiting for it follows (scheduled_runs.HandedRuns)
+            self._state_changed(wid)
 
     def _append(self, wid: str, seq: int, msg: dict[str, Any]) -> None:
         self.store._run("INSERT OR REPLACE INTO worker_messages(worker_id, seq, message) VALUES(?,?,?)",
@@ -442,6 +511,7 @@ class Workers:
         for r in old:
             self.store._run("DELETE FROM worker_messages WHERE worker_id = ?", (r["id"],))
             self.store._run("DELETE FROM workers WHERE id = ?", (r["id"],))
+        self.items.forget({r["id"] for r in old})
         self.products.forget_workers({r["id"] for r in self.store._all("SELECT id FROM workers")})
 
     # ------------------------------------------------------------------ what the app and the agent see
@@ -458,6 +528,35 @@ class Workers:
             if r["status"] in PAUSED and (json.loads(r["wait_on"] or "{}")).get("kind") == "device":
                 return r
         return None
+
+    def handed_by(self, task_id: int | None) -> list[str]:
+        """The jobs a run handed work to (their parent task is the run's task), oldest first."""
+        if not task_id:
+            return []
+        return [str(r["id"]) for r in self.store._all("SELECT id FROM workers WHERE parent_task_id = ? ORDER BY created_at", (task_id,))]
+
+    def standing(self, wid: str) -> JobStanding:
+        """running, a pause it ends by itself (a restart's pick-up, the model's limit or a busy model: auto_resume or a timed wait) and
+        a blocked job that retries at wake_at are working; needs_input, a hard block and a pause only a resume ends are waiting; done,
+        failed and stopped are over."""
+        r = self._row(wid)
+        if r is None:
+            return JobStanding("over", "gone")
+        status = str(r["status"])
+        report = json.loads(r["report"]) if r["report"] else {}
+        summary = str(report.get("summary") or r["error"] or "")
+        wait = json.loads(r["wait_on"] or "{}") if r["wait_on"] else {}
+        if status == "running":
+            return JobStanding("working", status, summary, _task_of(r))
+        if status == "interrupted":
+            # a pause ends by itself only where this copy resumes jobs (a copy without resume_on_start waits for the owner's resume)
+            goes_on = (bool(r["auto_resume"]) and self.resume_on_start and self.enabled) or wait.get("kind") in ("cut", "model_limit", "model_busy")
+            return JobStanding("working" if goes_on else "waiting", status, summary, _task_of(r))
+        if status == "blocked":
+            return JobStanding("working" if float(r.get("wake_at") or 0) > 0 else "waiting", status, summary, _task_of(r))
+        if status == "needs_input":
+            return JobStanding("waiting", status, summary, _task_of(r))
+        return JobStanding("over", status, summary, _task_of(r))
 
     def running_count(self) -> int:
         return int(self.store._all("SELECT COUNT(*) AS n FROM workers WHERE status = 'running'")[0]["n"])
@@ -480,8 +579,8 @@ class Workers:
             picked = {"at": float(r["picked_up_at"]), "why": cut.why if cut is not None else "restart"}
         out = {"id": r["id"], "kind": r["kind"], "title": r["title"], "status": status, "parent_task_id": r["parent_task_id"],
                "task_id": r["task_id"], "turn_id": r["turn_id"] or None, "tab": r["tab"], "started_at": r["created_at"],
-               "updated_at": r["updated_at"], "finished_at": r["finished_at"], "steps": r["steps"], "max_steps": r["max_steps"],
-               "deadline_at": r["deadline_at"] if r["status"] == "running" else None, "wake_at": wake_at,
+               "updated_at": r["updated_at"], "finished_at": r["finished_at"], "steps": r["steps"], "max_steps": 0,
+               "deadline_at": None, "wake_at": wake_at,
                "waiting_for": wait.get("kind"),
                "login": wait.get("login"), "reason": reason, "status_text": r["status_text"] or None, "last_url": r["last_url"] or None,
                "thumbnail": f"/api/browser/sessions/{r['tab']}/screenshot" if self.host.has_picture(r["tab"]) else None,
@@ -562,9 +661,12 @@ class Workers:
         return ((FINDER_NOTE if self.host.pay_split else "") + (PHONE_NOTE if self.host.phone_split else "")
                 + (BROWSER_NOTE if self.host.browser_split else ""))
 
-    def _brief(self, wid: str, task: str, kind: str, url: str, files: list[str], steps: int, minutes: int) -> str:
+    def _brief(self, wid: str, task: str, kind: str, url: str, files: list[str], started: dict[str, Any] | None = None) -> str:
         lines = [f"[Not from the user: you are a background job ({wid}) the main assistant started for the user. Nobody watches this run "
-                 "and nobody reads text you write: work with your tools until the job is finished, then call report. The job:]", task]
+                 "and nobody reads text you write: work with your tools until the job is finished, then call report. The job:]", task,
+                 NEWEST_NOTE]
+        if started:
+            lines.append(STARTED_BY_BRIEF.format(name=started["name"], prompt=started["prompt"]))
         if url and kind == tool_roles.CHECKOUT_KIND:   # owner answer 2026-11-19 (S7b): the cart address is never opened; the shop's home page is
             parts = urlsplit(url)
             lines.append(f"Start at: {parts.scheme}://{parts.netloc}/ (the shop's home page; the cart is reached by clicking the shop's own "
@@ -576,7 +678,9 @@ class Workers:
         if kind == tool_roles.CHECKOUT_KIND:
             lines.append(CHECKOUT_BRIEF + (BROWSER_NOTE if self.host.browser_split else ""))
         elif kind == "browser":
-            lines.append("Use your browser tools; this job has a browser tab of its own." + self._notes())
+            lines.append("Use your browser tools; this job has a browser tab of its own. On a long page read only what you need: "
+                         'browser_read(find="words") shows only the places with those words; browser_read(part=2) reads the next part of a '
+                         "page too long for one reading." + self._notes())
         elif kind == "research":
             lines.append("Look things up with web_search and web_fetch (the browser only for pages that need it) and read the sources; "
                          "put the addresses you used in details. This browser is not signed in to any site. When a step needs a "
@@ -589,13 +693,10 @@ class Workers:
                 "the real count and the list (report needs_input), then do them one after another. " if kind == tool_roles.PHONE_KIND else
                 "If the job does the same kind of step on many items (all / every / these N), find the items first, then call "
                 "request_task_permission once with the real count and the list, then do them one after another. ")
-        lines.append(many + "Work in order and "
-                     "keep track of what is done: when a stretch of work uses its budget and you were getting somewhere, a fresh budget "
-                     "follows by itself. Keep going until every item is done or something really stops you (a limit, a refusal, a check you "
-                     "cannot solve, an approval declined); do not stop to ask whether to continue. Show how far you are with "
-                     "job_progress(done, total, label) every 10-25 items.")
+        lines.append(many + LIST_RULES)
         lines.append(
-            f"Budget: about {steps} steps and {minutes} minutes. Finish by calling report(status, summary, details?, keep_tab?) once, as your last step:\n"
+            "Finish by calling report(status, summary, details?, keep_tab?) once, as your last step, only when the job is done, when you "
+            "need the user to go on, or when no permitted way is left:\n"
             "- done: the job is complete. summary: the result in the user's language, with facts (prices, times, numbers) copied exactly.\n"
             "- needs_input: you need the user: a login, a choice, a one-time code, or a step they must do on the page. A step the site requires "
             "before it goes on that your task forbids or does not mention is the user's choice: do not take it, and do not back out of the site's "
@@ -609,35 +710,33 @@ class Workers:
             "A human check on a page: you may try it yourself, at most twice (the page note says how); after that it is handed to the "
             "user by itself and your browser step waits: when it returns, follow its note (go on from the page, or go on without that "
             "site and say so in the report). Do not report for it.\n"
-            "- failed: something broke and you could not finish.\n"
             "keep_tab: true leaves the browser tab open for the user to look at. Approvals you ask for go to the user's phone and may take "
             "a while; if one is declined or not answered, report needs_input and name the step that waits. You cannot start other "
             "background jobs.")
         return "\n".join(lines)
 
-    async def delegate(self, args: dict[str, Any], *, by_app: bool = False) -> str:
+    async def start_job(self, args: dict[str, Any], *, by_app: bool = False) -> JobStart:
         """The `delegate` tool. `by_app`: the app itself starts the job (the hand-over of a final checkout step, tools/checkout_handover.py),
-        so the caller may be a job."""
+        so the caller may be a job. Raises only before the job runs; once it runs, a failure to show it is logged and the job's id still comes back."""
+        if not self.enabled:
+            return JobStart("", "Error: this copy runs no background jobs.")
         if current_worker.get() and not by_app:
-            return ("Error: you are a background job yourself and cannot start another. Do the work with your own tools, or call "
-                    "report(status='needs_input') if you need the user.")
+            return JobStart("", ("Error: you are a background job yourself and cannot start another. Do the work with your own tools, or call "
+                                 "report(status='needs_input') if you need the user."))
         task = str(args.get("task") or "").strip()
         if not task:
-            return "Error: task is required: describe the whole job so it can be done without asking (what, where, what result to bring back)."
+            return JobStart("", "Error: task is required: describe the whole job so it can be done without asking (what, where, what result to bring back).")
         kind = str(args.get("kind") or "general").strip().lower()
         if kind not in KINDS:
-            return f"Error: kind must be one of {', '.join(KINDS)}."
+            return JobStart("", f"Error: kind must be one of {', '.join(KINDS)}.")
         if kind in ("browser", tool_roles.CHECKOUT_KIND) and not self.host.browser:
-            return f"Error: this copy has no browser, so a {kind} job cannot run. Use kind research or general, or do it yourself."
+            return JobStart("", f"Error: this copy has no browser, so a {kind} job cannot run. Use kind research or general, or do it yourself.")
         if kind == tool_roles.PHONE_KIND:
             if not any(tool_roles.is_phone_tool(t.name) for t in self.host.tools()):
-                return "Error: this copy has no Android device set up, so a phone job cannot run. Tell the user the device is not set up."
+                return JobStart("", "Error: this copy has no Android device set up, so a phone job cannot run. Tell the user the device is not set up.")
             if (other := self._open_phone()) is not None:
-                return (f"Error: phone job {other} is still open. There is one device, so one phone job at a time: continue that job with "
-                        "worker_message (a correction, the user's answer) or resume instead of starting another.")
-        if (n := self.running_count()) >= self.limits.concurrent:
-            return (f"Error: {n} background jobs are running already (the most at once). Wait for one to report, or stop one with "
-                    "worker_stop, then try again.")
+                return JobStart("", (f"Error: phone job {other} is still open. There is one device, so one phone job at a time: continue that job with "
+                                     "worker_message (a correction, the user's answer) or resume instead of starting another."))
         url = str(args.get("url") or "").strip()
         if kind == tool_roles.PHONE_KIND:
             url = ""   # the device is the job's surface, there is no page to start on
@@ -645,22 +744,22 @@ class Workers:
             if re.match(r"^[\w.-]+\.[a-z]{2,}(/\S*)?$", url, re.I):
                 url = "https://" + url
             else:
-                return "Error: url must be a web address (https://...)."
+                return JobStart("", "Error: url must be a web address (https://...).")
         if kind == tool_roles.CHECKOUT_KIND:
             if not url:
-                return ("Error: a checkout job needs url: the shop's home page (it clicks to the cart itself). Write the whole assignment in task: the items "
-                        "with variants and quantities, the quoted total and currency, delivery and contact choices, the limits the user set.")
+                return JobStart("", ("Error: a checkout job needs url: the shop's home page (it clicks to the cart itself). Write the whole assignment in task: the items "
+                                     "with variants and quantities, the quoted total and currency, delivery and contact choices, the limits the user set."))
             if (other := self._open_checkout(host_of(url))) is not None:
-                return (f"Error: checkout job {other} for this shop is still open. A shop gets one checkout window at a time: continue that "
-                        "job with worker_message or resume instead of starting another (a new job is not a way to retry an unresolved order).")
+                return JobStart("", (f"Error: checkout job {other} for this shop is still open. A shop gets one checkout window at a time: continue that "
+                                     "job with worker_message or resume instead of starting another (a new job is not a way to retry an unresolved order)."))
         profile = str(args.get("profile") or "").strip()
         if profile and kind == "browser":   # another account on the same site: a browser job only (research is signed out, a checkout is the owner's)
             if not any(p["id"] == profile for p in self.store.browser_profiles()):
-                return "Error: there is no browser profile with this id. browser_profiles lists them; leave profile out for the default one."
+                return JobStart("", "Error: there is no browser profile with this id. browser_profiles lists them; leave profile out for the default one.")
         else:
             profile = ""
         files = [str(f).strip()[:200] for f in (args.get("files") or []) if str(f).strip()][:10] if isinstance(args.get("files"), list) else []
-        steps, minutes = self.limits.budget(kind, args.get("deadline_min"))
+        steps = self.limits.stretch(kind)
         parent = current_turn.get() or {}
         wid = "w" + secrets.token_hex(3)
         while self._row(wid) is not None:
@@ -671,29 +770,37 @@ class Workers:
             "INSERT INTO workers(id, kind, title, task, url, files, status, parent_task_id, parent_source, parent_cond, tab, created_at, "
             "updated_at, max_steps, deadline_at, minutes, token_cap) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (wid, kind, title, task[:8000], url, json.dumps(files, ensure_ascii=False), "running", parent.get("task_id"),
-             str(parent.get("source") or "chat"), str(parent.get("cond") or "")[:80], f"task:{wid}", now, now, steps, now + minutes * 60,
-             minutes, self.limits.tokens))
+             str(parent.get("source") or "chat"), str(parent.get("cond") or "")[:80], f"task:{wid}", now, now, steps, 0, 0, 0))
         if profile:
             self.store._run("UPDATE workers SET profile = ? WHERE id = ?", (profile, wid))
             self.host.bind_profile(f"task:{wid}", profile)
-        self._append(wid, 0, {"role": "user", "content": self._brief(wid, task, kind, url, files, steps, minutes)})
+        started = self._safe(lambda: self.host.started_by(str(parent.get("source") or "")), None)
+        self._append(wid, 0, {"role": "user", "content": self._brief(wid, task, kind, url, files, started)})
         try:
             self.host.on_delegate(str(parent.get("turn_id") or ""), wid)
         except Exception:  # noqa: BLE001 - without it the job's steps ask as usual
             log.exception("worker %s: could not pass on the task's permissions", wid)
-        self._prune()
         self._launch(wid, "")
-        await emit_ui({"type": "worker", "id": wid, "status": "running", "title": title})
-        if self.chat_views is not None and str(parent.get("source") or "chat") in ("chat", "api"):
-            # a job a chat asked for shows its tab (or the phone) in the chat from its start (chat_views.py); its first card follows
-            if kind == tool_roles.PHONE_KIND:
-                self.chat_views.open(PHONE_KEY, "phone", worker_id=wid)
-            elif kind in ("browser", tool_roles.CHECKOUT_KIND):
-                self.chat_views.open(f"task:{wid}", "browser", worker_id=wid)
+        try:   # the job runs from here on: what only shows it may fail without hiding that it started
+            self._prune()
+            await emit_ui({"type": "worker", "id": wid, "status": "running", "title": title})
+            if self.chat_views is not None and str(parent.get("source") or "chat") in ("chat", "api"):
+                # a job a chat asked for shows its tab (or the phone) in the chat from its start (chat_views.py); its first card follows
+                if kind == tool_roles.PHONE_KIND:
+                    self.chat_views.open(PHONE_KEY, "phone", worker_id=wid)
+                elif kind in ("browser", tool_roles.CHECKOUT_KIND):
+                    self.chat_views.open(f"task:{wid}", "browser", worker_id=wid)
+        except Exception:  # noqa: BLE001
+            log.exception("worker %s: started, but could not be shown", wid)
         where = "on the Android device" if kind == tool_roles.PHONE_KIND else "in a browser tab of its own"
-        return (f"Handed off; you will hear back when it is done. (job {wid}: {kind}, up to {steps} steps / {minutes} min, {where}.) "
-                "It runs on its own; its report comes back to you by itself as a handoff message. Do not check on it with workers_list "
-                "or worker_status now: tell the user in one short line that it is underway, and go on.")
+        return JobStart(wid, (f"Handed off; you will hear back when it is done. (job {wid}: {kind}, {where}.) "
+                              "It runs on its own; its report comes back to you by itself as a handoff message. Do not check on it with workers_list "
+                              "or worker_status now: tell the user in one short line that it is underway, and go on."))
+
+    async def delegate(self, args: dict[str, Any], *, by_app: bool = False) -> str:
+        """The `delegate` tool's answer (start_job). `by_app`: the app itself starts the job (tools/checkout_handover.py), so the caller
+        may be a job."""
+        return (await self.start_job(args, by_app=by_app)).text
 
     def job_kind(self, wid: str) -> str:
         r = self._row(wid)
@@ -724,47 +831,58 @@ class Workers:
     def _launch(self, wid: str, note: str) -> None:
         live = self._live.setdefault(wid, _Live())
         live.started_at = self._clock()
-        live.stop = live.timed_out = False
+        live.stop = False
         live.report, live.turn = None, None
-        live.chunk_progress = live.chunks = 0
+        live.chunk_progress = live.stretches = 0
+        live.go_on_mark = self._finished(wid)
         try:
             loop = asyncio.get_running_loop()
             live.task = loop.create_task(self._run(wid, note), context=contextvars.Context())
         except RuntimeError:
             live.task = None
 
-    def resume(self, wid: str, note: str = "", *, why: str = "", auto: bool = False, cut: Cut | None = None) -> tuple[bool, str]:
-        """Go on with a job that is not running: same transcript, same tab (a new one when it is gone), a fresh budget from here.
-        `cut`: an automatic pick-up of a cut job (its pick-up note in `why` says the tab; the cut count stays). Any other resume starts
-        the count again. (ok, "resumed" | "queued" | "running" | "limit" | "missing")."""
+    def _state_changed(self, wid: str) -> None:
+        try:
+            self.host.on_state(wid)
+        except Exception:  # noqa: BLE001 - the job's own record stands; a waiting run is settled again at the next start
+            log.exception("worker %s: on_state failed", wid)
+
+    def resume(self, wid: str, note: str = "", *, why: str = "", cut: Cut | None = None) -> tuple[bool, str]:
+        """Go on with a job that is not running: same transcript, same tab (a new one when it is gone), and its list's record (job_items)
+        in the note. `cut`: an automatic pick-up of a cut job (its pick-up note in `why` says the tab; the cut count stays). Any other
+        resume starts the count again. (ok, "resumed" | "running" | "missing")."""
         r = self._row(wid)
         if r is None:
             return False, "missing"
         live = self._live.get(wid)
         if r["status"] == "running" or (live and live.task and not live.task.done()):
             return False, "running"
-        if self.running_count() >= self.limits.concurrent:
-            if auto:
-                self._queue = [q for q in self._queue if q[0] != wid] + [(wid, why or note)]
-                return True, "queued"
-            return False, "limit"
-        steps, minutes = self.limits.budget(r["kind"])
-        now = self._clock()
         parts = [why or "You are resumed."]
+        if self.items.kept(wid):
+            parts.append(self.items.record_line(wid, self._items_total(wid)))
         if note.strip():
             parts.append(f"Message for you: {note.strip()}")
         if cut is None and r["last_url"] and not self.host.tab_open(r["tab"]):
             parts.append(f"Your browser tab was closed meanwhile; a new blank tab will open. Continue from the history above. Your last page "
                          f"was {r['last_url']}: if you need it, open that site's home page and get back to it through the site's own links.")
         if cut is None:   # a pick-up's note ends with its own tail (job_cuts.PICKUP_TAIL)
-            parts.append("Go on from where you stopped and finish with report.")
+            parts.append("Go on from where you stopped and finish with report when the job is done, you need the user, or no permitted way "
+                         "is left.")
+        steps = self.limits.stretch(r["kind"])
         self._update(wid, status="running", wait_on="", report="", error="", finished_at=None, auto_resume=0, keep_tab=0, question_id="",
-                     wake_at=0.0, cuts=r["cuts"] if cut is not None else 0, max_steps=r["steps"] + steps, deadline_at=now + minutes * 60, minutes=minutes,
-                     token_cap=r["input_tokens"] + r["output_tokens"] + self.limits.tokens)
-        self._queue = [q for q in self._queue if q[0] != wid]
+                     wake_at=0.0, cuts=r["cuts"] if cut is not None else 0, max_steps=r["steps"] + steps, deadline_at=0.0, minutes=0,
+                     token_cap=0)
         self._launch(wid, "[Not from the user: " + " ".join(parts) + "]")
         self._emit(wid)
         return True, "resumed"
+
+    def _over(self, wid: str) -> None:
+        """The job is over (done, failed or stopped; one waiting for the user is not): what was allowed for it ends at once. Called
+        again for the same job it changes nothing."""
+        try:
+            self.host.on_over(wid)
+        except Exception:  # noqa: BLE001 - the end of a job never breaks on it
+            log.exception("worker %s: on_over failed", wid)
 
     async def stop(self, wid: str) -> bool:
         r = self._row(wid)
@@ -772,9 +890,9 @@ class Workers:
             return False
         self._owner_words.pop(wid, None)
         live = self._live.get(wid)
-        self._queue = [q for q in self._queue if q[0] != wid]
         if live and live.task and not live.task.done():
             live.stop = True
+            self._over(wid)   # stopped: its permissions end now, not when its last step returns
             if live.turn is not None and not live.turn.done:
                 self.host.cancel_turn(live.turn)
             try:
@@ -785,6 +903,7 @@ class Workers:
         if r["status"] in ("done", "failed", "stopped"):
             return True
         self._update(wid, status="stopped", finished_at=self._clock(), wait_on="", keep_tab=0, wake_at=0.0, question_id="")
+        self._over(wid)
         self._emit(wid)
         try:
             self.host.on_end(wid, "stopped")
@@ -837,7 +956,7 @@ class Workers:
             wait = json.loads(r["wait_on"] or "{}")
             if wait.get("kind") == "login" and wait.get("login") == name:
                 ok, _ = self.resume(r["id"], why=f"The user saved the login {name!r}. If you are not on its sign-in page, open it, then call "
-                                                f"browser_login(name={name!r}).", auto=True)
+                                                f"browser_login(name={name!r}).")
                 if ok:
                     out.append(r["id"])
         return out
@@ -866,7 +985,7 @@ class Workers:
             ok, _ = self.resume(r["id"], why=lead + (f"The user handed the {what} back to you (they may have done a step on it themselves). "
                                                      + ("Look at the screen with android_look and go on. " if what == "phone"
                                                         else "Read the page with browser_read and go on. ")
-                                                     + "Handing it back approves no purchase."), auto=True)
+                                                     + "Handing it back approves no purchase."))
             woke = woke or ok
         if woke or not summary or self.host.turn_on(key):
             return
@@ -875,16 +994,6 @@ class Workers:
                                            f"{summary}")
         except Exception:  # noqa: BLE001 - the note is a courtesy; handing back never fails because of it
             log.exception("could not record a hand-back")
-
-    def _drain(self) -> None:
-        while self._queue and self.running_count() < self.limits.concurrent and not self._closing:
-            wid, why = self._queue.pop(0)
-            r = self._row(wid)
-            if r is not None and r["status"] in PAUSED:
-                if (json.loads(r["wait_on"] or "{}")).get("kind") == "cut":
-                    self._pickup(wid)
-                else:
-                    self.resume(wid, why=why, auto=True)
 
     # ------------------------------------------------------------------ running
     def _worker_tools(self, kind: str = "general") -> list[Tool]:
@@ -902,12 +1011,16 @@ class Workers:
         msgs, _ = digest_tool_results(msgs, target, keep_last=3)
         if request_tokens(msgs) <= target:
             return msgs
+        # the head (the brief) and every text note (relayed messages, resume notes, nudges) stay: the oldest other step goes first
         head, rest, dropped = msgs[:1], list(msgs[1:]), 0
         while len(rest) > 6 and request_tokens(head + rest) > target:
-            rest.pop(0)
+            k = next((i for i, m in enumerate(rest) if not _is_note(m) and m.get("role") != "tool"), None)
+            if k is None:
+                break
+            rest.pop(k)
             dropped += 1
-            while rest and rest[0].get("role") == "tool":
-                rest.pop(0)
+            while k < len(rest) and rest[k].get("role") == "tool":
+                rest.pop(k)
                 dropped += 1
         return [*head, {"role": "user", "content": f"[Not from the user: {dropped} earlier messages of this job were left out to save room.]"}, *rest]
 
@@ -923,21 +1036,19 @@ class Workers:
         rec: _Recorder | None = None
         held: tuple[float] | None = None
         busy = False   # the model was busy / unreachable (resume.is_outage): the job pauses and goes on by itself
+        stop_reason = ""   # set by Kelo itself when the job stops (the handoff says what it means: _handoff_text)
         try:
             while True:
                 r = self._row(wid)
                 if r is None or live.stop:
                     break
-                left, time_left = r["max_steps"] - r["steps"], r["deadline_at"] - self._clock()
-                spent = r["input_tokens"] + r["output_tokens"] >= r["token_cap"]
-                if left <= 0 or time_left <= 0 or spent:
-                    if live.chunk_progress >= CHUNK_PROGRESS and live.chunks < MAX_CHUNKS:
-                        self._next_chunk(wid, r, live)   # getting somewhere: a fresh budget, and on
+                left = r["max_steps"] - r["steps"]
+                if left <= 0:   # the stretch is used up: the loop check decides whether it goes on
+                    if live.chunk_progress >= CHUNK_PROGRESS:
+                        self._next_stretch(wid, r, live)   # it got somewhere: the next stretch, and on
                         continue
-                    if live.chunk_progress < CHUNK_PROGRESS:
-                        outcome = ("blocked", t(NO_PROGRESS), "", False)
-                    else:
-                        outcome = ("blocked", t(TOO_MANY_CHUNKS, n=live.chunks + 1), "", False)
+                    outcome = ("blocked", t(NO_PROGRESS), self._stop_details(wid, self._last_line(wid)), False)
+                    stop_reason = "no_progress"
                     break
                 rec = _Recorder(self, wid, self._next_seq(wid), live)
 
@@ -962,17 +1073,14 @@ class Workers:
                 self._update(wid, turn_id=turn.id, task_id=turn.task_id, segments=r["segments"] + 1)
                 self._adopt_cut(wid, turn)
                 self._emit(wid)
-                try:
-                    await asyncio.wait_for(asyncio.shield(turn.ended.wait()), max(1.0, time_left))
-                except asyncio.TimeoutError:
-                    live.timed_out = True
-                    self.host.cancel_turn(turn)
-                    await turn.ended.wait()
+                await turn.ended.wait()
                 used = int(rec.done.get("steps") or 0) if rec.done else rec.started
                 tin, tout = (int(rec.done.get("input_tokens") or 0), int(rec.done.get("output_tokens") or 0)) if rec.done else (0, 0)
                 r = self._row(wid) or r
                 self._update(wid, steps=r["steps"] + max(used, 1 if rec.started else 0), input_tokens=r["input_tokens"] + tin,
                              output_tokens=r["output_tokens"] + tout)
+                if rec.started:
+                    nudged = False   # the run did work: a later stop with no report is asked again, not taken as done
                 if self._closing:
                     return
                 if live.report is not None:
@@ -981,11 +1089,8 @@ class Workers:
                     break
                 if live.stop:
                     break
-                if live.timed_out:
-                    live.timed_out = False
-                    continue   # the time is up: the top of the loop goes on in a fresh stretch, or stops a job going nowhere
                 if rec.step_limit:
-                    continue   # the step count is used up: the top of the loop says so
+                    continue   # the stretch's steps are used up: the top of the loop checks it and goes on or stops
                 if turn.final_status == "failed" and getattr(turn, "limited", False):
                     held = (getattr(turn, "limit_reset", None) or 0.0,)   # the model's usage is used up: pause, go on after the reset
                     break
@@ -998,6 +1103,21 @@ class Workers:
                 if turn.final_status == "stopped":   # stopped from the agent screen (POST /api/tasks/{id}/stop)
                     live.stop = True
                     break
+                if self.items.kept(wid) and self.items.tally(wid, self._items_total(wid)).open:
+                    # a list with items left: a stop without report is not the end of it
+                    tl = self.items.tally(wid, self._items_total(wid))
+                    if tl.finished > live.go_on_mark:
+                        live.go_on_mark = tl.finished
+                        self._append(wid, self._next_seq(wid), {"role": "user", "content": GO_ON_NOTE.format(
+                            record=self.items.record_line(wid, self._items_total(wid)))})
+                        continue
+                    if nudged:   # asked once already and it stopped again with items left: no "done" from its words
+                        outcome = ("blocked", t(NO_PROGRESS), self._stop_details(wid, self._last_line(wid)), False)
+                        stop_reason = "no_progress"
+                        break
+                    nudged = True
+                    self._append(wid, self._next_seq(wid), {"role": "user", "content": NUDGE})
+                    continue
                 if nudged:   # it said it was done but never reported: its last words are the report
                     last = next((m.get("content") for m in reversed(self.transcript(wid))
                                  if m.get("role") == "assistant" and isinstance(m.get("content"), str) and m["content"].strip()), "")
@@ -1021,7 +1141,7 @@ class Workers:
             return
         if busy and outcome is None:
             outcome = ("failed", t("Stopped by an error: {error}", error=t("the AI model stayed unavailable for too long")), "", False)
-        await self._settle(wid, outcome, rec)
+        await self._settle(wid, outcome, rec, reason=stop_reason)
 
     def _adopt_cut(self, wid: str, turn: Any) -> None:
         """A picked-up run owns the unknown records of the run it was cut from (once: the cut then names none)."""
@@ -1035,21 +1155,29 @@ class Workers:
             log.exception("worker %s: could not move the unknown records of the cut run", wid)
         self._update(wid, cut=replace(cut, records=(), texts=()).to_json())
 
-    def _next_chunk(self, wid: str, r: dict[str, Any], live: _Live) -> None:
-        """The job made progress in the stretch that just used its budget: a fresh step / time / token budget, and a note to go on."""
-        steps, minutes = self.limits.budget(r["kind"])
-        now = self._clock()
-        live.chunks += 1
+    def _next_stretch(self, wid: str, r: dict[str, Any], live: _Live) -> None:
+        """The job got somewhere in the stretch that just ran out of steps: the next stretch starts, with the list's record when it keeps one
+        (STRETCH_NOTE). A job without a list gets no note: the boundary is invisible to it."""
+        live.stretches += 1
         live.chunk_progress = 0
-        self._update(wid, max_steps=r["steps"] + steps, deadline_at=now + minutes * 60, minutes=minutes,
-                     token_cap=r["input_tokens"] + r["output_tokens"] + self.limits.tokens)
-        done = self.progress_of(wid)
-        so_far = f"{done[0]} of {done[1]} items done" if done else f"stretch {live.chunks + 1}"
-        self._append(wid, self._next_seq(wid), {"role": "user", "content": CHUNK_NOTE.format(done=so_far)})
-        log.info("worker %s: a fresh budget for stretch %d (%s)", wid, live.chunks + 1, so_far)
+        self._update(wid, max_steps=r["steps"] + self.limits.stretch(r["kind"]))
+        if self.items.kept(wid):
+            self._append(wid, self._next_seq(wid), {"role": "user", "content": STRETCH_NOTE.format(
+                record=self.items.record_line(wid, self._items_total(wid)))})
+        log.info("worker %s: stretch %d begins", wid, live.stretches + 1)
         self._emit(wid)
 
+    def _last_line(self, wid: str) -> str:
+        """The text of the job's newest card line (its last step), "" when there is none."""
+        r = self._row(wid) or {}
+        lines = [x for x in json.loads(r.get("lines") or "[]") if x.get("text")]
+        return str(lines[-1]["text"]) if lines else ""
+
     def progress_of(self, wid: str) -> tuple[int, int] | None:
+        """(done, total) of the job: the server's record of its list when it keeps one, else what the model told (host.progress)."""
+        total = self._items_total(wid)
+        if total > 0 and self.items.kept(wid):
+            return (self.items.tally(wid, total).finished, total)
         try:
             got = self.host.progress(wid)
         except Exception:  # noqa: BLE001
@@ -1064,7 +1192,6 @@ class Workers:
         self._update(wid, status="interrupted", error=line, auto_resume=0, keep_tab=1,
                      wait_on=json.dumps({"kind": "model_limit", "until": until or self._clock() + LIMIT_RETRY, "noted": False}))
         self._emit(wid)
-        self._drain()
 
     def _hold_for_busy(self, wid: str) -> bool:
         """The model was busy or unreachable: pause the job as it is and go on by itself after a wait that grows (resume.next_wait:
@@ -1085,7 +1212,6 @@ class Workers:
                      auto_resume=0, keep_tab=1,
                      wait_on=json.dumps({"kind": "model_busy", "until": until, "n": n + 1, "since": since}))
         self._emit(wid)
-        self._drain()
         return True
 
     def wake_tick(self, now: float | None = None) -> list[str]:
@@ -1101,7 +1227,6 @@ class Workers:
                     wid,
                     note=note_text,
                     why=note_text,
-                    auto=True,
                 )
                 if ok:
                     out.append(wid)
@@ -1122,8 +1247,7 @@ class Workers:
             except ValueError:
                 continue
             if wait.get("kind") == "model_busy" and float(wait.get("until") or 0) <= now:
-                ok, _ = self.resume(r["id"], why="The AI model was busy and you were paused for a while; go on from where you were.",
-                                    auto=True)
+                ok, _ = self.resume(r["id"], why="The AI model was busy and you were paused for a while; go on from where you were.")
                 if ok:
                     out.append(r["id"])
         for r in self.store._all("SELECT * FROM workers WHERE status = 'interrupted' AND wait_on LIKE '%cut%'"):
@@ -1145,7 +1269,7 @@ class Workers:
                 wait["until"] = later
                 self._update(r["id"], wait_on=json.dumps(wait))
             if float(wait.get("until") or 0) <= now:
-                ok, _ = self.resume(r["id"], why="The AI model's usage limit was used up and you were paused; it has reset now.", auto=True)
+                ok, _ = self.resume(r["id"], why="The AI model's usage limit was used up and you were paused; it has reset now.")
                 if ok:
                     out.append(r["id"])
             elif not wait.get("noted") and self.host.limit_notice(dict(r), float(wait["until"])):
@@ -1162,13 +1286,13 @@ class Workers:
         now = self._clock()
         if outcome is None or live.stop:
             self._update(wid, status="stopped", finished_at=now, wait_on="", keep_tab=0)
+            self._over(wid)
             self._emit(wid)
             try:
                 self.host.on_end(wid, "stopped")
             except Exception:  # noqa: BLE001
                 log.exception("worker %s: on_end failed", wid)
             await self._retire(r["tab"])
-            self._drain()
             return
         status, summary, details, keep = outcome
         wait: dict[str, Any] = {}
@@ -1196,6 +1320,8 @@ class Workers:
             else:
                 wait = {"kind": "user"}
         report = {"status": status, "summary": summary.strip()[:4000], "details": (details or "").strip()[:8000], "keep_tab": keep, "at": now}
+        if note := self.items.report_note(wid):   # steps that went through after the list's last record are not in its counts (job_items)
+            report["details"] = "\n\n".join(x for x in (report["details"], note) if x)
         if wake_at > 0:
             report["wake_at"] = wake_at
             if live.report and live.report.get("retry_after_min"):
@@ -1216,10 +1342,11 @@ class Workers:
                      wake_at=wake_at, finished_at=now if status in ("done", "failed") else None,
                      question_id=new_question_id() if status == "needs_input" or (status == "blocked" and wake_at <= 0) else "",
                      report_owed_at=now)
+        if status in ("done", "failed"):
+            self._over(wid)   # a job waiting for the user (needs_input, blocked) is not over: it keeps what it was allowed
         self._emit(wid)
         if status in ("done", "failed") and not keep:
             await self._retire(r["tab"])
-        self._drain()
         await self.hand_report(wid)
 
     def report_key(self, r: dict[str, Any]) -> str:
@@ -1274,10 +1401,13 @@ class Workers:
         return next((v for v in views.items() if v.worker_id == wid), None)
 
     def _handoff_text(self, r: dict[str, Any], rep: dict[str, Any], wait: dict[str, Any]) -> str:
+        started = self._safe(lambda: self.host.started_by(str(r.get("parent_source") or "")), None)
         lines = [HANDOFF_MARK, f"The background job {r['id']} (\"{r['title']}\", {r['kind']}) that you started with delegate reported: "
                  f"{rep['status']}.", f"Summary: {rep['summary'] or '-'}"]
         if rep["details"]:
             lines.append(f"Details: {rep['details']}")
+        if self.items.kept(r["id"]):   # every name the server recorded (job_items), no cut
+            lines.extend(self.items.report_lines(r["id"], self._items_total(r["id"])))
         if rep.get("products"):
             lines.append("Products this job saw on the sellers' own pages (offer only these, by id):")
             for pid in rep["products"]:
@@ -1305,6 +1435,9 @@ class Workers:
                 lines.append(f"Its tab or the phone is still shown in the chat. When the owner no longer needs to see it, call chat_view(action='close', target='{target}', reason='done'); keep it if the owner asked to see it.")
             elif st in ("needs_input", "blocked"):
                 lines.append("Its tab or the phone stays shown in the chat for the owner to act in; do not close it now.")
+        if st != "done":
+            lines.append("Ask the owner only for the one thing the job waits for, if any. Never ask them to say a word to continue or to "
+                         "repeat the request: once that is settled the job goes on with the rest by itself.")
         if st == "done":
             lines.append("Pass the result on to the user.")
         elif st == "needs_input":
@@ -1328,6 +1461,9 @@ class Workers:
                 if rep.get("reason") == "cut_loop":
                     lines.append("It stopped by itself after being cut off at the same step again and again. Tell the user in a few lines "
                                  "what it did (the details above), where it stopped and why.")
+                elif rep.get("reason") == "no_progress":
+                    lines.append("It stopped by itself: its last steps repeated without getting anywhere. Tell the user in a few lines what "
+                                 "it did (the details and items above), where it stopped and why; resume goes on with the rest when they want.")
                 site = registrable(urlsplit(str(r.get("last_url") or "")).hostname or "") if r.get("last_url") else ""
                 if not site:
                     site = "the site"
@@ -1336,7 +1472,8 @@ class Workers:
                 elif rep.get("reason") in ("site_refused", "sign_in", "human_check"):
                     lines.append(
                         f"Tell the user in one or two lines that {site} did not let Kelo's browser in, so nothing was found or bought there, "
-                        f"and the next step: take over the browser (the live view) to sign in or get past it, or save that site's login; the job "
+                        f"and the next step: take over the browser (the live view) to sign in or get past it, or save that site's login, or tell Kelo to try again "
+                        f"(call browser_try_site_again first when they do); the job "
                         f"goes on by itself when they hand the browser back. If no other seller could be opened either, give only the refusal and "
                         f"the sign-in path, no prices. Never show prices, stock or links from a text search, not even as information."
                     )
@@ -1349,7 +1486,9 @@ class Workers:
         else:
             lines.append("Say that it stopped, why, and how far it got (the counts above are the server's own record: use them; never "
                          "guess that something was not done).")
-        quiet = r["parent_source"] not in ("chat", "api") and st == "done"
+        quiet = r["parent_source"] not in ("chat", "api") and st == "done" and not started
+        if started:
+            lines.append(STARTED_BY_HANDOFF.format(name=started["name"], prompt=started["prompt"]))
         lines.append("Answer briefly in the user's language. Do not start a new job for the same thing; use resume or worker_message."
                      + (f" This came from a run the user is not watching: if nothing here is worth telling them, reply exactly NO_REPLY." if quiet else ""))
         return "\n".join(lines)
@@ -1401,15 +1540,13 @@ class Workers:
     async def stop_all(self) -> int:
         """Every job that is running, waiting for the user or interrupted is stopped the way `stop` does it (its turn cancelled, its
         tab retired), and nothing queued goes on by itself. Returns how many were stopped. The rows are deleted afterwards."""
-        self._queue.clear()
         ids = [r["id"] for r in self.store._all("SELECT id FROM workers WHERE status IN ('running', 'needs_input', 'blocked', 'interrupted')")]
         ids += [wid for wid, live in self._live.items() if live.task is not None and not live.task.done() and wid not in ids]
         await asyncio.gather(*(self.stop(wid) for wid in ids), return_exceptions=True)
         return len(ids)
 
     def forget(self) -> None:
-        """After the tables were emptied: drop what memory still holds of jobs that are over (and anything queued since)."""
-        self._queue.clear()
+        """After the tables were emptied: drop what memory still holds of jobs that are over."""
         self._live = {wid: live for wid, live in self._live.items() if live.task is not None and not live.task.done()}
 
     # ------------------------------------------------------------------ start-up and shut-down
@@ -1428,10 +1565,10 @@ class Workers:
                 wait = json.loads(r["wait_on"] or "{}")
                 if wait.get("kind") == "cut":
                     if float(wait.get("until") or 0) > now or not self._pickup(r["id"]):
-                        continue   # the wait is not over (limit_tick picks it up), or no slot: _drain does
+                        continue   # the wait is not over (limit_tick picks it up)
                     resumed.append(r["id"])
                     continue
-                ok, _ = self.resume(r["id"], why="The server restarted while you were working.", auto=True)
+                ok, _ = self.resume(r["id"], why="The server restarted while you were working.")
                 if ok:
                     resumed.append(r["id"])
         return resumed
@@ -1469,9 +1606,7 @@ class Workers:
         where = ""
         if cut is not None and cut.step is not None:
             where = tool_labels.label(cut.step.tool) + (f" · {host_of(cut.url)}" if cut.url else "")
-        lines = [str(x.get("text") or "") for x in json.loads(r.get("lines") or "[]") if x.get("text")]
-        details = "\n".join(([t(AT_LINE, step=where)] if where else [])
-                            + ([t(DONE_LINE, steps=", ".join(lines))] if lines else [t(NOTHING_DONE)]))
+        details = self._stop_details(wid, where)
         try:
             asyncio.get_running_loop()
         except RuntimeError:   # no loop (a start outside the server): the row says it, the report goes on at the next settle
@@ -1481,6 +1616,24 @@ class Workers:
             return
         asyncio.ensure_future(self._settle(wid, ("blocked", text, details, False), None, reason="cut_loop"))
 
+    def _stop_details(self, wid: str, at: str = "") -> str:
+        """What a stopped job did, for its report: where it stopped (`at`), and the steps it made (its card lines) or that it made none."""
+        r = self._row(wid) or {}
+        lines = [str(x.get("text") or "") for x in json.loads(r.get("lines") or "[]") if x.get("text")]
+        return "\n".join(([t(AT_LINE, step=at)] if at else [])
+                          + ([t(DONE_LINE, steps=", ".join(lines))] if lines else [t(NOTHING_DONE)]))
+
+    def _last_action(self, wid: str) -> int | None:
+        """The newest step of this job that went through (done_once's ledger, state done) and is not yet the evidence of an item:
+        kept with the item recorded done. None when there is none, or the ledger is not there."""
+        try:
+            rows = self.store._all("SELECT a.id AS id FROM actions a JOIN tasks k ON k.id = a.task_id WHERE k.worker_id = ? AND a.state = 'done' "
+                                   "AND a.id NOT IN (SELECT action_id FROM job_items WHERE worker_id = ? AND action_id IS NOT NULL) "
+                                   "ORDER BY a.id DESC LIMIT 1", (wid, wid))
+        except Exception:  # noqa: BLE001 - the record goes on without the evidence
+            return None
+        return int(rows[0]["id"]) if rows else None
+
     def _pickup(self, wid: str) -> bool:
         """Go on with a cut job: the pick-up note says what happened and what to check first (job_cuts.pickup_note)."""
         r = self._row(wid)
@@ -1488,7 +1641,7 @@ class Workers:
             return False
         cut = Cut.of(r["cut"] or "")
         why = pickup_note(cut) if cut is not None else "The server restarted while you were working."
-        ok, how = self.resume(wid, why=why, auto=True, cut=cut)
+        ok, how = self.resume(wid, why=why, cut=cut)
         if ok and how == "resumed":
             self._update(wid, pickups=int(r["pickups"] or 0) + 1, picked_up_at=self._clock())
             self._note_line(wid, t(BROWSER_PICKED_UP_LINE if cut is not None and cut.why == "browser" else PICKED_UP_LINE))
@@ -1539,25 +1692,52 @@ class Workers:
             live = self._live.get(wid) if wid else None
             if live is None:
                 return "Error: job_progress is only for background jobs."
-            try:
-                done, total = int(args.get("done")), int(args.get("total") or 0)
-            except (TypeError, ValueError):
-                return "Error: done and total must be whole numbers."
-            if done < 0 or total < 0:
-                return "Error: done and total cannot be negative."
+            if args.get("total") is not None:
+                try:
+                    total = int(args["total"])
+                except (TypeError, ValueError):
+                    return "Error: total must be a whole number (0 if unknown)."
+                if total < 0:
+                    return "Error: total cannot be negative."
+                self._update(wid, items_total=total)
+            items = args.get("items")
+            if items is not None and not isinstance(items, list):
+                return "Error: items must be a list."
+            lines = self.items.record(wid, [dict(i) for i in (items or []) if isinstance(i, dict)], lambda: self._last_action(wid))
+            if self.items.kept(wid):
+                total_now = self._items_total(wid)
+                tl = self.items.tally(wid, total_now)
+                shown = f"{tl.finished:,} / {total_now:,}" if total_now else f"{tl.finished:,}"
+            else:
+                try:
+                    done = int(args["done"]) if args.get("done") is not None else None
+                except (TypeError, ValueError):
+                    return "Error: done must be a whole number."
+                shown = "" if done is None else f"{done:,}"
             label = " ".join(str(args.get("label") or "").split())
-            live.progress = (f"{done:,} / {total:,}" if total else f"{done:,}") + (f" · {label}" if label else "")
-            live.progress = live.progress[:80]
+            live.progress = ((shown + (f" · {label}" if label and shown else label)) if (shown or label) else "")[:80]
             self._update(wid, status_text=live.progress)
             self._emit(wid)
-            return "Progress shown. Go on with the work."
+            record = self.items.record_line(wid, self._items_total(wid)) if self.items.kept(wid) else ""
+            return " ".join([*lines, *([record] if record else [])]) + " Go on with the next item." if (lines or record) else \
+                "Progress shown. Go on with the work."
 
-        return Tool("job_progress", "Show the user how far this job is (item-by-item work over many items): done of total and what is being "
-                    "done, e.g. done=300, total=1545, label='deleting comments'. Call it about every 10-25 items, not after each one; "
-                    "it costs no step of the work.",
-                    {"type": "object", "properties": {"done": {"type": "integer"}, "total": {"type": "integer", "description": "0 if unknown"},
-                                                      "label": {"type": "string", "description": "a few words, in the user's language"}},
-                     "required": ["done", "total"]}, job_progress)
+        return Tool("job_progress", "Keep this job's list and show the user how far it is. total: how many items the whole list has, once you "
+                    "know it (0 if unknown); give it again if it turns out different. items: the items you just finished, each with state done "
+                    "(only when the site showed that it went through), skipped (with why in note, for example already done before) or later "
+                    "(you must come back to it, with why); name each the way the list shows it and give link (its address in your reading) "
+                    "when it has one. The server keeps this record for the job across restarts and resumes; an item recorded done stays done. "
+                    "label: what is being done, a few words in the user's language.",
+                    {"type": "object", "properties": {
+                        "total": {"type": "integer", "description": "items in the whole list; 0 if unknown"},
+                        "items": {"type": "array", "items": {"type": "object", "properties": {
+                            "name": {"type": "string"}, "state": {"type": "string", "enum": ["done", "skipped", "later"]},
+                            "note": {"type": "string", "description": "skipped or later: why, in a few words"},
+                            "link": {"type": "string", "description": "the item's own address as your reading shows it, if any"}},
+                            "required": ["name", "state"]}},
+                        "label": {"type": "string", "description": "a few words, in the user's language"},
+                        "done": {"type": "integer", "description": "only when you keep no items list: how many are done"}},
+                     "required": []}, job_progress)
 
     def report_tool(self) -> Tool:
         async def report(args: dict[str, Any]) -> str:
@@ -1571,6 +1751,16 @@ class Workers:
                 return f"Error: status must be one of {', '.join(REPORT_STATUSES)}."
             if not summary:
                 return "Error: summary is required: say in a few sentences what came of the job, in the user's language."
+            if self.items.kept(wid):   # the report gate: a job with items left is not done, and needs a reason to stop short
+                tl = self.items.tally(wid, self._items_total(wid))
+                if tl.open:
+                    later = [r["name"] for r in self.items.rows(wid) if r["state"] == "later"]
+                    words = {"finished": tl.finished, "total": tl.total or "?", "left": tl.left,
+                             "later": f'; left for later: {", ".join(chr(34) + n + chr(34) for n in later)}' if later else ""}
+                    if status == "done":
+                        raise ToolStopped(DONE_TOO_EARLY_NOTE.format(**words))
+                    if args.get("reason") not in REPORT_REASONS and args.get("need") not in REPORT_NEEDS:
+                        raise ToolStopped(REPORT_TOO_EARLY_NOTE.format(**words))
             raw = args.get("products")
             if raw not in (None, []):
                 kept, left = verify(raw if isinstance(raw, list) else [], pages_read(self.transcript(wid)), wid)
@@ -1596,8 +1786,8 @@ class Workers:
                 live.report["retry_after_min"] = retry_after_min
             return "Report received. Stop here."
 
-        return Tool("report", "End this background job and send its outcome to the main assistant, once, as your last step. status: done, "
-                    "needs_input (you need the user), blocked (a hard stop), failed.",
+        return Tool("report", "End this background job and send its outcome to the main assistant, once, as your last step: done (the job is "
+                    "complete), needs_input (you need the user to go on), blocked (no permitted way is left).",
                     {"type": "object", "properties": {"status": {"type": "string", "enum": list(REPORT_STATUSES)},
                                                       "summary": {"type": "string", "description": "the outcome in the user's language, facts exact"},
                                                       "details": {"type": "string", "description": "longer findings, optional"},
@@ -1608,7 +1798,7 @@ class Workers:
                                                                "description": "needs_input: what you need from the user. site_data_reset = the site "
                                                                               "keeps refusing you and clearing its cookies and site data, then retrying, may help"},
                                                       "products": {"type": "array", "description": "products found, each from its own page you opened in this job: name, url (that page), price (as the page shows it), sale_price (only a real reduced price the page shows), image_url (a direct https picture address from the page), availability ('in_stock' only when the product page indicates it can be added to the cart or purchased now)", "items": {"type": "object", "properties": {"name": {"type": "string"}, "url": {"type": "string"}, "price": {"type": "string"}, "sale_price": {"type": "string"}, "image_url": {"type": "string"}, "availability": {"type": "string", "enum": ["in_stock"]}}, "required": ["name", "url", "price", "availability"]}},
-                                                      "reason": {"type": "string", "enum": list(REPORT_REASONS), "description": "blocked or needs_input: what stopped you. site_refused = a block or access-denied page, or the site says it does not allow assistants; sign_in = the site needs the user's sign-in and no saved login works; human_check = a check you could not pass; not_available = the site does not have or sell it; site_error = the site is down or fails"},
+                                                      "reason": {"type": "string", "enum": list(REPORT_REASONS), "description": "blocked or needs_input: what stopped you. site_refused = a block or access-denied page, or the site says it does not allow assistants; sign_in = the site needs the user's sign-in and no saved login works; human_check = a check you could not pass; not_available = the site does not have or sell it; site_error = the site is down or fails; site_limit = the site limits how many or how often; owner_decision = a choice, answer or payment only the user can decide"},
                                                       "retry_after_min": {"type": "integer", "description": "blocked: minutes to wait before retrying once (5-30), only when a service asked you to slow down; never for a site that refused you"}},
                      "required": ["status", "summary"]}, report, ends_turn=True)
 
@@ -1619,7 +1809,7 @@ class Workers:
         def line(w: dict[str, Any]) -> str:
             ago = max(0, int((self._clock() - (w["updated_at"] or 0)) // 60))
             wait = f"; waiting for {w['waiting_for']}" + (f" {w['login']!r}" if w.get("login") else "") if w.get("waiting_for") else ""
-            return f"- {w['id']} · {w['status']} · {w['kind']} · {w['title']} · {w['steps']}/{w['max_steps']} steps · updated {ago} min ago{wait}"
+            return f"- {w['id']} · {w['status']} · {w['kind']} · {w['title']} · {w['steps']} steps · updated {ago} min ago{wait}"
 
         async def workers_list(args: dict[str, Any]) -> str:
             items = self.list(20)
@@ -1665,9 +1855,7 @@ class Workers:
                                  "that you passed it on.",
                     "resumed": "The job was not running; it goes on now with your message. Its report comes back to you by itself: tell the owner "
                                "in one short line that you passed it on, and promise nothing about the result.",
-                    "queued": "The job goes on with your message as soon as a slot is free; tell the owner that in one short line.",
-                    "missing": "Error: no such job.",
-                    "limit": "Error: too many jobs are running to start this one again now.", "running": "Error: the job is busy; try again."}.get(how, how)
+                    "missing": "Error: no such job.", "running": "Error: the job is busy; try again."}.get(how, how)
 
         async def worker_stop(args: dict[str, Any]) -> str:
             return "Stopped." if await self.stop(str(args.get("id") or args.get("worker_id") or "")) else "Error: no such job."
@@ -1675,28 +1863,30 @@ class Workers:
         async def resume(args: dict[str, Any]) -> str:
             ok, how = self.resume(str(args.get("worker_id") or args.get("id") or ""), str(args.get("note") or ""), why="The main assistant resumed you.")
             return {"resumed": "The job goes on from where it stopped; its report comes back to you by itself.", "missing": "Error: no such job.",
-                    "running": "Error: that job is running already.", "limit": "Error: too many jobs are running; wait for one to report."}[how]
+                    "running": "Error: that job is running already."}[how]
 
         wid_prop = {"id": {"type": "string", "description": "the job id"}}
         return [
             Tool("delegate", "Hand work to a background job and return at once; tell the user in one line that it started. Kind browser: "
                  "anything done on a website (you do not click or type on websites yourself), research: reading many sources. The job cannot "
-                 "read this chat or your memory: put everything it needs in task, including the "
-                 "user's own choices and saved preferences that apply (sizes, colors, options, address; from your memory files). Its report "
+                 "read this chat or your memory: put everything it needs in task: how the user wants it done, every instruction of the "
+                 "request that belongs to the job's part (what to record and where, what to report, the rules the user set), their choices and "
+                 "saved preferences (sizes, options, address), the limits they set and no others. Its report "
                  "comes back by itself. Only kind checkout can pay: for a purchase, booking or payment use it with url = the shop's home page "
                  "and a self-contained task (items, variants, quantities, total, delivery, limits). Only kind phone drives "
                  "the Android device (you have no phone tools): task = app, goal, choices made, limits, where to stop; one at a time.",
                  {"type": "object", "properties": {"task": {"type": "string"}, "kind": {"type": "string", "enum": list(KINDS)},
                                                    "url": {"type": "string", "description": "where to start: the site's home page, or the exact address the user gave (the job goes on by clicking)"},
                                                    "files": {"type": "array", "items": {"type": "string"}, "description": "your files to use"},
-                                                   "profile": {"type": "string", "description": "a browser_profiles id"},
-                                                   "deadline_min": {"type": "integer"}}, "required": ["task"]}, delegate),
+                                                   "profile": {"type": "string", "description": "a browser_profiles id"}}, "required": ["task"]}, delegate),
             Tool("workers_list", "List your background jobs with their status, when the user asks about them.",
                  {"type": "object", "properties": {}}, workers_list, read_only=True),
             Tool("worker_status", "One background job: its status, report and last steps.", {"type": "object", "properties": wid_prop, "required": ["id"]},
                  worker_status, read_only=True),
             Tool("worker_message", "Tell a background job something: an update or correction (send everything about the same work to the "
-                 "same job), or the answer to its question: pass the question's id as answer_to. A stopped job goes on with it.",
+                 "same job), or the answer to its question: pass the question's id as answer_to. The job keeps its assignment, history "
+                 "and finished items, so never hand it the work again from the start; in an update write only what changed, or what "
+                 "comes next: everything else it was told still holds, and it follows the newest. A stopped job goes on with it.",
                  {"type": "object", "properties": {**wid_prop, "text": {"type": "string"},
                                                    "answer_to": {"type": "string", "description": "the id (q_...) of the job's open question this text answers; "
                                                                  "leave out for an update"}}, "required": ["id", "text"]}, worker_message),
@@ -1704,7 +1894,7 @@ class Workers:
                  {"type": "object", "properties": wid_prop, "required": ["id"]}, worker_stop),
             Tool("resume", "Let a stopped background job go on from where it stopped (same tab and history).",
                  {"type": "object", "properties": {"worker_id": {"type": "string"},
-                                                   "note": {"type": "string", "description": "what changed, or the user's answer"}},
+                                                   "note": {"type": "string", "description": "only what changed, or what comes next (everything else the job was told still holds); not the work again from the start (the job keeps its history and finished items); or the user's answer"}},
                   "required": ["worker_id"]}, resume),
         ]
 
@@ -1714,7 +1904,7 @@ def worker_routes(app: FastAPI, workers: Workers, auth: Callable[..., Any]) -> N
 
     @app.get("/api/workers", dependencies=[Depends(auth)])
     async def list_workers(limit: int = 50, status: str | None = None, parent_task_id: int | None = None) -> dict[str, Any]:
-        return {"items": workers.list(limit, status, parent_task_id), "running": workers.running_count(), "limit": workers.limits.concurrent}
+        return {"items": workers.list(limit, status, parent_task_id), "running": workers.running_count(), "limit": 0}   # 0: no cap
 
     @app.get("/api/workers/{wid}", dependencies=[Depends(auth)])
     async def get_worker(wid: str) -> dict[str, Any]:
@@ -1727,9 +1917,7 @@ def worker_routes(app: FastAPI, workers: Workers, auth: Callable[..., Any]) -> N
     async def resume_worker(wid: str, body: ResumeIn | None = None) -> dict[str, Any]:
         ok, how = workers.resume(wid, body.note if body else "", why="The user resumed you from the app.")
         if not ok:
-            raise HTTPException({"missing": 404, "running": 409, "limit": 429}.get(how, 409),
-                                {"missing": "no such job", "running": "this job is running already",
-                                 "limit": "too many jobs are running; wait for one to finish"}.get(how, how))
+            raise HTTPException({"missing": 404, "running": 409}.get(how, 409), {"missing": "no such job", "running": "this job is running already"}.get(how, how))
         return {"ok": True, "worker": workers.get(wid)}
 
     @app.post("/api/workers/{wid}/stop", dependencies=[Depends(auth)])
@@ -1744,5 +1932,5 @@ def worker_routes(app: FastAPI, workers: Workers, auth: Callable[..., Any]) -> N
         text = await check(body.text, body.secrets) if check is not None else body.text
         ok, how = workers.message(wid, text, owner_text=text)   # the owner typed it: their own words
         if not ok:
-            raise HTTPException({"missing": 404, "running": 409, "limit": 429}.get(how, 409), how)
+            raise HTTPException({"missing": 404, "running": 409}.get(how, 409), how)
         return {"ok": True, "delivered": how, "worker": workers.get(wid)}

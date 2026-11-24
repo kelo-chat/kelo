@@ -34,6 +34,7 @@
     <string name="device_send_now">Şimdi gönder</string>
     <string name="device_sending">Gönderiliyor…</string>
     <string name="device_send_failed">Gönderilemedi. Birazdan tekrar deneyeceğim.</string>
+    <string name="device_send_too_large">Tek seferde göndermek için çok büyük. Kelo sunucusu güncel değilse güncelleyin.</string>
     <string name="device_off_failed">Kapatıldı. Sunucuda kalanlar bir sonraki bağlantıda silinir.</string>
     <string name="device_denied">İzin kapalı. Bunu açmak için Ayarlar\'dan izin ver.</string>
     <string name="device_open_settings">Ayarlar\'ı aç</string>

@@ -18,9 +18,10 @@ import json
 import logging
 import unicodedata
 from dataclasses import dataclass, field
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
+from .i18n import N_, t
 from .reflection import find_quote
 from .run_blocks import Block
 
@@ -167,6 +168,98 @@ class Closer:
             text = report[:TEXT_MAX] if report and report != NO_REPLY else ""
             return Decision(True, text, by="guard")
         return decision
+
+
+# ------------------------------------------------------------------------------------------------ a run that handed its work on
+HANDED_LINE = N_("Background job")   # the run's history line while its work goes on in a job (the same words as task_permission.HANDED_LABEL)
+STOPPED_LINE = N_("Stopped")
+
+
+class HandedRuns:
+    """A scheduled run whose working phase handed work to background jobs is not closed when the phase ends: the jobs carry the work,
+    and their own reports reach the owner through the job hand-off (workers.py). The run's row keeps the held result with the jobs'
+    ids (held_result["jobs"]; a restart keeps it, schedules.py start-up leaves held rows alone) and its line says the work goes on in a
+    background job. When the jobs change (workers.on_state) the row follows them:
+      any job working            the row stays running, line HANDED_LINE
+      else any job waiting       the row stays running, line = that job's summary (what it waits for); no failure, no try again
+      else all over              the row is finished: failed when a job failed (error = its summary), else stopped when a job was
+                                 stopped or is gone, else done (result = the jobs' summaries); record_run and after_run as for any
+                                 run (the failure streak, the one automatic try of a failed regular run, owner 2026-11-20 D1)
+    The closing request is never asked for such a run: nothing it could say about unfinished work would be true while a job works.
+    `standing(wid)` -> workers.JobStanding; `on_finished(out)` gets {"schedule_id", "status", "off", "planned"} after a row is finished."""
+
+    def __init__(self, schedules: Any, standing: Callable[[str], Any], on_finished: Callable[[dict[str, Any]], None] = lambda _o: None,
+                 jobs_of: Callable[[int], list[str]] = lambda _t: []) -> None:
+        self.schedules, self.standing, self.on_finished, self.jobs_of = schedules, standing, on_finished, jobs_of
+
+    def wait(self, run_id: int, held: dict[str, Any], jobs: list[str]) -> None:
+        """The working phase ended after handing work to `jobs`. `held`: what run_schedule would hold for the closing phase, plus
+        "retry_kind". Settled at once when the jobs are already over."""
+        self.schedules.hold_result(run_id, {**held, "jobs": list(jobs)})
+        self.schedules.set_run_line(run_id, t(HANDED_LINE))
+        self.update(run_id)
+
+    def job_changed(self, wid: str) -> None:
+        runs = self.runs_of(wid)
+        for run_id in runs:
+            self.update(run_id)
+        if not runs:
+            self.reopen(wid)
+
+    def reopen(self, wid: str) -> None:
+        """A job of a run that ended failed goes on again (the owner resumed it) before the run's one try again started: the job is
+        that try. The pending try is dropped (take_retry) and the run waits for its jobs again as the try (retry_kind "failed": a second
+        failure counts nothing more and plans nothing, schedules.after_run)."""
+        s = self.standing(wid)
+        if s.state == "over" or not s.task_id:
+            return
+        got = self.schedules.failed_run_with_try(s.task_id)
+        if got is None:
+            return
+        self.schedules.take_retry(int(got["schedule_id"]))
+        self.schedules.reopen_run(int(got["id"]), {"task_id": s.task_id, "status": "done", "evidence": {}, "retry_kind": "failed",
+                                                   "jobs": self.jobs_of(s.task_id) or [wid]})
+        self.update(int(got["id"]))
+
+    def runs_of(self, wid: str) -> list[int]:
+        return [int(r["id"]) for r in self.schedules.held_runs() if wid in (json.loads(r["held_result"] or "{}").get("jobs") or [])]
+
+    def reconcile(self) -> None:
+        """After a restart: every run that waits on jobs looks at them again (a job may have ended while the hook could not run)."""
+        for r in self.schedules.held_runs():
+            if json.loads(r["held_result"] or "{}").get("jobs"):
+                self.update(int(r["id"]))
+
+    def update(self, run_id: int) -> None:
+        row = self.schedules.held_run(run_id)
+        if row is None:   # already finished (a second call for the same change)
+            return
+        held = json.loads(row["held_result"] or "{}")
+        stands = [self.standing(w) for w in held.get("jobs") or []]
+        if any(s.state == "working" for s in stands):
+            self.schedules.set_run_line(run_id, t(HANDED_LINE))
+            return
+        if waiting := [s for s in stands if s.state == "waiting"]:
+            self.schedules.set_run_line(run_id, waiting[0].summary or t(HANDED_LINE))
+            return
+        status, result, error = self.outcome(stands)
+        sid = int(row["schedule_id"])
+        clean = RunEvidence.from_dict(held.get("evidence") or {}).clean and held.get("status") == "done"
+        retry_kind = str(held.get("retry_kind") or "")
+        off = self.schedules.record_run(sid, held.get("task_id"), status, error, run_id=run_id, result=result, clean=clean,
+                                        retry_kind=retry_kind)
+        self.schedules.hold_result(run_id, None)
+        planned = self.schedules.after_run(sid, status, retry_kind=retry_kind)
+        self.on_finished({"schedule_id": sid, "status": status, "off": off, "planned": planned is not None})
+
+    @staticmethod
+    def outcome(stands: list[Any]) -> tuple[str, str, str]:
+        """(status, result, error) of a run whose jobs are all over."""
+        if failed := [s for s in stands if s.status == "failed"]:
+            return "failed", "", failed[0].summary or t("It did not work out")
+        if stopped := [s for s in stands if s.status in ("stopped", "gone")]:
+            return "stopped", t(STOPPED_LINE), ""   # its last report's summary (a question, say) is not the outcome of a stopped job
+        return "done", " / ".join(s.summary for s in stands if s.summary), ""
 
 
 # ------------------------------------------------------------------------------------------------------------ the promise rule

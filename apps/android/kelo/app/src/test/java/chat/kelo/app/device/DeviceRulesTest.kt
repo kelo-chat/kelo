@@ -1,5 +1,7 @@
 package chat.kelo.app.device
 
+import chat.kelo.app.R
+import chat.kelo.app.core.ApiError
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -108,5 +110,29 @@ class DeviceRulesTest {
         assertEquals(DeviceRules.DialWay.OPEN, DeviceRules.dialWay(visible = true))
         assertEquals(DeviceRules.DialWay.NOTIFY, DeviceRules.dialWay(visible = false))
         assertEquals(1_794_614_400_000L, DeviceRules.allDayMillis("2026-11-14"))
+    }
+
+    @Test fun `every contact, text and call goes to the server`() {
+        val contacts = (1..10_001).map { ContactRow("c$it", listOf("010$it" to "mobile"), emptyList()) }
+        val c = DeviceRules.contactsBody(contacts, "P")
+        assertEquals(10_001, (c["items"] as JsonArray).size)
+
+        val messages = (1..5_001).map { MessageRow("010", "x", it.toLong(), sent = true) }
+        val m = DeviceRules.messagesBody(messages, 30, false, "P")
+        assertEquals(5_001, (m["items"] as JsonArray).size)
+
+        val calls = (1..5_001).map { CallRow("010", "", 1, it.toLong(), 10) }
+        val cl = DeviceRules.callsBody(calls, "P")
+        assertEquals(5_001, (cl["items"] as JsonArray).size)
+    }
+
+    @Test fun `a send refused for its size says so, any other failure says it failed`() {
+        assertTrue(DeviceRules.tooLarge(ApiError(413, "too large")))                                    // an old server's own cap
+        assertTrue(DeviceRules.tooLarge(ApiError(413, "request_too_large", code = ApiError.CODE_TOO_LARGE)))   // a tunnel on the way
+        assertFalse(DeviceRules.tooLarge(ApiError(502, "e2e_unsupported", code = ApiError.CODE_E2E_UNSUPPORTED)))
+        assertFalse(DeviceRules.tooLarge(ApiError(ApiError.NO_RESPONSE, "timeout")))
+        assertFalse(DeviceRules.tooLarge(IllegalStateException("x")))
+        assertEquals(R.string.device_send_too_large, DeviceRules.failedText(tooLarge = true))
+        assertEquals(R.string.device_send_failed, DeviceRules.failedText(tooLarge = false))
     }
 }

@@ -34,6 +34,7 @@
     <string name="device_send_now">지금 보내기</string>
     <string name="device_sending">보내는 중…</string>
     <string name="device_send_failed">보내지 못했어요. 조금 뒤 다시 보내요.</string>
+    <string name="device_send_too_large">한 번에 보내기에는 너무 커서 보내지 못했어요. Kelo 서버가 최신 버전이 아니면 업데이트해 주세요.</string>
     <string name="device_off_failed">껐어요. 서버에 남은 내용은 다음 연결 때 지워요.</string>
     <string name="device_denied">권한이 꺼져 있어요. 설정에서 허용하면 켜져요.</string>
     <string name="device_open_settings">설정 열기</string>

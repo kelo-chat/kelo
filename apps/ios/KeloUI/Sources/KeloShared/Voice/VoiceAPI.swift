@@ -63,8 +63,8 @@ public enum VoiceAPI {
         try await api.delete("/api/voice/model", as: VoiceView.self)
     }
 
-    /// POST /api/voice/transcribe with a WAV (16 kHz mono PCM16). Returns the text, which may be empty. Two minutes can take a while
-    /// on a small server, so this call waits up to 120 s.
+    /// POST /api/voice/transcribe with a WAV (16 kHz mono PCM16). Returns the text, which may be empty. A long recording takes a while
+    /// on a small server, so this call waits up to 120 s (kept, owner 2026-11-22).
     public static func transcribe(_ api: KeloApi, wav: Data) async throws -> String {
         var request = try api.makeRequest("/api/voice/transcribe", method: "POST")
         request.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
@@ -105,6 +105,8 @@ public enum VoiceAPI {
         return try await api.put("/api/voice/speech/prefs", body: .object(body), as: SpeechView.self)
     }
 
+    public static let speakTimeoutSeconds: TimeInterval = 120
+
     /// POST /api/voice/speak: returns WAV PCM16 mono 44.1 kHz audio bytes.
     public static func speak(_ api: KeloApi, text: String, lang: String, voice: Int? = nil, speed: Double? = nil) async throws -> Data {
         var bodyDict: [String: JSON] = [
@@ -116,7 +118,7 @@ public enum VoiceAPI {
 
         var request = try api.makeRequest("/api/voice/speak", method: "POST")
         request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = 40
+        request.timeoutInterval = speakTimeoutSeconds
         request.httpBody = Data(JSON.object(bodyDict).compactString.utf8)
         do {
             return try await api.send(request)

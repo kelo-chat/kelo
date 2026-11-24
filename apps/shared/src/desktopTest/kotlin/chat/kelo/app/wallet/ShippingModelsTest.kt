@@ -275,4 +275,11 @@ class ShippingModelsTest {
         assertNull(a.profile)
         assertEquals("서울, 06236", AddressRules.oneLine(a.formatted))
     }
+
+    @Test fun orderItemsKeepEveryLine() {
+        val json = (0 until 45).joinToString(",", "[", "]") { """{"name":"item $it","quantity":1}""" }
+        val items = OrderItem.parseList(Json.parseToJsonElement(json))
+        assertEquals(45, items.size)
+        assertEquals("item 44", items.last().name)
+    }
 }

@@ -1081,6 +1081,7 @@
 "work_job_line" = "%1$s · Achtergrond";
 "work_task_in_background" = "Op de achtergrond";
 "work_job_steps" = "Stap %1$d van %2$d";
+"work_job_step_count" = "Stap %1$d";
 "work_job_needs_input" = "Wacht op jou";
 "work_job_blocked" = "Vast";
 "work_job_interrupted" = "Onderbroken";
@@ -1779,6 +1780,7 @@
 "device_send_now" = "Nu versturen";
 "device_sending" = "Versturen…";
 "device_send_failed" = "Versturen mislukt. Ik probeer het zo opnieuw.";
+"device_send_too_large" = "Te groot om in één keer te versturen. Is de Kelo-server niet up-to-date, werk hem dan bij.";
 "device_off_failed" = "Uitgezet. Wat nog op de server staat, wordt bij de volgende verbinding gewist.";
 "device_denied" = "Toestemming staat uit. Sta het toe in Instellingen om dit aan te zetten.";
 "device_open_settings" = "Instellingen openen";
@@ -2585,6 +2587,7 @@
 "voice_server_offline" = "Je Kelo-server was niet bereikbaar om het in tekst om te zetten.";
 "voice_server_busy" = "Je Kelo-server verwerkt al een andere opname. Probeer het zo nog eens.";
 "voice_server_too_long" = "De opname is te lang. Houd hem onder de 2 minuten.";
+"voice_server_too_big" = "De opname was te groot om je Kelo-server te bereiken.";
 "voice_page_title" = "Stem";
 "voice_page_intro" = "Je stem wordt op je Kelo-server in tekst omgezet en de tekst komt in het veld. Er wordt niets vanzelf verstuurd.";
 "voice_model_in_use" = "Gebruikt spraakmodel";

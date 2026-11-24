@@ -105,6 +105,7 @@ public final class ChatModel {
     @ObservationIgnored var liveStarted = false
     @ObservationIgnored var saving: Task<Void, Never>?
     @ObservationIgnored var uploads: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored let prepareLock = PrepareLock()
     @ObservationIgnored var repliesCame = false
     @ObservationIgnored var started = false
     /// The provider whose model list was last asked for, and the one already fetched fresh in this run (once per provider)

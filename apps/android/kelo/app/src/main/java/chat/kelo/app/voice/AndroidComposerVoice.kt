@@ -102,6 +102,7 @@ fun rememberAndroidComposerVoice(): AndroidComposerVoice {
             scope,
             onBegin = { ref.get().begin() },
             onText = { words, after -> ref.get().deliver(words, after) },
+            maxMs = { model.view.value?.maxSeconds?.let { it * 1000L } },
         )
         val phone = PhoneBarSource(scope, composer = { ref.get() }, onEnded = { endedHandler(it) })
         AndroidComposerVoice(model, server, phone, ComposerVoice(listOf(server, phone))).also { ref.set(it.composer) }

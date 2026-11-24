@@ -31,6 +31,7 @@ data class VoiceView(
     val progress: VoiceProgress? = null,
     val error: String? = null,
     val models: List<ModelView> = emptyList(),
-    @SerialName("max_seconds") val maxSeconds: Int = 120,
+    // Only older servers state a limit (120); a newer server states none and a recording has no length limit.
+    @SerialName("max_seconds") val maxSeconds: Int? = null,
     val runtime: String = "ready",           // ready | missing
 )

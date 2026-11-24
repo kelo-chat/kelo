@@ -34,6 +34,7 @@
     <string name="device_send_now">Envoyer maintenant</string>
     <string name="device_sending">Envoi…</string>
     <string name="device_send_failed">Échec de l’envoi. Nouvel essai dans un instant.</string>
+    <string name="device_send_too_large">Trop volumineux pour être envoyé en une fois. Si le serveur Kelo n’est pas à jour, mettez-le à jour.</string>
     <string name="device_off_failed">Désactivé. Ce qui reste sur le serveur sera supprimé à la prochaine connexion.</string>
     <string name="device_denied">Autorisation désactivée. Accordez-la dans les Paramètres pour activer cette option.</string>
     <string name="device_open_settings">Ouvrir les Paramètres</string>

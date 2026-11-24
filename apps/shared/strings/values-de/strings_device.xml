@@ -34,6 +34,7 @@
     <string name="device_send_now">Jetzt senden</string>
     <string name="device_sending">Wird gesendet…</string>
     <string name="device_send_failed">Senden fehlgeschlagen. Ich versuche es gleich noch mal.</string>
+    <string name="device_send_too_large">Zu groß, um es auf einmal zu senden. Falls der Kelo-Server nicht aktuell ist, aktualisiere ihn.</string>
     <string name="device_off_failed">Ausgeschaltet. Was noch auf dem Server liegt, wird bei der nächsten Verbindung gelöscht.</string>
     <string name="device_denied">Die Berechtigung ist aus. Erlaube sie in den Einstellungen, um das einzuschalten.</string>
     <string name="device_open_settings">Einstellungen öffnen</string>

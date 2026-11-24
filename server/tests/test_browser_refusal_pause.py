@@ -156,3 +156,126 @@ async def test_one_pass_per_pause(ctx):
     n = len(ctx.hits)
     out = plain(await s.open("https://denied.example.test/b"))   # paused: nothing is sent, and no new pass
     assert "will not load" in out and len(ctx.hits) == n and "example.test" not in s._sign_in_pass
+
+
+# ---- E: the owner's own "try again" in the chat lifts the six-hour pause; nothing automatic does (brief E) --------------------------
+from assistant.tools.browser_more import BrowserExtras
+from assistant.workers import current_turn, current_worker
+
+
+def _try_again(s):
+    return {t.name: t for t in BrowserExtras(s).tools()}["browser_try_site_again"]
+
+
+async def test_the_owners_try_again_in_the_chat_lifts_the_pause_within_the_six_hours(ctx):
+    s, page = await session_on(ctx)
+    await s.open("https://denied.example.test/a")
+    tok = current_turn.set({"turn_id": "t1"})
+    try:
+        out = await _try_again(s).handler({"site": "example.test"})
+    finally:
+        current_turn.reset(tok)
+    assert "lifted" in out
+    assert s.pause_note("https://denied.example.test/zzz") == ""
+    n = len(ctx.hits)
+    await s.open("https://denied.example.test/b")
+    assert len(ctx.hits) > n
+
+
+async def test_a_run_nobody_watches_cannot_lift_the_pause(ctx):
+    s, page = await session_on(ctx)
+    await s.open("https://denied.example.test/a")
+    for ctx_var, value in ((current_turn, {"turn_id": "t1", "unattended": True}), (current_worker, "job-1")):
+        tok = ctx_var.set(value)
+        try:
+            out = await _try_again(s).handler({"site": "example.test"})
+        finally:
+            ctx_var.reset(tok)
+        assert out.startswith("error:")
+        assert s.pause_note("https://denied.example.test/zzz") != ""
+    n = len(ctx.hits)
+    plain(await s.open("https://denied.example.test/b"))
+    assert len(ctx.hits) == n
+
+
+async def test_a_refusal_after_the_try_again_pauses_the_site_again(ctx):
+    s, page = await session_on(ctx)
+    await s.open("https://denied.example.test/a")
+    tok = current_turn.set({"turn_id": "t1"})
+    try:
+        await _try_again(s).handler({"site": "example.test"})
+    finally:
+        current_turn.reset(tok)
+    await s.open("https://denied.example.test/b")                 # refused again
+    assert s.pause_note("https://denied.example.test/zzz") != ""
+
+
+# ---- Q-B4: the owner's own try-again also ends the short rest after repeated refusals; nothing automatic does -----------------------
+from assistant.tools.browser import BLOCK_SECONDS
+
+
+def _job_rested(s, job="job-1", host="denied.example.test", ago=0.0):
+    """The job `job` was refused three times by `host` `ago` seconds ago (its short rest), and the six-hour pause is over."""
+    s._refused_until.clear()
+    s._blocked[(f"job:{job}", host)] = (3, s.clock() - ago)
+
+
+async def test_the_owners_try_again_in_the_chat_also_ends_the_short_rest_of_a_refused_job(ctx):
+    s, page = await session_on(ctx)
+    await s.open("https://denied.example.test/a")                   # refused: paused
+    s._blocked[("job:job-1", "denied.example.test")] = (3, s.clock())
+    tok = current_turn.set({"turn_id": "t1"})
+    try:
+        out = await _try_again(s).handler({"site": "example.test"})
+    finally:
+        current_turn.reset(tok)
+    assert "lifted" in out
+    wtok = current_worker.set("job-1")                               # the job is resumed at once, inside its ten minutes
+    try:
+        assert s.blocked_site("https://denied.example.test/b") == ""
+        n = len(ctx.hits)
+        await s.open("https://denied.example.test/b")
+        assert len(ctx.hits) > n
+    finally:
+        current_worker.reset(wtok)
+
+
+async def test_a_try_again_with_only_a_short_rest_left_says_lifted(ctx):
+    s, page = await session_on(ctx)
+    _job_rested(s)
+    tok = current_turn.set({"turn_id": "t1"})
+    try:
+        out = await _try_again(s).handler({"site": "example.test"})
+    finally:
+        current_turn.reset(tok)
+    assert "lifted" in out and s._blocked == {}
+
+
+async def test_an_automatic_retry_still_waits_the_short_rest(ctx):
+    s, page = await session_on(ctx)
+    wtok = current_worker.set("job-1")
+    try:
+        _job_rested(s, ago=BLOCK_SECONDS - 5)
+        assert s.blocked_site("https://denied.example.test/b") != ""        # still inside the ten minutes
+        _job_rested(s, ago=BLOCK_SECONDS + 5)
+        assert s.blocked_site("https://denied.example.test/b") == ""        # after them it may try
+    finally:
+        current_worker.reset(wtok)
+
+
+async def test_a_run_nobody_watches_cannot_end_the_short_rest(ctx):
+    s, page = await session_on(ctx)
+    _job_rested(s)
+    for ctx_var, value in ((current_turn, {"turn_id": "t1", "unattended": True}), (current_worker, "job-1")):
+        tok = ctx_var.set(value)
+        try:
+            out = await _try_again(s).handler({"site": "example.test"})
+        finally:
+            ctx_var.reset(tok)
+        assert out.startswith("error:")
+        assert s._blocked == {("job:job-1", "denied.example.test"): s._blocked[("job:job-1", "denied.example.test")]}
+    wtok = current_worker.set("job-1")
+    try:
+        assert s.blocked_site("https://denied.example.test/b") != ""
+    finally:
+        current_worker.reset(wtok)

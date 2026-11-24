@@ -14,6 +14,7 @@
     <string name="voice_server_offline">Je Kelo-server was niet bereikbaar om het in tekst om te zetten.</string>
     <string name="voice_server_busy">Je Kelo-server verwerkt al een andere opname. Probeer het zo nog eens.</string>
     <string name="voice_server_too_long">De opname is te lang. Houd hem onder de 2 minuten.</string>
+    <string name="voice_server_too_big">De opname was te groot om je Kelo-server te bereiken.</string>
     <string name="voice_page_title">Stem</string>
     <string name="voice_page_intro">Je stem wordt op je Kelo-server in tekst omgezet en de tekst komt in het veld. Er wordt niets vanzelf verstuurd.</string>
     <string name="voice_model_in_use">Gebruikt spraakmodel</string>

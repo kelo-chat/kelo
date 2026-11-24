@@ -685,6 +685,12 @@ class Mail:
                            "arrived": _arrived(r["meta"].encode()), "snippet": snippet})
         return result
 
+    @staticmethod
+    def cursor_at(ts: float) -> dict[str, Any]:
+        """A cursor at a moment instead of after a look: arrivals() then reads by date (its renumbered-folder path: a day early, then
+        each message's arrival time), so only what arrived at or after `ts` comes back. "v" is never a real UIDVALIDITY."""
+        return {"v": "time", "uid": 0, "t": float(ts)}
+
     async def arrivals(self, account: str, cursor: dict[str, Any] | None, kind: str = "inbox") -> dict[str, Any] | None:
         """{"rows": [...oldest first], "cursor": {...}} of what came in after `cursor` (see _arrivals_sync); raises MailError when the
         mailbox can not be read (the caller keeps its old cursor)."""

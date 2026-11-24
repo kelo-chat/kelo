@@ -1058,6 +1058,7 @@
 "work_job_line" = "%1$s · Latar belakang";
 "work_task_in_background" = "Di latar belakang";
 "work_job_steps" = "Langkah %1$d dari %2$d";
+"work_job_step_count" = "Langkah %1$d";
 "work_job_needs_input" = "Menunggumu";
 "work_job_blocked" = "Macet";
 "work_job_interrupted" = "Terputus";
@@ -1741,6 +1742,7 @@
 "device_send_now" = "Kirim sekarang";
 "device_sending" = "Mengirim…";
 "device_send_failed" = "Gagal mengirim. Sebentar lagi aku coba lagi.";
+"device_send_too_large" = "Terlalu besar untuk dikirim sekaligus. Jika server Kelo belum versi terbaru, perbarui dulu.";
 "device_off_failed" = "Dimatikan. Sisa data di server dihapus saat tersambung lagi.";
 "device_denied" = "Izin sedang mati. Izinkan di Pengaturan untuk menyalakannya.";
 "device_open_settings" = "Buka Pengaturan";
@@ -2543,6 +2545,7 @@
 "voice_server_offline" = "Server Kelo Anda tidak bisa dihubungi untuk mengubah suara menjadi teks.";
 "voice_server_busy" = "Server Kelo Anda sedang memproses rekaman lain. Coba lagi sebentar lagi.";
 "voice_server_too_long" = "Rekaman terlalu panjang. Bicaralah di bawah 2 menit.";
+"voice_server_too_big" = "Rekaman terlalu besar untuk sampai ke server Kelo Anda.";
 "voice_page_title" = "Suara";
 "voice_page_intro" = "Suara Anda diubah menjadi teks di server Kelo, lalu teksnya masuk ke kolom. Tidak ada yang terkirim otomatis.";
 "voice_model_in_use" = "Model suara yang dipakai";

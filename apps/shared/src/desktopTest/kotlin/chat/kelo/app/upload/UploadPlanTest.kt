@@ -68,6 +68,16 @@ class UploadPlanTest {
         assertEquals(UploadLimits(null, null, 15_000_000), UploadLimits.parse(Json.parseToJsonElement("""{"single_max":null,"part_size":0,"image_max":15000000}""")))
     }
 
+    @Test fun theServerSaysHowManyFilesAMessageTakes() {
+        val any = UploadLimits.parse(Json.parseToJsonElement("""{"single_max":null,"part_size":0,"image_max":15000000,"attachments_per_message":null}"""))
+        assertNull(any?.perMessage)
+        val three = UploadLimits.parse(Json.parseToJsonElement("""{"single_max":null,"part_size":0,"image_max":15000000,"attachments_per_message":3}"""))
+        assertEquals(3, three?.perMessage)
+        val missing = UploadLimits.parse(Json.parseToJsonElement("""{"single_max":null,"part_size":0,"image_max":15000000}"""))
+        assertEquals(UploadLimits.OLD_SERVER_PER_MESSAGE, missing?.perMessage)
+        assertEquals(10, UploadLimits.LEGACY.perMessage)
+    }
+
     @Test fun aSizeIsWrittenInDecimalMegabytes() {
         assertEquals("15 MB", UploadSizeText.of(15_000_000))
         assertEquals("99 MB", UploadSizeText.of(99_000_000))

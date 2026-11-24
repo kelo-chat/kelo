@@ -99,7 +99,8 @@ class FakeRecognizer:
 
             @property
             def result(self):
-                return SimpleNamespace(text=outer.texts.pop(0), lang="<|ko|>")
+                text = outer.texts.pop(0) if outer.texts else ""
+                return SimpleNamespace(text=text, lang="<|ko|>")
         return Stream()
 
     def decode_stream(self, stream):
@@ -155,12 +156,28 @@ async def test_socket_routes_round_trip(tmp_path):
             assert (await c.get("/health")).json()["loaded"] == "sensevoice-small"
             r = await c.post("/transcribe", content=b"\x01\x00" * 16000, headers={"X-Kelo-Voice-Model": "parakeet-tdt-v3"})
             assert r.status_code == 409 and r.json() == {"code": "voice_not_ready"}
-            r = await c.post("/transcribe", content=b"\x00\x00" * (vs.MAX_PCM_BYTES // 2 + 10),
-                             headers={"X-Kelo-Voice-Model": "sensevoice-small"})
-            assert r.status_code == 413 and r.json() == {"code": "voice_too_long"}
             assert (await c.post("/unload")).json() == {"ok": True}
             assert (await c.get("/health")).json()["loaded"] is None
             assert (await c.get("/nope")).status_code == 404
+    finally:
+        server.close()
+        await server.wait_closed()
+        shutil.rmtree(short, ignore_errors=True)
+
+
+async def test_the_container_takes_a_recording_longer_than_two_minutes(tmp_path):
+    import shutil
+    import tempfile
+    ready_folder(tmp_path)
+    eng, _ = engine_for(tmp_path, texts=("<|ko|>안녕하세요",))
+    short = Path(tempfile.mkdtemp(prefix="vs"))
+    sock = str(short / "v.sock")
+    server = await asyncio.start_unix_server(vs.make_handler(eng), path=sock)
+    try:
+        async with httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(uds=sock), base_url="http://voice") as c:
+            r = await c.post("/transcribe", content=b"\x01\x00" * (16000 * 130),
+                             headers={"X-Kelo-Voice-Model": "sensevoice-small", "X-Kelo-Voice-Lang": "ko"})
+            assert r.status_code == 200 and r.json()["text"] == "안녕하세요"
     finally:
         server.close()
         await server.wait_closed()

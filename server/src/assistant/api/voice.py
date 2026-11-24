@@ -12,12 +12,12 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
 from .. import voice_models as vm
-from ..voice import MAX_BODY, VoiceError
+from ..voice import VoiceError
 from ..voice_speak import STATUS as SPEECH_STATUS
 from ..voice_speak import SpeakError
 from .context import AppContext
 
-STATUS = {"voice_not_ready": 409, "voice_too_long": 413, "voice_format": 415, "voice_busy": 429,
+STATUS = {"voice_not_ready": 409, "voice_format": 415, "voice_busy": 429,
           "voice_runtime_missing": 503, "voice_timeout": 504}
 
 
@@ -66,13 +66,9 @@ def router(ctx: AppContext) -> APIRouter:
 
     @router.post("/api/voice/transcribe", dependencies=[Depends(require_auth)])
     async def transcribe(request: Request, lang: str | None = None) -> Any:
-        if int(request.headers.get("content-length") or 0) > MAX_BODY:
-            return JSONResponse({"code": "voice_too_long"}, status_code=413)
         buf = bytearray()
         async for chunk in request.stream():
             buf += chunk
-            if len(buf) > MAX_BODY:
-                return JSONResponse({"code": "voice_too_long"}, status_code=413)
         try:
             return await voice.transcribe(bytes(buf), lang)
         except VoiceError as e:

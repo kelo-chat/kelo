@@ -40,8 +40,7 @@ object VoiceDownloadRing {
 
 /** Recording steps: idle → recording → sending → idle; any → idle on cancel. The screen runs the actions it is told. */
 object RecordingSteps {
-    const val MAX_MS = 120_000L
-    const val COUNTDOWN_FROM_MS = 110_000L
+    const val COUNTDOWN_MS = 10_000L
 
     enum class Phase { IDLE, RECORDING, SENDING }
     enum class Action { NONE, OPEN_MIC, CLOSE_AND_SEND, CLOSE_AND_DROP, INSERT, SHOW }
@@ -50,7 +49,7 @@ object RecordingSteps {
         data object Start : Event
         data object Stop : Event
         data object Cancel : Event
-        data class Tick(val elapsedMs: Long) : Event
+        data class Tick(val elapsedMs: Long, val maxMs: Long? = null) : Event
         data class Sent(val text: String) : Event
         data class Failed(val code: String) : Event
     }
@@ -65,7 +64,7 @@ object RecordingSteps {
             Phase.SENDING -> Step(Phase.IDLE, Action.NONE)          // the reply is ignored
             Phase.IDLE -> Step(Phase.IDLE, Action.NONE)
         }
-        is Event.Tick -> if (phase == Phase.RECORDING && e.elapsedMs >= MAX_MS) Step(Phase.SENDING, Action.CLOSE_AND_SEND)
+        is Event.Tick -> if (phase == Phase.RECORDING && e.maxMs != null && e.elapsedMs >= e.maxMs) Step(Phase.SENDING, Action.CLOSE_AND_SEND)
             else Step(phase, Action.NONE)
         is Event.Sent -> if (phase == Phase.SENDING || phase == Phase.IDLE) Step(Phase.IDLE, Action.INSERT, text = e.text)
             else Step(phase, Action.NONE)
@@ -190,14 +189,15 @@ object Resample {
     }
 }
 
-/** What went wrong with a server recognition, for the one line under the composer. */
-enum class VoiceProblem { NOTHING_HEARD, OFFLINE, BUSY, TOO_LONG, NOT_READY, FAILED }
+/** What went wrong with a server recognition, for the one line under the composer. TOO_LONG: an older server's own limit (its 413 says voice_too_long). TOO_BIG: something on the way to the server (a tunnel's or proxy's request-body limit) refused the recording. */
+enum class VoiceProblem { NOTHING_HEARD, OFFLINE, BUSY, TOO_LONG, TOO_BIG, NOT_READY, FAILED }
 
 /** httpStatus null = no connection. NOTHING_HEARD is decided by the caller (the text came back empty). */
 fun voiceProblem(httpStatus: Int?, code: String?): VoiceProblem = when {
     httpStatus == null -> VoiceProblem.OFFLINE
     httpStatus == 429 -> VoiceProblem.BUSY
-    httpStatus == 413 -> VoiceProblem.TOO_LONG
+    httpStatus == 413 && code == "voice_too_long" -> VoiceProblem.TOO_LONG   // an older server that still limits one recording (120 s)
+    httpStatus == 413 -> VoiceProblem.TOO_BIG   // refused on the way (a tunnel's or proxy's body limit)
     httpStatus == 409 -> VoiceProblem.NOT_READY
     else -> VoiceProblem.FAILED
 }

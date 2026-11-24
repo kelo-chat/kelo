@@ -40,7 +40,7 @@ class DigestRulesTest {
         assertEquals(Repeat.Interval(30), CronBuilder.fromSchedule(Schedule(1, kind = "", everyMinutes = 30)))
         assertEquals(Repeat.Daily(9, 0), CronBuilder.fromSchedule(Schedule(1, kind = "window", cron = "0 9 * * *")))
         assertEquals(null, CronBuilder.cron(Repeat.Interval(60)))
-        assertEquals(CronBuilder.Problem.TOO_OFTEN, CronBuilder.problem(Repeat.Interval(3)))
+        assertEquals(null, CronBuilder.problem(Repeat.Interval(1)))
         assertEquals(null, CronBuilder.problem(Repeat.Interval(5)))
     }
 }

@@ -95,7 +95,7 @@ async def test_pictures_become_thumbnails_stored_with_the_message(tmp_path):
     assert Image.open(io.BytesIO(images.path(pic["image_id"]).read_bytes())).size == (pic["width"], pic["height"])
     assert cards[1] == {} and cards[2] == {"detail": "no picture"} and cards[0]["recommended"] is True
     assert events[0]["type"] == "replies" and events[0]["questions"][0]["cards"] == cards
-    assert images.count_for("t1") == 0                                   # card thumbnails do not count toward PER_TURN
+    assert images.count_for("t1") == 0                                   # card thumbnails are not the message's pictures
     mid = store.add_message("assistant", "Pick one")
     images.attach("t1", mid)
     assert store._all("SELECT message_id FROM chat_images WHERE id = ?", (pic["image_id"],))[0]["message_id"] == mid

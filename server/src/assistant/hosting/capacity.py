@@ -25,3 +25,9 @@ def machine_cpu_count() -> int | None:
         return len(os.sched_getaffinity(0))
     except (AttributeError, OSError):
         return os.cpu_count()
+
+
+# Free disk Kelo never writes into, for the database and the system: an upload, a library copy, a browser download and a work room run
+# stop before the disk has less than this left. One value for every part (home.py DISK_MARGIN, tools/downloads.py DownloadArea,
+# workroom_agent.py run_process).
+DISK_KEEP_FREE_BYTES = 200_000_000

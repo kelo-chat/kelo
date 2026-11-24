@@ -1,5 +1,6 @@
 import Foundation
 import KeloCore
+import KeloShared
 
 // What the iPhone shares with the user's own server (Android device/DeviceRules.kt and phonecal/PhoneCalendarRules.kt), without
 // the framework readers, so the payloads are tested. iOS allows only the calendar and the contacts of Android's rows: there is no
@@ -153,15 +154,12 @@ public struct ContactRow: Equatable, Sendable {
 }
 
 public enum ContactRules {
-    public static let maxContacts = 10_000
-
     private static func digits(_ s: String) -> String { s.filter { $0.isASCII && $0.isNumber } }
 
     /// PUT /api/phone/contacts.
     public static func body(_ rows: [ContactRow], device: String) -> JSON {
         let items: [JSON] = rows.lazy
             .filter { !$0.name.trimmingCharacters(in: .whitespaces).isEmpty || !$0.phones.isEmpty || !$0.emails.isEmpty }
-            .prefix(maxContacts)
             .map { c in
                 var seenPhone = Set<String>()
                 let phones = c.phones.filter { seenPhone.insert(digits($0.number)).inserted }.prefix(10)
@@ -288,4 +286,12 @@ public enum DeviceTaskRules {
         guard let a = at(first), let b = at(last.isEmpty ? first : last), let end = cal.date(byAdding: .day, value: 1, to: b) else { return nil }
         return (a.timeIntervalSince1970, end.timeIntervalSince1970)
     }
+}
+
+/// What a row says after a send failed (Android DeviceRules.tooLarge / failedText).
+public enum PhoneSendRules {
+    /// The send was refused for its size (413: the server, or a tunnel or proxy on the way to it).
+    public static func tooLarge(_ error: Error) -> Bool { (error as? ApiError)?.isTooLarge == true }
+    /// The line under a row whose last send failed.
+    public static func failedText(tooLarge: Bool) -> StringKey { tooLarge ? R.string.device_send_too_large : R.string.device_send_failed }
 }

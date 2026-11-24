@@ -5,6 +5,7 @@ by itself when the check leaves the page (re-read every few seconds and when the
 when it runs out, or when the history is cleared; the agent is told how it ended. Fake browser page whose probe flips; fake model."""
 
 import asyncio
+import time
 
 import httpx
 import pytest
@@ -224,27 +225,27 @@ async def test_a_background_job_waits_in_place_and_goes_on_by_itself_once_solved
         job = await one_worker(c, "running")                                  # not needs_input: it waits in its step
         assert item["source"] == "worker" and item["worker_id"] == job["id"] and item["unattended"] is True
         assert item["tab"] == job["tab"] and item["tab"].startswith("task:")
-        assert item["expires_at"] <= job["deadline_at"] - server_mod.HANDOVER_JOB_MARGIN + 1   # the job's own deadline stays the bound
+        assert abs(item["expires_at"] - (time.time() + server_mod.HANDOVER_UNATTENDED_SECONDS)) < 5   # a job has no deadline: its hand-over waits the unattended time, not a clamp
         page.probe_value = probe()
         done = await one_worker(c, "done")
         assert "1,000원" in (await c.get(f"/api/workers/{done['id']}")).json()["report"]["summary"]
         assert len(brain.calls["worker"]) == 2                                # one step, then the report: no restart of the job
 
 
-async def test_a_jobs_hand_over_ends_before_its_deadline(tmp_path):
+async def test_a_jobs_hand_over_waits_the_unattended_time_not_a_clamp(tmp_path):
     page, sess, read = browsing()
 
     def worker(req, n):
         outs = tool_results(req)
         return call("browser_read", cid="w1") if not outs else call("report", {"status": "done", "summary": "건너뛰었어요."})
 
-    brain = Brain(chat=delegating({"task": "찾아줘", "kind": "general", "deadline_min": 3}), worker=worker)
+    brain = Brain(chat=delegating({"task": "찾아줘", "kind": "general"}), worker=worker)
     app = create_app(app_settings(tmp_path), tools=[read], stream_fn=brain, browser=sess, with_worker_tools=True)
     async with Running(app) as srv, httpx.AsyncClient(base_url=srv.url, headers=AUTH) as c:
         await follow(c, (await c.post("/api/turns", json={"text": "찾아줘"})).json()["id"])
         item = await waiting_item(c)
         left = item["expires_at"] - item["asked_at"]
-        assert 55 <= left <= 3 * 60 - server_mod.HANDOVER_JOB_MARGIN + 2
+        assert abs(left - server_mod.HANDOVER_UNATTENDED_SECONDS) < 5   # not the 60 s floor a deadline clamp would give
         await c.post(f"/api/approvals/{item['approval_id']}", json={"approve": False})
         await one_worker(c, "done")
 

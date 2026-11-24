@@ -34,6 +34,7 @@
     <string name="device_send_now">ส่งตอนนี้</string>
     <string name="device_sending">กำลังส่ง…</string>
     <string name="device_send_failed">ส่งไม่สำเร็จ จะลองอีกครั้งในอีกสักครู่</string>
+    <string name="device_send_too_large">ใหญ่เกินกว่าจะส่งได้ในครั้งเดียว หากเซิร์ฟเวอร์ Kelo ยังไม่ใช่เวอร์ชันล่าสุด โปรดอัปเดต</string>
     <string name="device_off_failed">ปิดแล้ว ข้อมูลที่เหลือบนเซิร์ฟเวอร์จะถูกลบเมื่อเชื่อมต่อครั้งถัดไป</string>
     <string name="device_denied">สิทธิ์ถูกปิดอยู่ อนุญาตในการตั้งค่าเพื่อเปิดใช้</string>
     <string name="device_open_settings">เปิดการตั้งค่า</string>

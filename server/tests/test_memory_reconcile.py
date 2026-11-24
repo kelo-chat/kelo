@@ -588,3 +588,26 @@ async def test_reconcile_file_with_async_streaming_model(tmp_path):
     assert stats["applied"]
     assert home.read("MEMORY.md") == "- Updated item\n"
 
+
+
+def test_review_and_second_preservation_requests_show_every_cited_source():
+    from assistant.memory_reconcile import build_preservation_second_request, build_review_request, cited_sources, diagnosis
+    from assistant.memory_types import Edit, Receipt
+    import json as _json
+    edits = [Edit("edit:1", "replace", 5, 5, "- Sizes:", "correct", "- Sizes: women's top L", ["claim:c0123456789", "m7"]),
+             Edit("edit:2", "insert_after", 4, 4, "- Likes tea", "promote", "- Oat milk", ["m99"])]
+    texts = {"claim:c0123456789": "Women's top size is L (said 2026-11-16 03:00, quote: \"women's top: L\")", "m7": "women's top: L"}
+    lookup = lambda h: texts.get(h, "")
+    sources = cited_sources(edits, lookup)
+    assert "women's top: L" in sources
+    assert "m99" in sources and "nothing found" in sources
+    rec = Receipt("r1", "MEMORY.md", "", "", "2026-11-16", 20000, False, edits)
+    review = "\n".join(m["content"] for m in build_review_request(rec, "before", "candidate", sources=sources))
+    second = "\n".join(m["content"] for m in build_preservation_second_request(rec, "before", "candidate", sources=sources))
+    for body in (review, second):
+        assert "Cited sources" in body and "women's top: L" in body and "nothing found" in body
+    assert "edit:2" in second
+    blocked = {"status": "blocked", "reason": "review blocked", "verdicts": [{"lens": "evidence", "verdict": "hold", "reason": "cannot check",
+                                                                              "edits": ["edit:1"]}], "salvage": [], "withheld": ["edit:1"]}
+    d = diagnosis(blocked)
+    assert _json.loads(_json.dumps(d))["verdicts"][0]["reason"] == "cannot check" and d["verdicts"][0]["edits"] == ["edit:1"]

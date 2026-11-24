@@ -7,21 +7,26 @@ of the same volume (BROWSER_DOWNLOADS_DIR, /browser-downloads). `Browser.downloa
 
 Refused, and cancelled in the browser before they finish:
 - programs and scripts, by name (`BLOCKED_SUFFIXES`) and, when saving, by their first bytes (`looks_executable`);
-- anything larger than `MAX_DOWNLOAD` bytes.
+- a download that would leave the disk with less than `DISK_KEEP_FREE_BYTES` free (the margin uploads keep), checked when it starts
+  and on every progress event; only that download stops, and the browser deletes its partial file when it is cancelled.
 A tab's list holds its last `KEEP_PER_TAB` downloads; nothing here is kept across a server restart (the files age out in the browser).
 """
 
 from __future__ import annotations
 
 import re
+import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-MAX_DOWNLOAD = 200 * 1024**2          # bytes of one download; a bigger one is cancelled
-MAX_SAVE = 100 * 1024**2              # bytes the library takes in one file (deliverables.MAX_FILE)
+from ..hosting.capacity import DISK_KEEP_FREE_BYTES
+from ..i18n import N_, t
+
 KEEP_PER_TAB = 30
+# what the user is told when a download was stopped because the disk was almost full (the agent passes it on in these words)
+DISK_STOP_TEXT = N_("Kelo stopped downloading {name} because the Kelo server's disk was almost full. Free up space, then try again.")
 BLOCKED_SUFFIXES = {
     ".exe", ".msi", ".msix", ".msp", ".appx", ".appxbundle", ".bat", ".cmd", ".com", ".scr", ".pif", ".cpl", ".ps1", ".psm1", ".vbs", ".vbe",
     ".js", ".jse", ".wsf", ".wsh", ".hta", ".lnk", ".reg", ".dll", ".sys", ".jar", ".apk", ".aab", ".xapk", ".ipa", ".dmg", ".pkg", ".mpkg",
@@ -29,6 +34,14 @@ BLOCKED_SUFFIXES = {
     ".dylib", ".elf", ".out", ".py", ".pyw", ".pl", ".rb", ".php", ".scpt", ".workflow", ".gadget", ".inf", ".application", ".xbap",
     ".crx", ".xpi", ".vsix", ".mst", ".ade", ".adp", ".chm", ".ws", ".msc", ".jnlp", ".iso", ".img", ".vhd", ".vhdx",
 }
+
+
+def disk_left(path: Path) -> int | None:
+    """Free bytes on the disk that holds `path`, or None when it cannot be read (then nothing is stopped for the disk)."""
+    try:
+        return shutil.disk_usage(path).free
+    except OSError:
+        return None
 
 
 def blocked_name(name: str) -> bool:
@@ -59,6 +72,7 @@ class Download:
     total: int = 0
     reason: str = ""      # why it was blocked or cancelled
     context: str = ""     # browser context id (a private tab's own)
+    disk_full: bool = False   # stopped because the disk was almost full (reason is then the user's words, DISK_STOP_TEXT)
 
     def view(self) -> dict[str, Any]:
         host = re.sub(r"^[a-z]+://", "", self.url).split("/")[0][:120] if self.url.startswith(("http://", "https://")) else ""
@@ -67,13 +81,26 @@ class Download:
 
 
 class DownloadArea:
-    def __init__(self, local_dir: str | Path | None, browser_dir: str = "/downloads", *, max_bytes: int = MAX_DOWNLOAD,
-                 clock: Any = time.time):
+    def __init__(self, local_dir: str | Path | None, browser_dir: str = "/downloads", *, clock: Any = time.time,
+                 free_bytes: Callable[[], int | None] | None = None):
         self.local = Path(local_dir) if local_dir else None
         self.browser_dir = browser_dir
-        self.max_bytes = max_bytes
         self.clock = clock
         self.items: dict[str, Download] = {}
+        # free bytes on the disk the downloads are written to (the same volume the server reads); None = unknown
+        self.free_bytes = free_bytes or (lambda: disk_left(self.local) if self.local is not None else None)
+
+    def _no_room(self, d: Download) -> bool:
+        """The rule uploads keep (home.py room_for): what the download still has to write must leave DISK_KEEP_FREE_BYTES free. With no
+        size known, the disk must still have that much free now."""
+        free = self.free_bytes()
+        if free is None:
+            return False
+        rest = max(0, d.total - d.received) if d.total else 0
+        return free - rest < DISK_KEEP_FREE_BYTES
+
+    def _stop_for_disk(self, d: Download) -> None:
+        d.state, d.reason, d.disk_full = "canceled", t(DISK_STOP_TEXT, name=d.name), True
 
     # ------------------------------------------------------------------ browser events
     def begin(self, key: str, params: dict[str, Any], context: str = "") -> Download:
@@ -91,6 +118,8 @@ class DownloadArea:
         d = Download(guid, key, name, str(params.get("url") or "")[:500], self.clock(), context=context)
         if blocked_name(name):
             d.state, d.reason = "blocked", "programs and scripts are not downloaded"
+        elif self._no_room(d):
+            self._stop_for_disk(d)
         self.items[guid] = d
         mine = [x for x in self.items.values() if x.key == key]
         for old in sorted(mine, key=lambda x: x.started_at)[:-KEEP_PER_TAB]:
@@ -98,7 +127,8 @@ class DownloadArea:
         return d
 
     def progress(self, params: dict[str, Any]) -> Download | None:
-        """A progress event. Returns the download when it must be cancelled now (too large), else None."""
+        """A progress event. Returns the download when it must be cancelled now (the disk would be left with less than
+        DISK_KEEP_FREE_BYTES free), else None (nothing cancels a download by its size)."""
         d = self.items.get(str(params.get("guid") or ""))
         if d is None or d.state in ("blocked", "canceled"):
             return None
@@ -109,8 +139,8 @@ class DownloadArea:
             d.state = "completed"
         elif state == "canceled":
             d.state = "canceled" if not d.reason else d.state
-        if d.state == "in_progress" and (d.received > self.max_bytes or d.total > self.max_bytes):
-            d.state, d.reason = "canceled", f"larger than {self.max_bytes // 1024**2} MB"
+        if d.state == "in_progress" and self._no_room(d):
+            self._stop_for_disk(d)
             return d
         return None
 
@@ -126,8 +156,12 @@ class DownloadArea:
             raise DownloadError(f"no download named {want!r} in this tab. Downloads: {', '.join(x.name for x in mine) or '(none)'}")
         return d
 
-    def read(self, d: Download, cap: int = MAX_SAVE) -> bytes:
-        """The file of a finished download, checked again (size, programs)."""
+    def gone(self, d: Download) -> DownloadError:
+        """The error for a download whose file left the download folder (the browser container deletes files after a day)."""
+        return DownloadError(f"{d.name} is no longer in the download folder (downloads are kept for a day)")
+
+    def checked_file(self, d: Download) -> Path:
+        """The path to a finished download, checked again (programs)."""
         if d.state == "blocked":
             raise DownloadError(f"{d.name} was blocked: {d.reason}")
         if d.state != "completed":
@@ -139,17 +173,19 @@ class DownloadArea:
         p = self.local / d.guid
         try:
             if p.is_symlink() or not p.is_file():
-                raise DownloadError(f"{d.name} is no longer in the download folder (downloads are kept for a day)")
-            size = p.stat().st_size
-            if size > cap:
-                raise DownloadError(f"{d.name} is {size // 1024**2} MB; the library takes files up to {cap // 1024**2} MB")
-            data = p.read_bytes()
+                raise self.gone(d)
+            with p.open("rb") as f:
+                head = f.read(8)
         except PermissionError:
             raise DownloadError("the download folder could not be read") from None
-        if looks_executable(data[:8]):
+        if looks_executable(head):
             d.state, d.reason = "blocked", "the file is a program"
             raise DownloadError(f"{d.name} turned out to be a program; it is not kept")
-        return data
+        return p
+
+    def read(self, d: Download) -> bytes:
+        """The file of a finished download, checked again (programs)."""
+        return self.checked_file(d).read_bytes()
 
 
 class DownloadError(Exception):

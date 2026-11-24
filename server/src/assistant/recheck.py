@@ -5,7 +5,8 @@ told the owner come from corrections.CorrectionCheck, used by the morning briefi
 for are schedules or watchers.
 
 Kept here because other modules use them:
-  * RECHECK_MARK     leads the hidden messages the old service wrote; rows that start with it are still never the owner's words.
+  * RECHECK_MARK     leads the hidden reminders of an order's later checks (order_checks.py) and the old service's rows; such rows are
+                     never the owner's words.
   * TopicKey         a model's short English slug -> a stable key (offers.py).
   * SourceRule       a change needs two sources from different registrable domains, or one official source (offers.py, corrections.py).
   * SCHEMA           the old table `rechecks`; disk_limits.py still deletes its old rows.

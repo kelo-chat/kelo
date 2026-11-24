@@ -235,8 +235,9 @@ async def test_the_preview_route_refuses_plain_mails_and_other_cards(tmp_path):
         assert (await c.get(f"/api/approvals/{item['approval_id']}/mail-preview")).status_code == 404
 
 
-async def test_an_unattended_designed_mail_notifies_with_its_words_and_the_app_line(tmp_path, monkeypatch):
-    monkeypatch.setattr("assistant.server.UNATTENDED_APPROVAL_SECONDS", 0.3)
+async def test_an_unattended_designed_mail_notifies_with_its_words_and_the_app_line(tmp_path):
+    # the card of a run nobody watches stays pending until it is answered (UNATTENDED_APPROVAL_SECONDS is left as it is): the checks
+    # never race the card running out; its notification is left before the card is listed (turn_engine card())
     script = iter([[ToolCall("c1", "email_send", json.dumps(DESIGNED)), Done("tool_calls")], [TextDelta("다음에 볼게요."), Done("stop")]])
 
     async def fn(provider, request, **kw):
@@ -247,16 +248,13 @@ async def test_an_unattended_designed_mail_notifies_with_its_words_and_the_app_l
             httpx.AsyncClient(base_url=srv.url, headers=AUTH) as c:
         s = (await c.post("/api/schedules", json={"name": "메일", "prompt": "메일 보내줘", "cron": "0 9 * * *"})).json()
         run = (await c.post(f"/api/schedules/{s['id']}/run")).json()
-        notes = []
-        for _ in range(100):
-            notes = (await c.get("/api/notifications")).json()["items"]
-            if any(n["type"] == "approval_waiting" for n in notes):
-                break
-            await asyncio.sleep(0.02)
+        item = await wait_for_pending(c)
+        assert item["unattended"] is True and "notice_body" not in item
+        notes = (await c.get("/api/notifications")).json()["items"]
         waiting = next(n for n in notes if n["type"] == "approval_waiting")
+        assert waiting["approval_id"] == item["approval_id"]
         assert "Hello Kim" in waiting["body"] and "You can see the design in the Kelo app." in waiting["body"]
-        pend = (await c.get("/api/approvals/pending")).json()["items"]
-        assert pend and "notice_body" not in pend[0]
+        await c.post(f"/api/approvals/{item['approval_id']}", json={"approve": False})   # answered: the run goes on to its end
         await follow(c, run["turn_id"])
 
 

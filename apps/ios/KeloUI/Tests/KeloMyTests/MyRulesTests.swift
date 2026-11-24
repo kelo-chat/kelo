@@ -536,6 +536,21 @@ private func decode<T: Decodable>(_ json: String, as: T.Type = T.self) throws ->
         #expect(PhoneFeature.allCases == [.calendar, .contacts, .dialer])   // no SMS, call log or notifications on iOS
         #expect(PhoneFeature.dialer.path == "/api/phone/dialer")
     }
+
+    @Test func aSendRefusedForItsSizeSaysSo() {
+        #expect(PhoneSendRules.tooLarge(ApiError(status: 413, detail: "too large")))
+        #expect(!PhoneSendRules.tooLarge(ApiError(status: 500, detail: "x")))
+        #expect(!PhoneSendRules.tooLarge(URLError(.timedOut)))
+        #expect(PhoneSendRules.failedText(tooLarge: true) == R.string.device_send_too_large)
+        #expect(PhoneSendRules.failedText(tooLarge: false) == R.string.device_send_failed)
+    }
+
+    @Test func contactsBodySendsEveryContact() {
+        let rows = (1...10001).map { ContactRow(name: "c\($0)", phones: [("010\($0)", "mobile")], emails: []) }
+        let body = ContactRules.body(rows, device: "iPhone")
+        let items = body["items"]?.arrayValue ?? []
+        #expect(items.count == 10001)
+    }
 }
 
 @Suite struct WalletCryptoTests {

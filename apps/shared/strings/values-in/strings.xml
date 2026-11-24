@@ -1170,6 +1170,7 @@
     <string name="work_job_line">%1$s · Latar belakang</string>
     <string name="work_task_in_background">Di latar belakang</string>
     <string name="work_job_steps">Langkah %1$d dari %2$d</string>
+    <string name="work_job_step_count">Langkah %1$d</string>
     <string name="work_job_needs_input">Menunggumu</string>
     <string name="work_job_blocked">Macet</string>
     <string name="work_job_interrupted">Terputus</string>

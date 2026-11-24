@@ -98,19 +98,32 @@ class SpeechGateTest {
         assertEquals(listOf(SpeechGate.Out.Started), ev2)
     }
 
-    @Test fun `61 s of tone ends at 60 s`() {
+    @Test fun `a long turn is not cut at 60 s`() {
         val gate = SpeechGate()
-        // 61 seconds in chunks
         val events = mutableListOf<SpeechGate.Out>()
         val chunk1s = tone(1000)
-        for (i in 0 until 61) {
+        for (i in 0 until 90) {
+            events.addAll(gate.feed(chunk1s))
+        }
+        events.addAll(gate.feed(silence(1500)))
+        assertTrue(events.contains(SpeechGate.Out.Started))
+        val ended = events.filterIsInstance<SpeechGate.Out.Ended>()
+        assertEquals(1, ended.size)
+        assertTrue(ended[0].pcm16le.size >= 90 * 16000 * 2)
+    }
+
+    @Test fun `an older server's limit still ends the turn`() {
+        val gate = SpeechGate()
+        gate.maxMs = 120_000
+        val events = mutableListOf<SpeechGate.Out>()
+        val chunk1s = tone(1000)
+        for (i in 0 until 121) {
             events.addAll(gate.feed(chunk1s))
         }
         assertTrue(events.contains(SpeechGate.Out.Started))
         val ended = events.filterIsInstance<SpeechGate.Out.Ended>()
         assertEquals(1, ended.size)
-        // 60 s = 60 * 16000 * 2 = 1,920,000 bytes
-        assertEquals(60 * 16000 * 2, ended[0].pcm16le.size)
+        assertEquals(120 * 16000 * 2, ended[0].pcm16le.size)
     }
 
     @Test fun `odd chunk sizes give the same result as 640`() {

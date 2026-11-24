@@ -22,18 +22,15 @@ from .voice_download import DownloadError, ModelDownloader, Progress
 
 log = logging.getLogger("assistant.voice")
 
-MAX_SECONDS = 120
-GRACE_SECONDS = 5
 SAMPLE_RATE = 16000
 MAX_WAITING = 2
 TIMEOUT_S = 90.0
-MAX_BODY = 44 + (MAX_SECONDS + GRACE_SECONDS) * SAMPLE_RATE * 2   # 44-byte WAV header + PCM16 mono
 
 _TAG = re.compile(r"<\|[^|>]*\|>")
 
 
 class VoiceError(Exception):
-    """code: voice_not_ready | voice_too_long | voice_format | voice_busy | voice_runtime_missing | voice_timeout"""
+    """code: voice_not_ready | voice_format | voice_busy | voice_runtime_missing | voice_timeout"""
 
     def __init__(self, code: str):
         super().__init__(code)
@@ -66,23 +63,18 @@ def owner_language(meta_get: Callable[[str], str], app_lang: str | None) -> str:
 
 
 def pcm_from_wav(wav: bytes) -> bytes:
-    """16-bit mono 16 kHz WAV -> raw PCM16 frames. Anything else is refused (voice_format) and a too-long clip (voice_too_long)."""
+    """16-bit mono 16 kHz WAV -> raw PCM16 frames. Anything else is refused (voice_format)."""
     try:
         with wave.open(io.BytesIO(wav), "rb") as w:
             if w.getnchannels() != 1 or w.getsampwidth() != 2 or w.getframerate() != SAMPLE_RATE:
                 raise VoiceError("voice_format")
             frames = w.readframes(w.getnframes())
-            seconds = w.getnframes() / SAMPLE_RATE
     except (wave.Error, EOFError) as e:
         raise VoiceError("voice_format") from e
-    if seconds > MAX_SECONDS + GRACE_SECONDS:
-        raise VoiceError("voice_too_long")
     return frames
 
 
 class Voice:
-    MAX_SECONDS = MAX_SECONDS
-
     def __init__(self, store: Any, downloader: ModelDownloader, client: VoiceClientProtocol,
                  converter: Callable[[str], str] | None = None):
         self.store = store
@@ -136,7 +128,6 @@ class Voice:
             "progress": progress,
             "error": self._error or (self.store.meta("voice_error") or None),
             "models": [m.view() for m in vm.CATALOG.values()],
-            "max_seconds": MAX_SECONDS,
             "runtime": "ready" if await self.runtime_ready() else "missing",
         }
 

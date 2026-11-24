@@ -57,6 +57,7 @@ fun voiceProblemLine(problem: VoiceProblem): String = when (problem) {
     VoiceProblem.OFFLINE -> string(Res.string.voice_server_offline)
     VoiceProblem.BUSY -> string(Res.string.voice_server_busy)
     VoiceProblem.TOO_LONG -> string(Res.string.voice_server_too_long)
+    VoiceProblem.TOO_BIG -> string(Res.string.voice_server_too_big)
     VoiceProblem.NOT_READY -> string(Res.string.voice_server_download_failed)
     VoiceProblem.FAILED -> string(Res.string.voice_dictation_failed)
 }

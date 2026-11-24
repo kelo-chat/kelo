@@ -283,14 +283,13 @@ data class ModelFacts(
     @SerialName("effort_note") val effortNote: String? = null,
 )
 
-/** How much chat history is kept on the phone for the next open: the newest messages, within a size budget. */
+/** How much chat history is kept on the phone for the next open: the messages it was given, within a size budget. */
 object ChatHistoryCache {
-    const val MAX_MESSAGES = 200
     /** Characters of message text in all (a few long replies must not make the file huge) */
     const val MAX_CHARS = 300_000
 
     fun trim(messages: List<StoredMessage>): List<StoredMessage> {
-        val last = if (messages.size > MAX_MESSAGES) messages.takeLast(MAX_MESSAGES) else messages
+        val last = messages
         var total = last.sumOf { it.content.length.toLong() }
         var from = 0
         while (total > MAX_CHARS && from < last.size - 1) total -= last[from++].content.length

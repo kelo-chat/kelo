@@ -72,9 +72,10 @@ SITUATION: dict[str, dict[str, Any]] = {
 }
 PATHS = {"contacts": "contacts", "messages": "messages", "call-log": "call_log", "health": "health", "dialer": "dialer",
          "notifications": "notifications"}
-LIMITS = {"contacts": 10_000, "messages": 6000, "call_log": 5000, "health": 400}
-MAX_BYTES = {"contacts": 4_000_000, "messages": 8_000_000, "call_log": 2_000_000, "health": 1_000_000, "dialer": 10_000,
-             "notifications": 1_000_000}
+LIMITS = {"health": 400}
+# Request size per kind; contacts, messages and call_log have none (owner 2026-11-22: the phone sends all of it). Their body is read
+# only after the token is checked (api/mail_calendar.py put_phone).
+MAX_BYTES = {"health": 1_000_000, "dialer": 10_000, "notifications": 1_000_000}
 KEEP_NOTIFICATION_DAYS = 7
 MAX_NOTIFICATIONS = 3000            # per phone; the oldest go first
 MAX_BATCH = 300
@@ -270,7 +271,7 @@ class PhoneData:
             if not isinstance(raw, list):
                 raise ValueError("items must be a list")
             clean = {"contacts": clean_contact, "messages": clean_message, "call_log": clean_call}[kind]
-            items = [x for x in (clean(i) for i in raw[:LIMITS[kind]]) if x is not None]
+            items = [x for x in (clean(i) for i in raw) if x is not None]
             if kind != "contacts":
                 items.sort(key=lambda x: x["at"], reverse=True)
             data = {"items": items, "window_days": _int(body.get("window_days"), 1, 365) or 30}

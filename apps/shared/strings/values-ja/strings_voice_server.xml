@@ -14,6 +14,7 @@
     <string name="voice_server_offline">Kelo サーバーに接続できず、文字に変換できませんでした。</string>
     <string name="voice_server_busy">Kelo サーバーが別の録音を処理中です。少し経ってからもう一度お試しください。</string>
     <string name="voice_server_too_long">録音が長すぎます。2 分以内にお話しください。</string>
+    <string name="voice_server_too_big">録音が大きすぎて Kelo サーバーに届きませんでした。</string>
     <string name="voice_page_title">音声</string>
     <string name="voice_page_intro">話した声は Kelo サーバーで文字になり、入力欄に入ります。自動で送信されることはありません。</string>
     <string name="voice_model_in_use">使用中の音声モデル</string>

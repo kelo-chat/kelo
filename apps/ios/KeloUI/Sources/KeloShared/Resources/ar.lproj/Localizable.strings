@@ -1180,6 +1180,7 @@
 "work_job_line" = "%1$s · في الخلفية";
 "work_task_in_background" = "في الخلفية";
 "work_job_steps" = "الخطوة %1$d من %2$d";
+"work_job_step_count" = "الخطوة %1$d";
 "work_job_needs_input" = "بانتظارك";
 "work_job_blocked" = "عالقة";
 "work_job_interrupted" = "مقاطَعة";
@@ -1938,6 +1939,7 @@
 "device_send_now" = "إرسال الآن";
 "device_sending" = "جارٍ الإرسال…";
 "device_send_failed" = "تعذّر الإرسال. سأحاول مجددًا بعد قليل.";
+"device_send_too_large" = "الحجم كبير جدًا لإرساله دفعة واحدة. إذا لم يكن خادم Kelo محدّثًا، فحدّثه.";
 "device_off_failed" = "تم الإيقاف. يُحذف ما تبقى على الخادم عند الاتصال التالي.";
 "device_denied" = "الإذن متوقف. اسمح به من الإعدادات لتفعيل هذه الميزة.";
 "device_open_settings" = "فتح الإعدادات";
@@ -2760,6 +2762,7 @@
 "voice_server_offline" = "تعذّر الوصول إلى خادم Kelo لتحويل الكلام إلى نص.";
 "voice_server_busy" = "خادم Kelo يعالج تسجيلًا آخر. حاول مرة أخرى بعد قليل.";
 "voice_server_too_long" = "التسجيل طويل جدًا. تحدّث لأقل من دقيقتين.";
+"voice_server_too_big" = "التسجيل كبير جدًا ولم يصل إلى خادم Kelo.";
 "voice_page_title" = "الصوت";
 "voice_page_intro" = "يتحوّل صوتك إلى نص على خادم Kelo ويدخل النص إلى الحقل. لا يُرسل شيء تلقائيًا.";
 "voice_model_in_use" = "نموذج الكلام المستخدم";

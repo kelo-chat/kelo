@@ -39,10 +39,13 @@ class RecordingBarRulesTest {
     }
 
     @Test fun endsInCountsTheLastTenSeconds() {
-        assertNull(RecordingBarRules.endsIn(109_999L))
-        assertEquals(10, RecordingBarRules.endsIn(110_000L))
-        assertEquals(0, RecordingBarRules.endsIn(120_000L))
-        assertEquals(0, RecordingBarRules.endsIn(130_000L))
+        assertNull(RecordingBarRules.endsIn(109_999L, 120_000L))
+        assertEquals(10, RecordingBarRules.endsIn(110_000L, 120_000L))
+        assertEquals(0, RecordingBarRules.endsIn(120_000L, 120_000L))
+    }
+
+    @Test fun thereIsNoCountdownWithoutAServerLimit() {
+        assertNull(RecordingBarRules.endsIn(130_000L, null))
     }
 
     @Test fun sendIsOffWhileTurningToTextOrKeloReplies() {

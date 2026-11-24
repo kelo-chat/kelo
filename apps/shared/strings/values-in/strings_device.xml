@@ -34,6 +34,7 @@
     <string name="device_send_now">Kirim sekarang</string>
     <string name="device_sending">Mengirim…</string>
     <string name="device_send_failed">Gagal mengirim. Sebentar lagi aku coba lagi.</string>
+    <string name="device_send_too_large">Terlalu besar untuk dikirim sekaligus. Jika server Kelo belum versi terbaru, perbarui dulu.</string>
     <string name="device_off_failed">Dimatikan. Sisa data di server dihapus saat tersambung lagi.</string>
     <string name="device_denied">Izin sedang mati. Izinkan di Pengaturan untuk menyalakannya.</string>
     <string name="device_open_settings">Buka Pengaturan</string>

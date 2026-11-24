@@ -36,7 +36,7 @@ def names(tools):
 
 ACTING = ("browser_click", "browser_click_at", "browser_type", "browser_drag", "browser_upload", "browser_login", "browser_look",
           "browser_human_check", "browser_private", "browser_fill_shipping", "find_login_code")
-KEPT = ("browser_site_state", "browser_forget_site")   # the chat's data controls only (owner 2026-11-19 03:10: no web work in the chat)
+KEPT = ("browser_site_state", "browser_forget_site", "browser_try_site_again")   # the chat's data controls only (owner 2026-11-19 03:10: no web work in the chat)
 JOB_WEB = ("browser_open", "browser_read", "browser_downloads", "browser_save_download", "browser_save_pdf")
 OTHERS = ("web_search", "web_fetch", "read_file", "delegate", "begin_order", "request_login", "vault_status", "checkout_review",
           "android_tap", "android_send_screenshot")
@@ -130,7 +130,8 @@ async def test_asked_to_book_on_a_site_the_chat_delegates_a_browser_job_and_cann
         w = await one_worker(c, "done")
     assert w["kind"] == "browser"
     assert "delegate" in seen["chat"] and "browser_read" not in seen["chat"] and not seen["chat"] & (set(ACTING) | set(JOB_WEB))   # the chat cannot read or click a page
-    assert set(ACTING) <= seen["job"] and set(KEPT) - {"browser_forget_site"} <= seen["job"]    # forgetting a site's data is the chat's alone (MAIN_ONLY)
+    assert set(ACTING) <= seen["job"] and set(KEPT) - {"browser_forget_site", "browser_try_site_again"} <= seen["job"]    # the owner's data controls and the try-again are the chat's alone (MAIN_ONLY)
+    assert "browser_try_site_again" not in seen["job"]
     assert "you are that job" in seen["brief"] and "window side" in seen["brief"]
 
 

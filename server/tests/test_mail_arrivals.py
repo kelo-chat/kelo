@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from urllib.parse import parse_qs, urlsplit
 
@@ -317,3 +318,17 @@ async def test_mailboxes_routes_arrivals_to_the_right_backend(tmp_path):
     g.rows["inbox"].append(row(1, "2026-11-10T01:00:00Z"))
     got = await boxes.arrivals("outlook", {"t": "2026-11-10T00:00:00Z"})
     assert [r["subject"] for r in got["rows"]] == ["mail 1"]
+
+
+async def test_a_cursor_at_a_time_reads_only_mail_that_arrived_after_it(tmp_path):
+    fake = FakeImap()
+    st, mail, acct = mailbox(tmp_path, fake)
+    fake.add("arrived at ten")                    # every pretend IMAP message arrived 2026-11-06 10:00 +09:00
+    arrived = datetime(2026, 11, 6, 10, 0, tzinfo=timezone(timedelta(hours=9))).timestamp()
+    assert [r["subject"] for r in (await mail.arrivals(acct, Mail.cursor_at(arrived - 60)))["rows"]] == ["arrived at ten"]
+    assert (await mail.arrivals(acct, Mail.cursor_at(arrived + 60)))["rows"] == []
+    g, gm = outlook(tmp_path)
+    g.rows["inbox"] += [row(1, "2026-11-10T01:00:00Z", subject="before"), row(2, "2026-11-10T03:00:00Z", subject="after")]
+    got = await gm.arrivals("outlook", GraphMail.cursor_at(datetime(2026, 11, 10, 2, 0, tzinfo=timezone.utc).timestamp()))
+    assert [r["subject"] for r in got["rows"]] == ["after"]
+    assert Mailboxes(Mail(Store(tmp_path / "j.db")), gm).cursor_at("outlook", 0) == {"t": "1970-01-01T00:00:00Z"}

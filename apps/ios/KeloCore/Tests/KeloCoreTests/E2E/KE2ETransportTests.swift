@@ -20,6 +20,8 @@ final class FakeE2EServer: HTTPTransport, @unchecked Sendable {
     /// Refuse the next sealed call with a clock answer carrying this `now` (spec 5.13).
     var clockRefusals: [Int64] = []
     var cutLastFrame = false
+    /// A plaintext answer from the KE2E address itself (a proxy or tunnel on the way); nil = the server answers.
+    var outerAnswer: (@Sendable (URLRequest) -> (Int, Data))? = nil
 
     var wire: [URLRequest] { lock.withLock { _wire } }
     var inner: [Inner] { lock.withLock { _inner } }
@@ -34,6 +36,7 @@ final class FakeE2EServer: HTTPTransport, @unchecked Sendable {
             return (200, Data(#"{"v": 1, "kid": "\#(k.kid)", "pk": "\#(k.base64url)", "fingerprint": "\#(k.fingerprint)"}"#.utf8))
         }
         guard path == KE2E.path else { return plain(r) }
+        if let outerAnswer { return outerAnswer(r) }
         guard offersKE2E else { return (404, Data(#"{"detail":"Not Found"}"#.utf8)) }
         let outer = upload ?? r.httpBody ?? Data()
         let env = try KE2EEnvelope.parse(outer)
@@ -135,6 +138,15 @@ final class FakeE2EServer: HTTPTransport, @unchecked Sendable {
         #expect(s.wire.allSatisfy { $0.url?.path == "/e2e" })
     }
 
+    @Test func aPlain413OnTheWayIsTooLargeAndItsBodyIsNotUsed() async throws {
+        let s = FakeE2EServer()
+        s.outerAnswer = { _ in (413, Data(#"{"code": "voice_too_long", "detail": "leaked?"}"#.utf8)) }
+        let api = s.api(pin: KE2EPin(key: s.key, verified: true))
+        do { _ = try await api.request("POST", "/api/voice/transcribe"); Issue.record("no error") } catch let e as ApiError {
+            #expect(e.status == 413 && e.code == KE2ETransport.tooLargeCode && !e.detail.contains("leaked"))
+        }
+    }
+
     @Test func aPinnedServerWithoutE2EIsNotUsedInPlaintext() async throws {
         let s = FakeE2EServer()
         let pin = KE2EPin(key: s.key, verified: true)
@@ -206,6 +218,28 @@ final class FakeE2EServer: HTTPTransport, @unchecked Sendable {
         // nothing of the file on the wire, and no temporary file left behind
         let leftovers = (try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? []
         #expect(!leftovers.contains { $0.hasSuffix(".ke2e") })
+    }
+
+    @Test func aSizeRefusalOnTheWayIsTooLarge() throws {
+        let s = FakeE2EServer()
+        let t = KE2ETransport(base: s, baseUrl: "https://kelo.test", state: KE2EState(pin: KE2EPin(key: s.key, verified: true)))
+        let e = try #require(t.outerFailure(413, Data("<html>413 Request Entity Too Large</html>".utf8), ["content-type": "text/html"]) as? ApiError)
+        #expect(e.status == 413 && e.isTooLarge && !e.isTransient)
+        #expect(!ApiError(status: 502, detail: "x").isTooLarge)
+    }
+
+    @Test func aPhoneSnapshotGoesUpAsAStreamedRequest() async throws {
+        let s = FakeE2EServer()
+        s.route = { _ in (200, ["content-type": "application/json"], [Data(#"{"ok": true, "count": 2}"#.utf8)]) }
+        let api = s.api(pin: KE2EPin(key: s.key, verified: true))
+        let body: JSON = .object(["items": .array([.object(["name": .string("엄마")]), .object(["name": .string("Kim")])])])
+        let answer = try await api.requestStreamed("PUT", "/api/phone/contacts", body: body)
+        #expect(answer["count"]?.intValue == 2)
+        let inner = try #require(s.inner.first)
+        #expect(inner.head.method == "PUT" && inner.head.path == "/api/phone/contacts")
+        #expect(inner.head.headers["content-type"]?.hasPrefix("application/json") == true)
+        #expect(try JSON.parse(inner.body) == body)
+        #expect(s.wire.first?.url?.path == "/e2e" && s.wire.first?.httpBody == nil)   // sent from a file (0x02), not one held envelope
     }
 
     @Test func liveFrameHeadersComeFromTheAnswerHead() async throws {

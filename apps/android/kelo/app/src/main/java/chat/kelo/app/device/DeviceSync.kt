@@ -34,7 +34,7 @@ import kotlinx.serialization.json.put
 import java.time.ZoneId
 
 /** What a row's sheet shows about the last send. */
-data class FeatureStatus(val busy: Boolean = false, val lastAt: Long = 0, val count: Int = 0, val failed: Boolean = false)
+data class FeatureStatus(val busy: Boolean = false, val lastAt: Long = 0, val count: Int = 0, val failed: Boolean = false, val tooLarge: Boolean = false)
 
 /**
  * Keeps the user's server up to date with what this phone shares (each row under 이 기기에서): on app open/resume (at most every few
@@ -91,7 +91,7 @@ object DeviceSync {
         val api = api(app) ?: return false
         if (!force && !DeviceRules.due(f, prefs.lastAt(f), System.currentTimeMillis())) return true
         return locks.getValue(f).withLock {
-            set(f) { it.copy(busy = true, failed = false) }
+            set(f) { it.copy(busy = true, failed = false, tooLarge = false) }
             try {
                 val count = send(app, api, f)
                 val now = System.currentTimeMillis()
@@ -102,7 +102,7 @@ object DeviceSync {
                 throw e
             } catch (e: Exception) {
                 if (e !is ApiError) Log.w(TAG, "${f.key} not sent", e)
-                set(f) { it.copy(busy = false, failed = true) }
+                set(f) { it.copy(busy = false, failed = true, tooLarge = DeviceRules.tooLarge(e)) }
                 false
             }
         }
@@ -117,19 +117,19 @@ object DeviceSync {
             DeviceFeature.CONTACTS -> {
                 val rows = withContext(Dispatchers.IO) { DeviceReaders.contacts(app.contentResolver) }
                 api.put<JsonElement>(f.path!!, DeviceRules.contactsBody(rows, device))
-                rows.size.coerceAtMost(DeviceRules.MAX_CONTACTS)
+                rows.size
             }
             DeviceFeature.MESSAGES -> {
                 val days = prefs.messageDays
                 val rows = withContext(Dispatchers.IO) { DeviceReaders.messages(app.contentResolver, now - days * 86_400_000L) }
                 val canSend = prefs.smsSend && has(app, "android.permission.SEND_SMS")
                 api.put<JsonElement>(f.path!!, DeviceRules.messagesBody(rows, days, canSend, device))
-                rows.size.coerceAtMost(DeviceRules.MAX_MESSAGES)
+                rows.size
             }
             DeviceFeature.CALL_LOG -> {
                 val rows = withContext(Dispatchers.IO) { DeviceReaders.calls(app.contentResolver, now - DeviceRules.CALL_DAYS * 86_400_000L) }
                 api.put<JsonElement>(f.path!!, DeviceRules.callsBody(rows, device))
-                rows.size.coerceAtMost(DeviceRules.MAX_CALLS)
+                rows.size
             }
             DeviceFeature.HEALTH -> {
                 val zone = ZoneId.systemDefault()

@@ -36,6 +36,7 @@ custom skill wins. Proposals (the agent's drafts waiting for the owner) are in c
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -75,22 +76,21 @@ REGION = re.compile(r"^[A-Z]{2}$")
 FILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 SOURCES_FILE = ".kelo-sources.json"           # in the installed folder: where each package came from and what the owner approved
+APPROVED_DIR = ".approved"                     # in the custom skills folder: <id>/ holds each custom skill exactly as the owner approved it
 NEST_STATE = ".kelo-nest.json"                # in the installed folder: packages the owner turned off, withdrawn ones, pins (nest.py)
 ITEM_PREFIX = "pkg-"                          # vault items of installed connectors: pkg-<id>, apart from every built-in item
 ICON_PREFIX = "pkg_"                          # icon names of installed connectors: pkg_<id> (same URL form as the built-in icons)
 
 # sizes (bytes / counts)
 MAX_MANIFEST = 64 * 1024
-MAX_TEXT_FILE = 128 * 1024                    # SKILL.md and each extra .md file
+MAX_TEXT_FILE = 128 * 1024                    # SKILL.md and each extra .md file of a package (not of a custom skill: _text_limit)
 MAX_ICON = 512 * 1024
-MAX_FILES = 64                                # files in one package, every subfolder counted
-MAX_TOTAL = 2 * 1024 * 1024                   # bytes in one package
+MAX_FILES = 64                                # files in one package, every subfolder counted (not in a custom skill: _scan_limits)
+MAX_TOTAL = 2 * 1024 * 1024                   # bytes in one package (not in a custom skill: _scan_limits)
 MAX_DRAFT_FILE = 256 * 1024                   # a file in a draft (docs/nest.md)
 MAX_DRAFT_TOTAL = 2 * 1024 * 1024              # total bytes in one draft
 MAX_DEPTH = 4
 MAX_PACKAGES = 200                            # installed packages read; the rest are left out
-CUSTOM_FILES = 16                             # .md files in one custom skill
-CUSTOM_TOTAL = 512 * 1024                     # bytes in one custom skill (its approved text is kept in the source record)
 SOURCES = ("builtin", "custom", "draft", "installed")  # where a skill comes from, in the order they are listed
 # text lengths (characters)
 NAME_LEN, DESC_LEN, AUTHOR_LEN, LINE_LEN, NOTE_LEN = 60, 300, 80, 200, 400
@@ -349,7 +349,16 @@ def _connect(raw: Any) -> Mapping[str, Any]:
     return MappingProxyType(out)
 
 
-def _scan(folder: Path) -> tuple[list[tuple[str, int]], int]:
+def _scan_limits(source: str) -> dict[str, int | None]:
+    """How many files and how many bytes in all a skill folder may hold, by where it comes from: a custom skill no count and no total
+    (Kelo wrote it on this server and the owner approved exactly that text; owner decision 2026-11-22), every other folder the package
+    limits MAX_FILES / MAX_TOTAL. Passed to _scan as keywords."""
+    if source == "custom":
+        return {"max_files": None, "max_total": None}
+    return {"max_files": MAX_FILES, "max_total": MAX_TOTAL}
+
+
+def _scan(folder: Path, *, max_files: int | None = MAX_FILES, max_total: int | None = MAX_TOTAL) -> tuple[list[tuple[str, int]], int]:
     """Every file in a package folder as (relative path, size), refusing symlinks, special files, deep trees and size limits.
     Returns (files, fingerprint-ish total size)."""
     if folder.is_symlink() or not folder.is_dir():
@@ -374,10 +383,10 @@ def _scan(folder: Path) -> tuple[list[tuple[str, int]], int]:
                     raise PackageError(f"{rel} is not a plain file")
                 files.append((rel, st.st_size))
                 total += st.st_size
-                if len(files) > MAX_FILES:
-                    raise PackageError(f"more than {MAX_FILES} files")
-                if total > MAX_TOTAL:
-                    raise PackageError(f"larger than {MAX_TOTAL // 1024} KiB in all")
+                if max_files is not None and len(files) > max_files:
+                    raise PackageError(f"more than {max_files} files")
+                if max_total is not None and total > max_total:
+                    raise PackageError(f"larger than {max_total // 1024} KiB in all")
     return files, total
 
 
@@ -406,8 +415,17 @@ def scan_secrets(folder: Path) -> list[dict[str, Any]]:
     return _secret_hits(Path(folder), files)
 
 
-def _read_text(path: Path, limit: int, what: str) -> str:
-    if path.stat().st_size > limit:
+def _text_limit(source: str) -> int | None:
+    """Bytes one text file of a skill may have, by where the skill comes from: a draft MAX_DRAFT_FILE, a package (built in or
+    installed from a link) MAX_TEXT_FILE, a custom skill none (Kelo wrote it on this server and the owner approved exactly that text;
+    owner decision 2026-11-22)."""
+    if source == "custom":
+        return None
+    return MAX_DRAFT_FILE if source == "draft" else MAX_TEXT_FILE
+
+
+def _read_text(path: Path, limit: int | None, what: str) -> str:
+    if limit is not None and path.stat().st_size > limit:
         raise PackageError(f"{what} is larger than {limit // 1024} KiB")
     try:
         return path.read_text(encoding="utf-8")
@@ -415,12 +433,12 @@ def _read_text(path: Path, limit: int, what: str) -> str:
         raise PackageError(f"{what} is not UTF-8 text") from None
 
 
-def _skill_files(folder: Path, files: list[tuple[str, int]], *, max_file: int = MAX_TEXT_FILE) -> tuple[str, ...]:
+def _skill_files(folder: Path, files: list[tuple[str, int]], *, max_file: int | None = MAX_TEXT_FILE) -> tuple[str, ...]:
     extra = []
     for rel, size in files:
         if "/" in rel or os.sep in rel or not rel.endswith(".md") or rel == SKILL_FILE or not FILE_NAME.fullmatch(rel):
             continue
-        if size > max_file:
+        if max_file is not None and size > max_file:
             raise PackageError(f"{rel} is larger than {max_file // 1024} KiB")
         extra.append(rel)
     return tuple(sorted(extra))
@@ -431,10 +449,10 @@ SENSITIVE = ("type", "url", "hosts", "placement", "base_url", "verify", "mcp_url
              "client", "params")   # connector fields that decide where a key or a sign-in goes
 
 
-def file_hashes(folder: Path) -> dict[str, str]:
-    """sha256 of every file in a package folder by its relative path ('/'-separated), sorted. The same walk as loading (_scan):
-    nothing is left out, and a link, a special file or a size limit refuses the package."""
-    files, _ = _scan(Path(folder))
+def file_hashes(folder: Path, *, source: str = "installed") -> dict[str, str]:
+    """sha256 of every file in a package folder by its relative path ('/'-separated), sorted. The same walk as loading (_scan, with the
+    limits of `source`): nothing is left out, and a link, a special file or a limit refuses the package."""
+    files, _ = _scan(Path(folder), **_scan_limits(source))
     out: dict[str, str] = {}
     for rel, _size in files:
         h = hashlib.sha256()
@@ -562,11 +580,11 @@ def load_package(folder: Path, *, source: str = "installed", warnings: list[str]
 
     folder = Path(folder)
     warn = warnings if warnings is not None else []
-    files, _ = _scan(folder)
+    files, _ = _scan(folder, **_scan_limits(source))
     names = {rel for rel, _ in files}
     manifest: dict[str, Any] = {}
     manifest_limit = MAX_DRAFT_FILE if source == "draft" else MAX_MANIFEST
-    text_limit = MAX_DRAFT_FILE if source == "draft" else MAX_TEXT_FILE
+    text_limit = _text_limit(source)
     if MANIFEST in names:
         raw = _read_text(folder / MANIFEST, manifest_limit, MANIFEST)
         try:
@@ -922,7 +940,7 @@ class Registry:
         root = self.custom_dir
         if root is None or not root.is_dir():
             return custom, pending
-        records = self._read_records(root)
+        records = self._move_approved_texts(root, self._read_records(root))
         try:
             folders = sorted(root.iterdir())
         except OSError:
@@ -938,15 +956,18 @@ class Registry:
                 continue
             try:
                 pkg = load_custom(d, warnings)
-                hashes = file_hashes(d)
+                hashes = file_hashes(d, source="custom")
             except (PackageError, OSError) as e:
                 problems.append(f"custom skill {d.name}: {e}")
                 continue
             digest = content_hash(hashes)
-            rec = records.get(pkg.id)
-            if rec is None or rec.get("approved_hash") != digest:
-                pending[pkg.id] = {"id": pkg.id, "state": "new" if rec is None else "changed", "content_hash": digest,
-                                   "approved_hash": (rec or {}).get("approved_hash"), "changes": describe_changes(rec, hashes, sensitive_fields(pkg)),
+            approved = self._approved_hashes(pkg.id)        # the approval is the approved copy itself, not a line in the records file
+            if approved is None or content_hash(approved) != digest:
+                rec = records.get(pkg.id) or {}
+                base = {"files": approved, "sensitive": rec.get("sensitive", [])} if approved is not None else None
+                pending[pkg.id] = {"id": pkg.id, "state": "new" if approved is None else "changed", "content_hash": digest,
+                                   "approved_hash": content_hash(approved) if approved is not None else None,
+                                   "changes": describe_changes(base, hashes, sensitive_fields(pkg)),
                                    "description": pkg.description, "name": pkg.name}
                 problems.append(f"custom skill {pkg.id}: not approved as it is now, so it is not used until the owner approves it")
                 continue
@@ -959,12 +980,14 @@ class Registry:
         if root is None:
             return {}
         f = root / SOURCES_FILE
+        own = root == self.custom_dir   # custom skills: their approval is the approved copy (APPROVED_DIR); this file only says where they came from
         try:
-            if f.is_symlink() or not f.is_file() or f.stat().st_size > 4 * 1024 * 1024:
+            if f.is_symlink() or not f.is_file() or (not own and f.stat().st_size > 4 * 1024 * 1024):
                 return {}
             data = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            log.warning("package: %s could not be read; every package is treated as new", SOURCES_FILE)
+            log.warning("package: %s could not be read; %s", SOURCES_FILE,
+                        "custom skills keep their approved copies" if own else "every package is treated as new")
             return {}
         recs = data.get("packages") if isinstance(data, dict) else None
         return {k: v for k, v in recs.items() if isinstance(k, str) and isinstance(v, dict)} if isinstance(recs, dict) else {}
@@ -975,6 +998,11 @@ class Registry:
             return
         root.mkdir(parents=True, exist_ok=True)
         f = root / SOURCES_FILE
+        if root == self.custom_dir and f.is_file() and not f.is_symlink():
+            try:
+                json.loads(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                os.replace(f, f.with_name(f"{SOURCES_FILE}.damaged"))   # kept for a person to look at, never overwritten unread
         tmp = f.with_name(f"{SOURCES_FILE}.{uuid.uuid4().hex[:8]}.tmp")
         tmp.write_text(json.dumps({"format": 1, "packages": dict(sorted(records.items()))}, ensure_ascii=False, indent=1), encoding="utf-8")
         os.replace(tmp, f)
@@ -1223,7 +1251,7 @@ class Registry:
         f = p.path / name
         if f.is_symlink():
             raise PackageError(f"{pid}/{name} is a link")
-        return _read_text(f, MAX_TEXT_FILE, name)
+        return _read_text(f, _text_limit(p.source), name)
 
     # ---- custom skills: written on this server, used only as the owner approved them (custom_skills.py proposes them)
     def custom(self) -> list[Package]:
@@ -1254,8 +1282,8 @@ class Registry:
         folder = self.custom_dir / sid
         if folder.is_symlink() or not folder.is_dir():
             return {}
-        files, _ = _scan(folder)
-        return {rel.replace(os.sep, "/"): _read_text(folder / rel, MAX_TEXT_FILE, rel) for rel, _size in files}
+        files, _ = _scan(folder, **_scan_limits("custom"))
+        return {rel.replace(os.sep, "/"): _read_text(folder / rel, _text_limit("custom"), rel) for rel, _size in files}
 
     def custom_detail(self, sid: str) -> dict[str, Any] | None:
         """One custom skill for the apps to read: {"id", "name", "description", "text" (SKILL.md without its front matter),
@@ -1275,23 +1303,97 @@ class Registry:
         if folder.is_symlink() or not folder.is_dir():
             return None
         try:
-            text = _read_text(folder / SKILL_FILE, MAX_TEXT_FILE, SKILL_FILE)
+            text = _read_text(folder / SKILL_FILE, _text_limit("custom"), SKILL_FILE)
             created = int(folder.stat().st_mtime)
         except (PackageError, OSError):
             return None
         return {"id": sid, "name": name, "description": description, "text": front_matter(text)[1], "created_at": created, "state": state}
 
     def custom_approved(self, sid: str) -> dict[str, str]:
-        """The files of a custom skill as the owner last approved them ({} when never approved)."""
-        if self.custom_dir is None:
+        """The files of a custom skill as the owner last approved them ({} when never approved): its approved copy."""
+        copy = self._approved_copy(sid)
+        if copy is None:
             return {}
-        texts = (self._read_records(self.custom_dir).get(sid) or {}).get("texts")
-        return {k: v for k, v in texts.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(texts, dict) else {}
+        files, _ = _scan(copy, **_scan_limits("custom"))
+        return {rel.replace(os.sep, "/"): _read_text(copy / rel, _text_limit("custom"), rel) for rel, _size in files}
+
+    def _approved_copy(self, sid: str) -> Path | None:
+        """The folder holding a custom skill as the owner approved it, or None (never approved, or no custom folder)."""
+        if self.custom_dir is None or not SKILL_ID.fullmatch(sid or ""):
+            return None
+        copy = self.custom_dir / APPROVED_DIR / sid
+        return copy if copy.is_dir() and not copy.is_symlink() else None
+
+    def _approved_hashes(self, sid: str) -> dict[str, str] | None:
+        """file_hashes of a custom skill's approved copy, or None when it was never approved (or the copy cannot be read)."""
+        copy = self._approved_copy(sid)
+        if copy is None:
+            return None
+        try:
+            return file_hashes(copy, source="custom")
+        except (PackageError, OSError):
+            return None
+
+    def _keep_approved(self, sid: str, hashes: Mapping[str, str], *, source: Path | None = None,
+                       texts: Mapping[str, str] | None = None) -> None:
+        """Write the approved copy of a custom skill: exactly the files in `hashes` (what the owner approved), as bytes from the folder
+        `source` or encoded from `texts`. After writing, the copy's hash must equal content_hash(hashes); otherwise the new copy is
+        removed and PackageError raised (the files changed after they were looked at). Replaces the earlier copy in one rename."""
+        assert self.custom_dir is not None
+        base = self.custom_dir / APPROVED_DIR
+        base.mkdir(parents=True, exist_ok=True)
+        work = base / f".{sid}-{uuid.uuid4().hex[:8]}.tmp"
+        try:
+            work.mkdir()
+            for rel in hashes:
+                if not FILE_NAME.fullmatch(rel) or not rel.endswith(".md"):
+                    raise PackageError(f"{rel}: a custom skill holds only .md files at its top level")
+                if source is not None:
+                    shutil.copyfile(source / rel, work / rel)          # bytes as they are: no line-end or encoding change
+                else:
+                    (work / rel).write_bytes(str((texts or {}).get(rel, "")).encode("utf-8"))
+            if content_hash(file_hashes(work, source="custom")) != content_hash(hashes):
+                raise PackageError(f"{sid} changed again since you looked; look at it once more")
+            old = base / sid
+            if old.is_symlink() or old.is_file():
+                old.unlink()
+            elif old.exists():
+                shutil.rmtree(old)
+            os.replace(work, old)
+        finally:
+            if work.exists():
+                shutil.rmtree(work, ignore_errors=True)
+
+    def _move_approved_texts(self, root: Path, records: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """Records written before 2026-11-22 kept each custom skill's approved text inline ("texts", "approved_body"). Each one moves
+        into its approved copy once (only when that text still matches the approved hash), and the records file loses it."""
+        moved = False
+        for sid, rec in records.items():
+            if not SKILL_ID.fullmatch(sid):
+                continue
+            texts = rec.get("texts")
+            if self._approved_copy(sid) is None and rec.get("approved_hash"):
+                clean = {k: v for k, v in texts.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(texts, dict) else {}
+                got = {k: hashlib.sha256(v.encode("utf-8")).hexdigest() for k, v in clean.items()}
+                folder = root / sid
+                with contextlib.suppress(PackageError, OSError):
+                    if clean and content_hash(got) == rec["approved_hash"]:
+                        self._keep_approved(sid, got, texts=clean)
+                    elif folder.is_dir() and not folder.is_symlink():   # the text was decoded (line ends): the folder may still be the approved bytes
+                        now = file_hashes(folder, source="custom")
+                        if content_hash(now) == rec["approved_hash"]:
+                            self._keep_approved(sid, now, source=folder)
+            if "texts" in rec or "approved_body" in rec:
+                rec.pop("texts", None)
+                rec.pop("approved_body", None)
+                moved = True
+        if moved:
+            self._write_records(records, root)
+        return records
 
     def write_custom(self, sid: str, files: Mapping[str, str], *, origin: Mapping[str, Any] | None = None, keep_others: bool = True) -> Package:
         """The owner approved exactly this text: write the custom skill's files (by default the other approved .md files stay) and
         record their content hash as approved. Refuses a built-in or installed id. Raises PackageError."""
-        from .home import front_matter
         if self.custom_dir is None:
             raise PackageError("this server has no folder for custom skills")
         sid = self.check_custom_id(sid)
@@ -1310,20 +1412,15 @@ class Registry:
                         raise PackageError(f"{rel}: a custom skill holds only .md files at its top level")
                     (tmp / rel).write_text(text, encoding="utf-8")
                 pkg = load_custom(tmp)
-                hashes = file_hashes(tmp)
+                hashes = file_hashes(tmp, source="custom")
                 records = self._read_records(root)
                 old = records.get(sid) or {}
                 rec = self._new_record(pkg, hashes, dict(origin or old.get("source") or {"type": "local"}), reviewed=False)
-                rec["texts"] = dict(sorted(texts.items()))
                 if old.get("installed_at"):
                     rec["installed_at"] = old["installed_at"]
                 if origin and origin.get("outside_text"):
                     rec["outside_text"] = True
-                if origin and origin.get("body"):
-                    rec["approved_body"] = str(origin["body"])
-                elif SKILL_FILE in texts:
-                    _, b = front_matter(texts[SKILL_FILE])
-                    rec["approved_body"] = b.strip()
+                self._keep_approved(sid, hashes, source=tmp)   # the approval itself: a byte copy of the files just hashed, kept apart
                 records[sid] = rec
                 self._write_records(records, root)
                 if target.exists() or target.is_symlink():
@@ -1341,7 +1438,6 @@ class Registry:
     def approve_custom(self, sid: str, *, expected_hash: str | None = None) -> Package:
         """The owner approves a custom skill's files as they are on disk now (after looking at what changed). With `expected_hash`,
         only when the files are still the ones they looked at. Raises PackageError."""
-        from .home import front_matter
         if self.custom_dir is None:
             raise PackageError("this server has no folder for custom skills")
         sid = self.check_custom_id(sid)
@@ -1350,18 +1446,15 @@ class Registry:
             if not folder.is_dir() or folder.is_symlink():
                 raise PackageError(f"no custom skill {sid!r}")
             pkg = load_custom(folder)
-            hashes = file_hashes(folder)
+            hashes = file_hashes(folder, source="custom")
             if expected_hash is not None and content_hash(hashes) != expected_hash:
                 raise PackageError(f"{sid} changed again since you looked; look at it once more")
             records = self._read_records(self.custom_dir)
             old = records.get(sid) or {}
             rec = self._new_record(pkg, hashes, old.get("source") or {"type": "local"}, reviewed=False)
-            rec["texts"] = dict(sorted(self.custom_files(sid).items()))
             if old.get("installed_at"):
                 rec["installed_at"] = old["installed_at"]
-            if SKILL_FILE in rec["texts"]:
-                _, b = front_matter(rec["texts"][SKILL_FILE])
-                rec["approved_body"] = b.strip()
+            self._keep_approved(sid, hashes, source=folder)   # the bytes that were hashed (and shown), or a refusal if they changed since
             records[sid] = rec
             self._write_records(records, self.custom_dir)
             self._fingerprint = None
@@ -1377,18 +1470,15 @@ class Registry:
             return False
         with self._lock:
             target = self.custom_dir / sid
-            approved = self.custom_approved(sid)
+            copy = self._approved_copy(sid)
             if not (target.exists() or target.is_symlink()):
                 return False
-            if not approved:
+            if copy is None:
                 self._delete_custom(target)
             else:
                 tmp = self.custom_dir / f".{sid}-{uuid.uuid4().hex[:8]}.tmp"
                 try:
-                    tmp.mkdir()
-                    for rel, text in approved.items():
-                        if FILE_NAME.fullmatch(rel):
-                            (tmp / rel).write_text(text, encoding="utf-8")
+                    shutil.copytree(copy, tmp)              # the approved bytes, exactly (line ends included)
                     self._delete_custom(target)
                     os.replace(tmp, target)
                 finally:
@@ -1408,6 +1498,10 @@ class Registry:
             had = records.pop(sid, None) is not None
             if had:
                 self._write_records(records, self.custom_dir)
+            copy = self._approved_copy(sid)
+            if copy is not None:
+                shutil.rmtree(copy)
+                had = True
             if target.exists() or target.is_symlink():
                 self._delete_custom(target)
                 had = True
@@ -1586,14 +1680,10 @@ def load_custom(folder: Path, warnings: list[str] | None = None, *, check_name: 
     """A custom skill folder: SKILL.md (with front matter) and optional extra .md files at the top, nothing else, through the same
     checks as every skill folder. Raises PackageError."""
     folder = Path(folder)
-    files, total = _scan(folder)
+    files, _total = _scan(folder, **_scan_limits("custom"))
     for rel, _size in files:
         if "/" in rel or os.sep in rel or not rel.endswith(".md") or not FILE_NAME.fullmatch(rel):
             raise PackageError(f"{rel}: a custom skill holds only SKILL.md and other .md files at its top level")
-    if len(files) > CUSTOM_FILES:
-        raise PackageError(f"more than {CUSTOM_FILES} files")
-    if total > CUSTOM_TOTAL:
-        raise PackageError(f"larger than {CUSTOM_TOTAL // 1024} KiB in all")
     if not any(rel == SKILL_FILE for rel, _ in files):
         raise PackageError(f"a skill needs {SKILL_FILE}")
     return load_package(folder, source="custom", warnings=warnings, check_name=check_name)

@@ -214,6 +214,11 @@ class GraphMail:
         return [m for m in out if not m["bulk"]][:want] if skip_bulk else out
 
     # ---- what arrived since the last look (proactive.py)
+    @staticmethod
+    def cursor_at(ts: float) -> dict[str, Any]:
+        """A cursor at a moment: arrivals() then reads what was received after it."""
+        return {"t": datetime.fromtimestamp(float(ts), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+
     async def arrivals(self, account: str, cursor: dict[str, Any] | None, kind: str = "inbox") -> dict[str, Any] | None:
         """{"rows": [...oldest first], "cursor": {"t": ISO time}} of what was received after the cursor, paged through Graph's $skip, every
         page of it. kind "inbox": unread, Outlook's Focused inbox, no bulk headers; "promo": the Other inbox, unread; "junk": Junk Email,

@@ -33,6 +33,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
+from .hosting.capacity import DISK_KEEP_FREE_BYTES
 from .i18n import t
 from .media import AUDIO_SUFFIXES, VIDEO_SUFFIXES, MediaCache, disk_free, kind_of
 from .photos import IMAGE_SUFFIXES, MAX_IMAGE, PhotoError, is_image, prepare_upload
@@ -63,7 +64,7 @@ MEDIA_SUFFIXES = VIDEO_SUFFIXES | AUDIO_SUFFIXES
 UPLOAD_SUFFIXES = DOCUMENT_SUFFIXES | IMAGE_SUFFIXES | MEDIA_SUFFIXES
 MAX_UPLOAD = 99_000_000         # per file ("up to 100 MB": Cloudflare's tunnel refuses request bodies over 100 MB, this leaves room
                                 # for the request's own overhead); the storage cap (quota.py) and the free disk still apply
-DISK_MARGIN = 200_000_000       # an upload never fills the disk: this much stays free for the database and the system
+DISK_MARGIN = DISK_KEEP_FREE_BYTES   # an upload never fills the disk: this much stays free for the database and the system
 CHECK_EVERY = 32 * 1024**2      # while a file streams in, the cap and the free disk are checked again after this many bytes
 PART_SIZE = 90_000_000          # uploads in parts: every part but the last is exactly this big (under Cloudflare's 100 MB body limit)
 MAX_OPEN_PARTS = 3              # part-uploads that may be open at once
@@ -112,9 +113,9 @@ OLD_SIDE_TEMPLATES = {
 }
 
 
-# At most this many characters of each core file go into the prompt (the rest: read_file). MEMORY.md is kept near its budget by the
-# memory pass (memory_upkeep.py); the cap only bounds a file that grew between passes or was edited by hand.
-INJECT_CAPS = {"MEMORY.md": 6_000, "user.md": 3_000, "assistant.md": 3_000, "AGENTS.md": 3_000}
+# At most this many characters of each core file go into the prompt (the rest: read_file). MEMORY.md is injected whole (the memory
+# pass keeps it within its budget, memory_upkeep.MEMORY_BUDGET bytes, as the reference does); the others are cut here.
+INJECT_CAPS = {"user.md": 3_000, "assistant.md": 3_000, "AGENTS.md": 3_000}
 
 
 def bare_template(name: str, text: str) -> bool:
@@ -679,14 +680,20 @@ class Home:
             self.quota.wrote()
         return f"uploads/{target.name}"
 
-    def room_for(self, size: int) -> None:
-        """Raise HomeFull when `size` more bytes would pass the storage cap or leave the disk with less than DISK_MARGIN free."""
-        if self.quota:
-            self._check_room(size)
+    def disk_full(self, size: int, held: int = 0) -> HomeFull:
+        """The error for a file that does not fit on the Kelo server's disk (translated; the same text uploads use). `held`: bytes
+        other saves in progress have yet to write (not free for this file)."""
         free = disk_free(self.root)
-        if size + DISK_MARGIN > free:
-            raise HomeFull(t("The Kelo server's disk has no room for this file ({need} needed, {free} free).",
-                             need=_fmt(size), free=_fmt(max(0, free - DISK_MARGIN))))
+        return HomeFull(t("The Kelo server's disk has no room for this file ({need} needed, {free} free).",
+                          need=_fmt(size), free=_fmt(max(0, free - held - DISK_MARGIN))))
+
+    def room_for(self, size: int, held: int = 0) -> None:
+        """Raise HomeFull when `size` more bytes would pass the storage cap or leave the disk with less than DISK_MARGIN free.
+        `held`: bytes other saves in progress have claimed and not written yet; they count as already used."""
+        if self.quota:
+            self._check_room(size + held)
+        if size + held + DISK_MARGIN > disk_free(self.root):
+            raise self.disk_full(size, held)
 
     async def receive_upload(self, name: str, chunks: AsyncIterator[bytes], *, declared: int = 0, limit: int | None = None,
                              unlimited: bool = False) -> str:
@@ -997,8 +1004,8 @@ class Home:
             if bare_template(name, raw):   # nothing written yet: named once below instead of injecting the empty headings
                 empty.append(name)
                 continue
-            cap = min(per_file, INJECT_CAPS.get(name, per_file))
-            if len(raw) > cap:
+            cap = None if name == "MEMORY.md" else min(per_file, INJECT_CAPS.get(name, per_file))
+            if cap is not None and len(raw) > cap:
                 raw = raw[:cap] + f"\n[truncated; read_file {name} for the rest]"
             parts.append(f"### {name}\n{raw}")
         if empty:

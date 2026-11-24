@@ -14,6 +14,7 @@
     <string name="voice_server_offline">Không kết nối được tới máy chủ Kelo để chuyển thành văn bản.</string>
     <string name="voice_server_busy">Máy chủ Kelo đang xử lý một bản ghi khác. Thử lại sau ít phút.</string>
     <string name="voice_server_too_long">Bản ghi quá dài. Vui lòng nói dưới 2 phút.</string>
+    <string name="voice_server_too_big">Bản ghi âm quá lớn nên không tới được máy chủ Kelo.</string>
     <string name="voice_page_title">Giọng nói</string>
     <string name="voice_page_intro">Giọng nói của bạn được chuyển thành văn bản trên máy chủ Kelo, rồi văn bản được đưa vào ô nhập. Không có gì tự gửi đi.</string>
     <string name="voice_model_in_use">Mô hình giọng nói đang dùng</string>

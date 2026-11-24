@@ -138,7 +138,7 @@ import KeloShared
         let old = try KeloApi.decode(ModelList.self, try JSON.parse(#"{"provider": "p", "models": ["a"], "info": {"a": {"effort_levels": []}}, "stale": true, "fetched_at": 1700000000}"#))
         #expect(old.stale && old.info["a"]?.effortLevels == [])
         let trimmed = ChatHistory.trim((1...250).map { ChatMessage(id: Int64($0), content: "x") })
-        #expect(trimmed.count == 200 && trimmed.first?.id == 51)
+        #expect(trimmed.count == 250 && trimmed.first?.id == 1)
     }
 
     @Test func modelListFoldsLikeTheLevel() {

@@ -215,15 +215,13 @@ public struct ReplyCardImage: Codable, Equatable, Sendable {
 
 /// How much chat history is kept on the phone for the next open (Android ChatHistoryCache, same limits).
 public enum ChatHistory {
-    public static let maxMessages = ChatHistoryCache.maxMessages
     public static let maxChars = ChatHistoryCache.maxChars
 
     public static func trim(_ messages: [ChatMessage]) -> [ChatMessage] {
-        let last = messages.count > maxMessages ? Array(messages.suffix(maxMessages)) : messages
-        var total = last.reduce(0) { $0 + $1.content.utf16.count }
+        var total = messages.reduce(0) { $0 + $1.content.utf16.count }
         var from = 0
-        while total > maxChars && from < last.count - 1 { total -= last[from].content.utf16.count; from += 1 }
-        return from == 0 ? last : Array(last[from...])
+        while total > maxChars && from < messages.count - 1 { total -= messages[from].content.utf16.count; from += 1 }
+        return from == 0 ? messages : Array(messages[from...])
     }
 }
 

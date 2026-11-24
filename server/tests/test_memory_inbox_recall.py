@@ -7,10 +7,10 @@ import json
 import httpx
 
 from assistant.home import Home
-from assistant.memory_inbox import INBOX, INBOX_MAX, INBOX_SHOWN, MemoryInbox, inbox_tools
+from assistant.memory_inbox import INBOX, MemoryInbox, inbox_tools
 from assistant.memory_upkeep import fit_budget, line_date, tag_new_lines
 from assistant.providers import Done, TextDelta
-from assistant.recall import SHOWN_WINDOW, Recall, TurnRecall, query_terms, sections
+from assistant.recall import Recall, TurnRecall, query_terms, search_tool, sections
 from assistant.server import TURN_NOTE, Settings, create_app
 from assistant.store import Store
 
@@ -48,11 +48,24 @@ async def test_remember_writes_a_dated_line_with_its_source_newest_first(tmp_pat
     turn["owner_message"] = secret
     assert (await tool.handler({"quote": "password: hunter22"})).startswith("error:")   # a secret is never kept
     assert "hunter22" not in (home.root / INBOX).read_text()
-    for i in range(INBOX_MAX + 5):
+    for i in range(255):
         inbox.add(f"fact number {i}", "fact", seat)
-    assert len(inbox.lines()) == INBOX_MAX and "fact number 204" in inbox.lines()[0]
+    assert len(inbox.lines()) == 257 and "fact number 254" in inbox.lines()[0]     # no line limit: nothing is dropped
     block = inbox.prompt_block()
-    assert block.count("\n- ") == INBOX_SHOWN and "fact number 204" in block.splitlines()[1] and f"older in {INBOX}" in block
+    assert block.count("\n- ") == 257 and "fact number 254" in block.splitlines()[1] and "older in" not in block   # every line shown
+
+
+async def test_a_long_note_is_kept_whole(tmp_path):
+    from assistant.owner_messages import OwnerMessages
+    home = Home(tmp_path / "home")
+    inbox = MemoryInbox(home, tz=lambda: "UTC", clock=lambda: 1_800_000_000)
+    store = Store()
+    long = "Ask me before booking anything over 300 euros, " + ("and tell me which hotel it is, the rooms and the dates " * 6).strip()
+    assert len(long) > 300
+    mid = store.add_message("user", long, author="owner")
+    [tool] = inbox_tools(inbox, OwnerMessages(store), lambda: {"source": "chat", "unattended": False, "owner_message": mid})
+    out = await tool.handler({"quote": long, "kind": "preference"})
+    assert out.startswith("noted:") and long in inbox.lines()[0]                   # the whole quote, not the first 300 characters
 
 
 def test_new_lines_get_a_date_and_the_oldest_go_first():
@@ -111,24 +124,17 @@ def test_the_index_finds_the_right_section_and_keeps_up_with_changes(tmp_path):
     assert r.search("visa") == []                                   # the inbox is shown on its own, not indexed
 
 
-def test_a_section_is_sent_once_then_named_by_path(tmp_path):
+def test_the_turn_note_carries_the_fresh_notes_and_no_memory_sections(tmp_path):
     home = Home(tmp_path / "home")
     store = Store()
     people(home, "jiwoo", "지우", [], "# 지우\n\n## Food\nVegetarian; no mushrooms.\n")
     inbox = MemoryInbox(home)
     inbox.add("Started a new job", "fact", 1)
-    tr = TurnRecall(Recall(home, store), store, inbox)
-    ids = [store.add_message("user", f"msg {i}") for i in range(SHOWN_WINDOW + 2)]
-    first = tr.block("지우 food", ids[0])
-    assert "### Just noted" in first and "Started a new job" in first and "Vegetarian" in first
-    again = tr.block("지우 food", ids[0])                              # the same turn built again (fallback model): text again
-    assert "Vegetarian" in again
-    later = tr.block("지우 food", ids[1])
-    assert "Vegetarian" not in later and "Shown earlier" in later and "memory/people/jiwoo.md" in later
-    much_later = tr.block("지우 food", ids[SHOWN_WINDOW + 1])
-    assert "Vegetarian" in much_later
-    home.write("memory/people/jiwoo.md", (home.root / "memory/people/jiwoo.md").read_text().replace("Vegetarian", "Vegan"), by="user")
-    assert "Vegan" in tr.block("지우 food", ids[SHOWN_WINDOW + 1])     # changed text is sent again
+    tr = TurnRecall(Recall(home, store), inbox)
+    note = tr.block()
+    assert "### Just noted" in note and "Started a new job" in note
+    assert "Vegetarian" not in note and "From your notes" not in note and "memory/people/jiwoo.md" not in note   # memory is searched, not sent
+    assert TurnRecall(Recall(home, store), None).block() == ""
 
 
 async def test_the_turn_note_carries_the_notes_and_the_system_prompt_stays_the_same(tmp_path):
@@ -151,8 +157,8 @@ async def test_the_turn_note_carries_the_notes_and_the_system_prompt_stays_the_s
     assert len(seen) == 2 and seen[0][0]["content"] == seen[1][0]["content"]
     assert "Vegetarian" not in seen[0][0]["content"]                       # never in the cached system prompt
     note1, note2 = seen[0][-2]["content"], seen[1][-2]["content"]
-    assert note1.startswith(TURN_NOTE) and "Vegetarian" in note1
-    assert "Vegetarian" not in note2 and "memory/people/jiwoo.md" in note2  # the second turn names it by path
+    assert note1.startswith(TURN_NOTE) and "Vegetarian" not in note1       # no memory section is sent with the message
+    assert "Vegetarian" not in note2 and "memory/people/jiwoo.md" not in note2
 
 
 async def test_the_remember_tool_is_always_at_hand(tmp_path):
@@ -193,3 +199,125 @@ async def test_a_note_taken_mid_chat_leaves_the_cached_system_prompt_as_it_was(t
     assert INBOX not in seen[2][0]["content"] and "allergic to peanuts" not in seen[2][0]["content"]
     note = next(m["content"] for m in seen[2] if isinstance(m.get("content"), str) and m["content"].startswith(TURN_NOTE))
     assert "allergic to peanuts" in note                                         # the fresh note works before it is filed
+
+
+def test_fresh_notes_say_they_are_newer_than_the_files(tmp_path):
+    from assistant.memory_inbox import MemoryInbox
+    from assistant.home import Home
+    inbox = MemoryInbox(Home(tmp_path / "home"), tz=lambda: "UTC", clock=lambda: 1_800_000_000)
+    inbox.add("Sizes: women's top L", "correction", 5)
+    assert "newer than your files" in inbox.prompt_block()
+
+
+# ---------------------------------------------------------------------------------------------------------- memory_search
+def test_memory_search_finds_memory_md_pages_and_the_journal_with_several_phrasings(tmp_path):
+    import asyncio
+    from pathlib import Path
+    home = Home(tmp_path / "home")
+    store = Store()
+    home.write("MEMORY.md", "# MEMORY.md\n\n## About the user\n- Shirt sizes: women's top L, men's top XL\n", by="user")
+    home.write("memory/trips.md", "# Trips\n\n## Spring\nPassport renewal before the spring trip.\n", by="user")
+    store._run("CREATE TABLE IF NOT EXISTS journal (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, title TEXT NOT NULL, "
+               "summary TEXT NOT NULL, created_at REAL NOT NULL)")
+    store._run("INSERT INTO journal(date, title, summary, created_at) VALUES('2026-11-07', 'Dentist', 'Booked a cleaning for Thursday', 1)")
+    [tool] = [search_tool(lambda: Recall(home, store))]
+    assert tool.name == "memory_search" and tool.read_only is True
+    out = asyncio.run(tool.handler({"queries": ["shirt sizes", "passport renewal", "when is the dentist", "Passport renewal"]}))
+    assert "[MEMORY.md · About the user]" in out and "women's top L" in out
+    assert "[memory/trips.md · Spring]" in out and out.count("Passport renewal before") == 1          # each section once
+    assert "[journal/2026-11-07" in out and "Booked a cleaning" in out
+    assert asyncio.run(tool.handler({"queries": ["zebrafruit"]})) == "Nothing in memory matches these phrasings."
+    cfg = Path(__file__).resolve().parents[2] / "server" / "content" / "prompts" / "system.md"
+    assert "look in memory with `memory_search`" in cfg.read_text(encoding="utf-8")
+    s = Settings(token=TOKEN, provider="p", model="m", cdp_host=None, db_path=str(tmp_path / "a.db"), home_dir=str(tmp_path / "home"),
+                 scheduler=False)
+    app = create_app(s, stream_fn=answering("ok"))
+    assert "memory_search" in {t.name for t in app.state.tools}
+
+
+def test_memory_search_shows_ten_by_default_and_at_most_a_hundred(tmp_path):
+    import asyncio
+    home = Home(tmp_path / "home")
+    home.write("memory/filler.md", "# Filler\n\n" + "".join(f"## Filler {i}\nordinary text {i}\n\n" for i in range(300)), by="user")
+    home.write("memory/quinces.md", "# Quinces\n\n" + "".join(f"## Q{i}\nquince number {i}\n\n" for i in range(120)), by="user")
+    [tool] = [search_tool(lambda: Recall(home))]
+    assert asyncio.run(tool.handler({"queries": ["quince"]})).count("[memory/quinces.md") == 10
+    assert asyncio.run(tool.handler({"queries": ["quince"], "limit": 500})).count("[memory/quinces.md") == 100
+    assert asyncio.run(tool.handler({"queries": ["quince"], "limit": 3})).count("[memory/quinces.md") == 3
+
+
+def test_memory_search_marks_a_record_replaced_by_a_newer_one(tmp_path):
+    import asyncio
+    home = Home(tmp_path / "home")
+    store = Store()
+    home.write("memory/2026-11-10.md", "## Verified extraction r1 10:00\n"
+               "- claim:c_old · fact · high · owner · m5 · \"women's shirt M\" · Shirt size is M for women\n", by="system")
+    store._db.execute("INSERT INTO memory_claims(claim_id, run_id, kind, salience, text, quote, speaker, handle, supersedes, status, "
+                      "valid_until, source_path, source_line, created_at, updated_at) VALUES('c_old','r1','fact','high','Shirt size is M for women',"
+                      "'women''s shirt M','owner','m5',NULL,'superseded',NULL,'memory/2026-11-10.md',2,1,1)")
+    store._db.execute("INSERT INTO memory_claims(claim_id, run_id, kind, salience, text, quote, speaker, handle, supersedes, status, "
+                      "valid_until, source_path, source_line, created_at, updated_at) VALUES('c_new','r2','correction','high',"
+                      "'Shirt size is L for women','women''s top: L','owner','m9','c_old','active',NULL,'memory/2026-11-16.md',2,2,2)")
+    store._db.commit()
+    [tool] = [search_tool(lambda: Recall(home, store))]
+    out = asyncio.run(tool.handler({"queries": ["shirt size women"]}))
+    assert "[memory/2026-11-10.md" in out and "replaced by a newer record" in out and "Shirt size is L for women" in out
+
+
+def _claim(store, cid, status, supersedes, text, created):
+    store._db.execute("INSERT INTO memory_claims(claim_id, run_id, kind, salience, text, quote, speaker, handle, supersedes, status, "
+                      "valid_until, source_path, source_line, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (cid, "r", "fact", "high", text, "q", "owner", "m1", supersedes, status, None, "memory/x.md", 2, created, created))
+    store._db.commit()
+
+
+def test_a_section_with_two_replaced_claims_names_which_record_replaced_which(tmp_path):
+    import asyncio
+    home = Home(tmp_path / "home")
+    store = Store()
+    home.write("memory/sizes.md", "## Verified extraction r1 10:00\n"
+               "- claim:c_a · fact · high · owner · m5 · \"q\" · Shirt size is M for women\n"
+               "- claim:c_b · fact · high · owner · m6 · \"q\" · Shoe size is 240\n", by="system")
+    _claim(store, "c_a", "superseded", None, "Shirt size is M for women", 1)
+    _claim(store, "n_a", "active", "c_a", "Shirt size is L for women", 2)
+    _claim(store, "c_b", "superseded", None, "Shoe size is 240", 1)
+    _claim(store, "n_b", "active", "c_b", "Shoe size is 250", 2)
+    [tool] = [search_tool(lambda: Recall(home, store))]
+    out = asyncio.run(tool.handler({"queries": ["shirt shoe size"]}))
+    lines = out.splitlines()
+    note_a = [x for x in lines if "claim:c_a" in x and "replaced" in x]
+    note_b = [x for x in lines if "claim:c_b" in x and "replaced" in x]
+    assert len(note_a) == 1 and "claim:n_a: Shirt size is L for women" in note_a[0] and "250" not in note_a[0]
+    assert len(note_b) == 1 and "claim:n_b: Shoe size is 250" in note_b[0] and "L for women" not in note_b[0]
+
+
+def test_a_replaced_record_shows_the_newest_active_record_of_its_chain(tmp_path):
+    import asyncio
+    home = Home(tmp_path / "home")
+    store = Store()
+    home.write("memory/sizes.md", "## Verified extraction r1 10:00\n"
+               "- claim:c_a · fact · high · owner · m5 · \"q\" · Shirt size is M for women\n", by="system")
+    _claim(store, "c_a", "superseded", None, "Shirt size is M for women", 1)
+    _claim(store, "c_b", "superseded", "c_a", "Shirt size is L for women", 2)
+    _claim(store, "c_c", "active", "c_b", "Shirt size is XL for women", 3)
+    [tool] = [search_tool(lambda: Recall(home, store))]
+    out = asyncio.run(tool.handler({"queries": ["shirt size women"]}))
+    assert "claim:c_a replaced by a newer record, claim:c_c: Shirt size is XL for women" in out
+    assert "Shirt size is L for women" not in out
+
+
+def test_the_text_of_a_newer_record_that_is_no_longer_active_is_not_shown(tmp_path):
+    import asyncio
+    home = Home(tmp_path / "home")
+    store = Store()
+    home.write("memory/sizes.md", "## Verified extraction r1 10:00\n"
+               "- claim:c_a · fact · high · owner · m5 · \"q\" · Shirt size is M for women\n"
+               "- claim:c_d · fact · high · owner · m7 · \"q\" · Shirt size is S for women\n", by="system")
+    _claim(store, "c_a", "superseded", None, "Shirt size is M for women", 1)
+    _claim(store, "c_b", "superseded", "c_a", "Shirt size is L for women", 2)     # replaced again, nothing newer active
+    _claim(store, "c_d", "superseded", None, "Shirt size is S for women", 1)      # its newer record was removed on forget
+    [tool] = [search_tool(lambda: Recall(home, store))]
+    out = asyncio.run(tool.handler({"queries": ["shirt size women"]}))
+    assert "claim:c_a replaced by a newer record" in out and "Shirt size is L for women" not in out
+    assert "claim:c_d replaced by a newer record" in out
+    assert "claim:c_d replaced by a newer record," not in out

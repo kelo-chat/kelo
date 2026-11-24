@@ -7,6 +7,8 @@ at the end runs the real image when KELO_DOCKER_TESTS=1.
 
 import asyncio
 import base64
+import contextlib
+import errno
 import io
 import json
 import os
@@ -48,7 +50,7 @@ class Clock:
 
 class FakeRunner:
     def __init__(self, build="b1", run=None, installed=None):
-        self.calls, self.build = [], build
+        self.calls, self.timeouts, self.build, self.busy = [], [], build, False
         self.run_answer = run or {"exit_code": 0, "stdout": "3.1.1\n", "stderr": "", "timed_out": False, "killed_for": "", "duration_s": 0.4,
                                   "files": [], "skipped": []}
         self.installed = installed if installed is not None else {"pip": [], "npm": []}
@@ -56,8 +58,11 @@ class FakeRunner:
 
     async def call(self, path, body, timeout):
         self.calls.append((path, body))
+        self.timeouts.append(timeout)
         if path == "/health":
-            return {"ok": True, "build": self.build}
+            return {"ok": True, "build": self.build, "busy": self.busy}
+        if path == "/stop":
+            return {"ok": True}
         if path == "/run":
             return self.run_answer
         if path == "/install":
@@ -111,14 +116,109 @@ async def test_run_sends_code_and_input_files_only_and_returns_what_the_code_pri
     out = await tools["workroom_run"].handler({"language": "python", "code": "print(1)", "files_in": ["uploads/sales.xlsx"]})
     assert "exit code 0" in out and "3.1.1" in out and "No files were produced" in out
     path, body = r.calls[-1]
-    assert path == "/run" and set(body) == {"language", "code", "files", "timeout_s"}
-    assert body["files"] == [{"name": "sales.xlsx", "b64": B64(b"PK\x03\x04data")}] and body["timeout_s"] == 60
+    assert path == "/run" and set(body) == {"language", "code", "files", "timeout_s", "job"}
+    assert len(body["job"]) == 16
+    assert body["files"] == [{"name": "sales.xlsx", "b64": B64(b"PK\x03\x04data")}] and body["timeout_s"] is None
     assert "error: language must be" in await tools["workroom_run"].handler({"language": "ruby", "code": "x"})
     assert "error: code is empty" in await tools["workroom_run"].handler({"language": "bash", "code": " "})
     assert "files_in" in await tools["workroom_run"].handler({"language": "bash", "code": "ls", "files_in": ["../etc/passwd"]})
     assert "files_in" in await tools["workroom_run"].handler({"language": "bash", "code": "ls", "files_in": ["uploads/nope.pdf"]})
     await tools["workroom_run"].handler({"language": "bash", "code": "ls", "timeout_s": 9999})
-    assert r.calls[-1][1]["timeout_s"] == wr.MAX_TIMEOUT
+    assert r.calls[-1][1]["timeout_s"] == 9999
+
+
+async def test_a_run_has_no_time_limit_unless_one_is_asked_for(tmp_path):
+    r = FakeRunner()
+    w, _ = room(tmp_path, r)
+    tools = by_name(wr.workroom_tools(w))
+    await tools["workroom_run"].handler({"language": "python", "code": "print(1)"})
+    assert r.calls[-1][1]["timeout_s"] is None and r.timeouts[-1] is None
+    await tools["workroom_run"].handler({"language": "python", "code": "print(1)", "timeout_s": 9999})
+    assert r.calls[-1][1]["timeout_s"] == 9999 and r.timeouts[-1] == 10059
+
+
+async def test_stopping_the_turn_stops_the_running_code(tmp_path):
+    class HangingRunner(FakeRunner):
+        def __init__(self):
+            super().__init__()
+            self.started = asyncio.Event()
+
+        async def call(self, path, body, timeout):
+            res = await super().call(path, body, timeout)
+            if path == "/run":
+                self.started.set()
+                await asyncio.Event().wait()
+            return res
+
+    r = HangingRunner()
+    w, _ = room(tmp_path, r)
+    tools = by_name(wr.workroom_tools(w))
+    task = asyncio.create_task(tools["workroom_run"].handler({"language": "python", "code": "while True: pass"}))
+    for _ in range(200):
+        if any(p == "/run" for p, _ in r.calls):
+            break
+        await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    run_idx = next(i for i, (p, _) in enumerate(r.calls) if p == "/run")
+    run_body = r.calls[run_idx][1]
+    assert any(p == "/stop" and b == {"job": run_body["job"]} for p, b in r.calls[run_idx + 1:])
+
+
+async def test_stopping_the_turn_during_an_install_stops_it(tmp_path):
+    class HangingRunner(FakeRunner):
+        async def call(self, path, body, timeout):
+            res = await super().call(path, body, timeout)
+            if path == "/install":
+                await asyncio.Event().wait()
+            return res
+
+    r = HangingRunner()
+    w, _ = room(tmp_path, r)
+    task = asyncio.create_task(w.install("pip", ["six"], "r"))
+    for _ in range(200):
+        if any(p == "/install" for p, _ in r.calls):
+            break
+        await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    install_idx = next(i for i, (p, _) in enumerate(r.calls) if p == "/install")
+    install_body = r.calls[install_idx][1]
+    assert any(p == "/stop" and b == {"job": install_body["job"]} for p, b in r.calls[install_idx + 1:])
+
+
+async def test_a_run_whose_connection_breaks_is_stopped(tmp_path):
+    class BreakingRunner(FakeRunner):
+        async def call(self, path, body, timeout):
+            res = await super().call(path, body, timeout)
+            if path == "/run":
+                raise httpx.ReadError("broken")
+            return res
+
+    r = BreakingRunner()
+    w, _ = room(tmp_path, r)
+    tools = by_name(wr.workroom_tools(w))
+    with pytest.raises(httpx.ReadError):
+        await tools["workroom_run"].handler({"language": "python", "code": "print(1)"})
+    run_idx = next(i for i, (p, _) in enumerate(r.calls) if p == "/run")
+    run_body = r.calls[run_idx][1]
+    assert "job" in run_body and len(run_body["job"]) == 16
+    assert any(p == "/stop" and b == {"job": run_body["job"]} for p, b in r.calls[run_idx + 1:])
+
+
+async def test_a_run_left_behind_is_stopped_before_the_next_one(tmp_path):
+    r = FakeRunner()
+    r.busy = True
+    w, _ = room(tmp_path, r)
+    tools = by_name(wr.workroom_tools(w))
+    await tools["workroom_run"].handler({"language": "python", "code": "print(1)"})
+    paths = [p for p, _ in r.calls]
+    assert paths == ["/health", "/stop", "/run"]
+    stop_idx = next(i for i, (p, _) in enumerate(r.calls) if p == "/stop")
+    assert r.calls[stop_idx][1] == {"wait": True}
+    assert r.timeouts[stop_idx] is None
 
 
 async def test_no_secret_ever_reaches_the_work_room(tmp_path, monkeypatch):
@@ -134,7 +234,7 @@ async def test_no_secret_ever_reaches_the_work_room(tmp_path, monkeypatch):
     await tools["workroom_install"].handler({"kind": "pip", "packages": ["pandas-ta"], "reason": "지표 계산"})
     sent = json.dumps([b for _, b in r.calls])
     assert not any(v in sent for v in secrets_.values()) and "environ\"" not in sent.replace("os.environ", "")
-    assert all(set(b or {}) <= {"language", "code", "files", "timeout_s", "kind", "packages", "proxy_password"} for _, b in r.calls)
+    assert all(set(b or {}) <= {"language", "code", "files", "timeout_s", "job", "wait", "kind", "packages", "proxy_password"} for _, b in r.calls)
     # and the container side builds each job's environment from nothing
     env = agent.job_env(Path("/work/job"))
     assert not set(secrets_) & set(env) and not any(v in json.dumps(env) for v in secrets_.values())
@@ -314,6 +414,15 @@ async def test_a_stopped_work_room_is_reported_plainly(tmp_path):
 def short_dir():
     d = tempfile.mkdtemp(prefix="wr", dir="/tmp")   # Unix socket paths must be short (macOS: 104 bytes)
     return Path(d)
+
+
+def until(check, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if check():
+            return True
+        time.sleep(0.05)
+    return False
 
 
 async def proxy_request(path, line, password=None):
@@ -562,6 +671,140 @@ async def test_through_the_app_install_asks_once_can_be_remembered_per_package_a
         fake.close()
 
 
+def test_agent_runs_without_a_time_limit_until_it_is_stopped(tmp_path, monkeypatch):
+    ev = threading.Event()
+    threading.Timer(0.5, ev.set).start()
+    r = agent.run_process(["python3", "-c", "import time; time.sleep(30)"], tmp_path, {"PATH": os.environ["PATH"]}, None, stop=ev)
+    assert r["killed_for"] == "stopped" and not r["timed_out"] and r["duration_s"] < 10
+
+    monkeypatch.setattr(agent, "WORK", tmp_path)
+    monkeypatch.setattr(agent, "sweep", lambda: 0)
+    seen_timeouts = []
+    orig_run_process = agent.run_process
+
+    def recording_run_process(argv, cwd, env, timeout, watch=None, *, stop=None):
+        seen_timeouts.append(timeout)
+        return {"exit_code": 0, "stdout": "", "stderr": "", "timed_out": False, "killed_for": "", "duration_s": 0.1, "files": [], "skipped": []}
+
+    monkeypatch.setattr(agent, "run_process", recording_run_process)
+    agent.do_run({"language": "python", "code": "print(1)"})
+    assert seen_timeouts[-1] is None
+    agent.do_run({"language": "python", "code": "print(1)", "timeout_s": 9999})
+    assert seen_timeouts[-1] == 9999
+
+
+def test_a_job_stop_sees_the_server_close_the_connection():
+    a, b = socket.socketpair()
+    st = agent.JobStop()
+    st.begin("", a)
+    assert not st.is_set()
+    b.close()
+    assert st.is_set()
+    st.end()
+    assert not st.is_set()
+    a.close()
+
+
+async def test_the_agent_ends_a_job_whose_server_stopped_waiting():
+    seen = []
+    s = AgentOnSocket({"/run": lambda b: seen.append(until(agent.JOB_STOP.is_set, 10)) or {}})
+    try:
+        runner = wr.SocketRunner(workroom_agent_channel(s.dir))
+        task = asyncio.create_task(runner.call("/run", {"job": "j-gone"}, None))
+        await asyncio.sleep(0.3)
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        for _ in range(100):
+            if seen:
+                break
+            await asyncio.sleep(0.05)
+        assert seen == [True]
+    finally:
+        s.close()
+
+
+async def test_a_stop_that_comes_before_its_job_still_ends_it():
+    s = AgentOnSocket({"/run": lambda b: {"stopped": agent.JOB_STOP.is_set()}})
+    try:
+        runner = wr.SocketRunner(workroom_agent_channel(s.dir))
+        assert (await runner.call("/stop", {"job": "j1"}, 10)) == {"ok": True}
+        assert (await runner.call("/run", {"job": "j1"}, 10)) == {"stopped": True}
+        assert (await runner.call("/run", {"job": "j2"}, 10)) == {"stopped": False}
+    finally:
+        s.close()
+
+
+async def test_a_busy_stop_waits_until_the_room_is_free():
+    s = AgentOnSocket({"/run": lambda b: (until(agent.JOB_STOP.is_set, 10), time.sleep(0.5), {})[2]})
+    try:
+        runner = wr.SocketRunner(workroom_agent_channel(s.dir))
+        task = asyncio.create_task(runner.call("/run", {"job": "j3"}, None))
+        await asyncio.sleep(0.3)
+        assert (await runner.call("/stop", {"wait": True}, None)) == {"ok": True}
+        assert (await runner.call("/health", None, 10))["busy"] is False
+        await asyncio.wait_for(task, 5)
+    finally:
+        s.close()
+
+
+async def test_the_agent_ends_a_running_job_when_asked_over_its_socket():
+    s = AgentOnSocket({"/run": lambda b: {"stopped": until(agent.JOB_STOP.is_set, 10)} if b.get("wait") else {"set": agent.JOB_STOP.is_set()}})
+    try:
+        runner = wr.SocketRunner(workroom_agent_channel(s.dir))
+        task = asyncio.create_task(runner.call("/run", {"job": "a", "wait": True}, 30))
+        await asyncio.sleep(0.3)
+        assert (await runner.call("/stop", {"job": "a"}, 10)) == {"ok": True}
+        assert (await asyncio.wait_for(task, 5)) == {"stopped": True}
+        assert (await runner.call("/run", {"job": "b"}, 10)) == {"set": False}
+    finally:
+        s.close()
+
+
+def test_installs_and_removals_obey_a_stop(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent, "WORK", tmp_path / "w")
+    monkeypatch.setattr(agent, "TOOLS", tmp_path / "t")
+    monkeypatch.setattr(agent, "sweep", lambda: 0)
+    seen_stops = []
+
+    def recording_run_process(argv, cwd, env, timeout, watch=None, *, stop=None, keep_free=None):
+        seen_stops.append(stop)
+        return {"exit_code": 0, "stdout": "", "stderr": "", "timed_out": False, "killed_for": "", "duration_s": 0.1}
+
+    monkeypatch.setattr(agent, "run_process", recording_run_process)
+    agent.do_install({"kind": "pip", "packages": ["six"], "proxy_password": "p" * 20})
+    agent.do_uninstall({"kind": "pip", "packages": ["six"]})
+    assert seen_stops == [agent.JOB_STOP, agent.JOB_STOP]
+
+
+def test_the_agent_has_no_disk_cap_unless_the_owner_set_one(monkeypatch):
+    assert agent.disk_limit({}) is None
+    assert agent.disk_limit({"WORKROOM_DISK": "0"}) is None
+    assert agent.disk_limit({"WORKROOM_DISK": "4096"}) == 4096
+    monkeypatch.setattr(agent, "DISK_LIMIT", None)
+    assert agent.job_limits().file_size_limit_bytes is None
+
+
+def test_compose_puts_no_memory_or_disk_cap_on_the_work_room_by_default():
+    root = Path(__file__).resolve().parents[2]
+    txt = (root / "compose.yml").read_text()
+    section = txt.split("\n  workroom:\n")[1].split("\n  # ----")[0]
+    assert "mem_limit: ${WORKROOM_MEMORY:-0}" in section
+    assert "memswap_limit: ${WORKROOM_MEMORY:-0}" in section
+    assert "2g" not in section
+    assert "${VOICE_MEMORY:-2g}" in txt
+
+
+def test_the_work_room_texts_name_no_time_limit(tmp_path):
+    w, _ = room(tmp_path, FakeRunner())
+    tools = by_name(wr.workroom_tools(w))
+    desc = tools["workroom_run"].parameters["properties"]["timeout_s"]["description"]
+    assert "300" not in desc and "60" not in desc
+    content = Path(__file__).resolve().parents[1] / "content"
+    skill = (content / "skills" / "work-room" / "SKILL.md").read_text()
+    assert "up to 300" not in skill and "60 s by default" not in skill
+
+
 # ------------------------------------------------------------------------------------------------ the library
 def test_library_keeps_every_file_newest_first_and_trash_restores_and_purges_after_30_days(tmp_path):
     clock = Clock()
@@ -585,6 +828,78 @@ def test_library_keeps_every_file_newest_first_and_trash_restores_and_purges_aft
     assert lib.purge() == 1 and lib.trashed() == [] and [p.name for p in lib.trash_dir.iterdir()] == ["index.json"]
     with pytest.raises(Exception, match="nothing named"):
         lib.restore("evil.sh")
+
+
+def test_the_library_takes_a_file_of_any_size_within_the_storage_cap_and_free_disk(tmp_path, monkeypatch):
+    import assistant.deliverables as deliverables_module
+    from assistant.home import HomeFull
+    from assistant.quota import Quota
+
+    home = Home(tmp_path / "home")
+    files = Deliverables(home)
+    src = tmp_path / "big.bin"
+    with src.open("wb") as h:
+        h.write(b"data")
+        h.truncate(100 * 1024**2 + 1)
+    assert files.save_from("big.bin", src) == "big.bin"
+    assert (home.root / "files" / "big.bin").stat().st_size == 100 * 1024**2 + 1
+    assert not hasattr(deliverables_module, "MAX_FILE")
+    monkeypatch.setattr("assistant.home.disk_free", lambda p: 1000)
+    with pytest.raises(HomeFull):
+        files.save_from("another.bin", src)
+    with pytest.raises(HomeFull):
+        files.save("x.txt", b"hi")
+    monkeypatch.undo()
+    home.quota = Quota(tmp_path, 1000)
+    with pytest.raises(HomeFull):
+        files.save_from("another.bin", src)
+
+
+def test_a_disk_that_fills_during_the_copy_gives_the_disk_full_text_and_leaves_nothing(tmp_path, monkeypatch):
+    import assistant.deliverables as deliverables_module
+    from assistant.home import HomeFull
+
+    home = Home(tmp_path / "home")
+    files = Deliverables(home)
+    src = tmp_path / "small.bin"
+    src.write_bytes(b"some data")
+
+    def failing_copy(src_p, dst_p):
+        with open(dst_p, "wb") as f:
+            f.write(b"partial")
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(deliverables_module.shutil, "copyfile", failing_copy)
+    with pytest.raises(HomeFull, match="disk has no room"):
+        files.save_from("small.bin", src)
+    assert list((home.root / "files").iterdir()) == []
+
+    with pytest.raises(FileNotFoundError):
+        files.save_from("x.bin", tmp_path / "nope")
+
+
+def test_two_saves_of_the_same_name_at_once_keep_both_files(tmp_path, monkeypatch):
+    import assistant.deliverables as deliverables_module
+
+    home = Home(tmp_path / "home")
+    files = Deliverables(home)
+    src = tmp_path / "big.zip"
+    src.write_bytes(b"source data")
+    seen_names = []
+    orig_copyfile = deliverables_module.shutil.copyfile
+
+    def racing_copy(src_p, dst_p):
+        other_name = files.save("big.zip", b"other")
+        seen_names.append(other_name)
+        return orig_copyfile(src_p, dst_p)
+
+    monkeypatch.setattr(deliverables_module.shutil, "copyfile", racing_copy)
+    saved_name = files.save_from("big.zip", src)
+    seen_names.append(saved_name)
+    assert set(seen_names) == {"big.zip", "big-1.zip"}
+    assert (home.root / "files" / "big.zip").read_bytes() in (b"source data", b"other")
+    assert (home.root / "files" / "big-1.zip").read_bytes() in (b"source data", b"other")
+    assert (home.root / "files" / "big.zip").read_bytes() != (home.root / "files" / "big-1.zip").read_bytes()
 
 
 def test_share_links_expire_after_48_hours_are_revocable_and_die_with_the_file(tmp_path):

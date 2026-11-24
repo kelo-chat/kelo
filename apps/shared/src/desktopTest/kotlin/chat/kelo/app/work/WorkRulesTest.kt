@@ -110,6 +110,12 @@ class WorkRulesTest {
         assertNull(Timeline.progress(orphan))
     }
 
+    @Test
+    fun aJobWithoutAStepLimitShowsItsStepCountAlone() {
+        assertTrue(Timeline.showsStepLimit(job))
+        assertFalse(Timeline.showsStepLimit(orphan))
+    }
+
     @Test fun aDoneTaskWithAGoingJobIsInBackground() {
         val nodeRunning = TaskNode(parent, listOf(JobNode(job)))
         assertTrue(nodeRunning.inBackground)

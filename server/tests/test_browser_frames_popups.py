@@ -12,13 +12,15 @@ import pytest
 from assistant.agent.fence import plain
 from assistant.store import Store
 from assistant.tools import humanize
-from assistant.tools.browser import NO_CHANGE_NOTE, TAB_CLOSED_NOTE
+from assistant.tools.browser import NO_CHANGE_NOTE, POPUP_NOTE, TAB_CLOSED_NOTE, point_tools
+from assistant.tools.browser_more import BrowserExtras
 from assistant.tools.page_dialogs import DIALOG_ONLY_NOTE
 from assistant.tools.sites import registrable, same_site
 
 from fixtures.order_harness import Env
 
 pw = pytest.importorskip("playwright.async_api")
+from playwright._impl._errors import TargetClosedError  # noqa: E402 - what the driver raises when the page closed during its call
 
 HOME = "https://www.ticketshop.example/"
 GAME = "https://ol.ticketshop.example/game"
@@ -115,6 +117,54 @@ async def test_after_the_window_closes_the_task_is_back_on_its_opener_tab(ctx):
     closed = plain(run.result("browser_click", 1).output)   # the window closed itself: the reading after the click is the opener
     note = TAB_CLOSED_NOTE.split("{")[0]   # the window's own tab is now the one that is active (brief C1: the popup is a tab of the task)
     assert not run.result("browser_click", 1).is_error and note in closed and f"URL: {HOME}" in closed
+    assert POPUP_NOTE.split("(")[0] not in closed   # the tab closed: no window was opened by this click
+    assert f"URL: {HOME}" in plain(run.result("browser_read").output)
+
+
+def closes_first(real):
+    """The click as the driver does it when the page's own window.close() wins the race (the flaky test above, 1 run in 30): the real
+    click, the page's real close event, then the driver's TargetClosedError although the click went through."""
+    async def press(owner, *args, **kw):
+        await real(owner, *args, **kw)
+        if not owner.is_closed():
+            await owner.wait_for_event("close")
+        raise TargetClosedError()
+    return press
+
+
+async def test_a_click_that_closes_its_own_window_goes_on_in_the_opener_even_when_the_driver_says_target_closed(ctx, monkeypatch):
+    real = humanize.click
+
+    async def click(owner, selector=None, **kw):
+        return await (closes_first(real) if selector == "#bye" else real)(owner, selector, **kw)
+
+    monkeypatch.setattr(humanize, "click", click)
+    env = await env_on(ctx)
+    run = await env.run([("browser_open", {"url": HOME}), ("browser_click", {"selector": "#open"}),
+                         ("browser_click", {"selector": "#bye"}), ("browser_read", {})])
+    closed = plain(run.result("browser_click", 1).output)
+    assert not run.result("browser_click", 1).is_error, closed[:300]
+    assert TAB_CLOSED_NOTE.split("{")[0] in closed and f"URL: {HOME}" in closed and POPUP_NOTE.split("(")[0] not in closed
+    assert f"URL: {HOME}" in plain(run.result("browser_read").output)
+
+
+async def test_a_point_click_that_closes_its_own_window_goes_on_in_the_opener_too(ctx, monkeypatch):
+    real = closes_first(humanize.click_at)
+
+    async def click_at(owner, x, y):   # the point of the look is the close button's (its box on the page), so the click closes the window
+        box = await owner.locator("#bye").bounding_box()
+        await real(owner, box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+
+    monkeypatch.setattr(humanize, "click_at", click_at)
+    env = await env_on(ctx)
+    look = next(t for t in BrowserExtras(env.session).tools() if t.name == "browser_look")
+    env.tools = [*env.tools, look, *point_tools(env.session, orders=env.orders)]
+    env.by_name = {t.name: t for t in env.tools}
+    run = await env.run([("browser_open", {"url": HOME}), ("browser_click", {"selector": "#open"}), ("browser_look", {}),
+                         ("browser_click_at", {"x": 10, "y": 10}), ("browser_read", {})])
+    closed = plain(run.result("browser_click_at").output)
+    assert not run.result("browser_click_at").is_error, closed[:300]
+    assert TAB_CLOSED_NOTE.split("{")[0] in closed and f"URL: {HOME}" in closed and POPUP_NOTE.split("(")[0] not in closed
     assert f"URL: {HOME}" in plain(run.result("browser_read").output)
 
 

@@ -42,7 +42,7 @@ def test_a_checkout_job_starts_at_the_shops_home_page_and_clicks_to_the_cart():
     from assistant.workers import Workers
 
     fake = SimpleNamespace(host=SimpleNamespace(browser_split=True, pay_split=True, phone_split=True), _notes=lambda: "")
-    text = Workers._brief(fake, "w1", "buy the shirt", "checkout", "https://shop.example.com/cart?x=1", [], 10, 5)
+    text = Workers._brief(fake, "w1", "buy the shirt", "checkout", "https://shop.example.com/cart?x=1", [])
     assert "Start at: https://shop.example.com/ (the shop" in text
     assert "https://shop.example.com/cart" not in text
     assert "Start on the shop's home page" in text and "click to the cart" in text

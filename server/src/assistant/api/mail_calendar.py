@@ -145,8 +145,9 @@ def router(ctx: AppContext) -> APIRouter:
         return {"ok": True}
 
     async def phone_body(request: Request, kind: str) -> dict[str, Any]:
+        # called only from routes behind require_auth: a stranger's body is never read (FastAPI runs the dependency first)
         raw = await request.body()
-        if len(raw) > PHONE_MAX_BYTES[kind]:
+        if kind in PHONE_MAX_BYTES and len(raw) > PHONE_MAX_BYTES[kind]:
             raise HTTPException(413, "too large")
         try:
             body = json.loads(raw or b"{}")

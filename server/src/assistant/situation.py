@@ -51,7 +51,7 @@ GET /api/proactive/research   {"research": bool, "every_minutes", "checkpoint": 
                               "suggested_action", "status": prepared|selected|dropped|told|expired, "priority"|null,
                               "level": regular|today|now|null (the hourly watch's; null for items the send pass proposed), "created_at",
                               "updated_at", "pass_at", "reason"}
-PUT /api/proactive            also research (bool, default true) and research_every_minutes (15..1440, default 60)
+PUT /api/proactive            also research (bool, default true) and research_every_minutes (1..1440, default 60)
 """
 
 from __future__ import annotations
@@ -348,7 +348,7 @@ class SituationResearch:
     def slot_start(self, now: float) -> float:
         """The latest time at or before `now` that a pass is due: the start of the hour, then every research_every_minutes from there."""
         tz = self.p.tz()
-        every = max(15, int(self.p.config()["research_every_minutes"])) * 60
+        every = max(1, int(self.p.config()["research_every_minutes"])) * 60
         d = datetime.fromtimestamp(now, tz)
         midnight = d.replace(hour=0, minute=0, second=0, microsecond=0)
         base = midnight.timestamp() + TICK_MINUTE * 60

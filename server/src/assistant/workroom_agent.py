@@ -10,15 +10,18 @@ Installing (pip / npm into /tools, the persistent volume) is the only time anyth
 port that forwards to the server's install proxy (proxy.sock in the same volume), which lets through only package registries, and
 only while the server has armed it for this one install with a one-time password. /work is empty during an install.
 
-    POST /run      {"language": python|bash|node, "code", "files": [{"name", "b64"}], "timeout_s"}
+    POST /run      {"language": python|bash|node, "code", "files": [{"name", "b64"}], "timeout_s"?, "job"?}   (no time limit unless timeout_s is given)
                    -> {"exit_code", "stdout", "stderr", "timed_out", "killed_for", "duration_s", "files": [{"name", "bytes", "b64"}],
                        "skipped": [{"name", "bytes", "reason"}], "views": [{"name", "bytes", "b64"}],
                        "skipped_views": [{"name", "bytes", "reason"}]}
-    POST /install  {"kind": pip|npm, "packages": [...], "proxy_password", "timeout_s"} -> {"exit_code", "output", "installed": [{"name", "version"}]}
+    POST /stop     {"job"?, "wait"?} -> {"ok"}   (ends that job, or whatever runs; with "wait" answers once the room is free)
+    POST /install  {"kind": pip|npm, "packages": [...], "proxy_password", "timeout_s", "job"?} -> {"exit_code", "output", "killed_for", "installed": [{"name", "version"}]}
     POST /uninstall {"kind", "packages"} -> {"exit_code", "output"}
     POST /list     {"kind"?} -> {"pip": [{"name", "version"}], "npm": [...]}
     POST /reset    {} -> {"ok"}   (empties /tools/py and /tools/npm, for a reinstall after an update)
     GET  /health   -> {"ok", "build", "busy", "tools_bytes"}
+
+A job also ends when the server closes the connection it was asked on (nobody waits for its result any more).
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ import ctypes
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import socket
@@ -40,6 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from assistant.hosting import processes
+from assistant.hosting.capacity import DISK_KEEP_FREE_BYTES
 from assistant.hosting.channels import LocalChannel, workroom_agent_channel, workroom_proxy_channel
 
 SOCK_DIR = Path(os.environ.get("WORKROOM_SOCKET_DIR", "/run/workroom"))
@@ -55,16 +60,21 @@ def _build_id() -> str:
 
 BUILD = _build_id()
 PY_SITE = f"lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages"
-_DISK = (os.environ.get("WORKROOM_DISK") or "").strip()
-# bytes a job may write under /work (and /tools may hold): unset = 2 GB, 0 = no cap
-DISK_LIMIT = 2 * 1024**3 if not _DISK.isdigit() else (int(_DISK) or 1 << 50)
+
+
+def disk_limit(environ: Any) -> int | None:
+    """Bytes one job may write under /work (and /tools may hold): WORKROOM_DISK when the owner set a size; unset or 0 = no cap."""
+    raw = str(environ.get("WORKROOM_DISK") or "").strip()
+    return int(raw) if raw.isdigit() and int(raw) > 0 else None
+
+
+DISK_LIMIT = disk_limit(os.environ)
 
 OUT_KEEP_HEAD, OUT_KEEP_TAIL = 48_000, 16_000      # characters of stdout / stderr returned (start and end)
 MAX_OUT_FILES, MAX_OUT_FILE, MAX_OUT_TOTAL = 20, 20 * 1024**2, 50 * 1024**2
 MAX_VIEWS, MAX_VIEW_BYTES, MAX_VIEW_TOTAL = 8, 8 * 1024**2, 24 * 1024**2     # pictures in $VIEW_DIR, shown to the model only
 VIEW_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
 MAX_REQUEST = 120 * 1024**2
-MAX_TIMEOUT = 300
 INSTALL_TIMEOUT = 600
 LANGS = {"python": ("main.py", ["python3", "main.py"]), "bash": ("main.sh", ["bash", "main.sh"]), "node": ("main.js", ["node", "main.js"])}
 # what pip / npm accept as a package to install: a name with an optional version (no URLs, paths, options or extras with spaces)
@@ -72,7 +82,83 @@ PIP_SPEC = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}(\[[A-Za-z0-9,._-]{1,60}
 NPM_SPEC = re.compile(r"^(@[a-z0-9][a-z0-9._-]{0,60}/)?[a-z0-9][a-z0-9._-]{0,100}(@[A-Za-z0-9.^~<>=*_+-]{1,40})?$")
 SAFE_NAME = re.compile(r"[^A-Za-z0-9._\-가-힣 ()]+")
 
-_job_lock = threading.Lock()
+UNFINISHED = ".unfinished-install"   # in /tools while pip or npm changes it; left there only when that did not end by itself
+
+
+def requester_gone(conn: Any) -> bool:
+    """True when the server closed the connection it sent the running job on (it stopped waiting: the turn was stopped, its request
+    broke, or the server process ended). Never blocks. False when the connection cannot be looked at."""
+    try:
+        ready, _, _ = select.select([conn], [], [], 0)
+    except (OSError, ValueError, TypeError):
+        return False
+    if not ready:
+        return False
+    try:
+        return conn.recv(1, socket.MSG_PEEK) == b""       # the request body was read whole: readable now means closed
+    except BlockingIOError:
+        return False
+    except OSError:
+        return True
+
+
+class JobStop:
+    """Who holds the work room, and whether that job must end now: the server asked (POST /stop, for this job or for whatever runs),
+    or the server that asked for the job is gone. One job at a time: begin() takes the room and names its job in one step, so a stop
+    can never fall between the two. run_process() asks is_set() each time it looks at the job. One per agent (JOB_STOP)."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._asked = threading.Event()
+        self._held = False             # a job holds the room (begin() to end())
+        self._job = ""                 # id the server gave the running job ("" = none given)
+        self._conn: Any = None         # the running job's connection to the server
+        self._early: set[str] = set()  # ids stopped before their job took the room
+
+    def begin(self, job: str, conn: Any, timeout: float | None = None) -> bool:
+        """Wait up to `timeout` seconds (None: as long as it takes) for the room, then hold it for `job`. False when it stayed busy."""
+        with self._cond:
+            if not self._cond.wait_for(lambda: not self._held, timeout):
+                return False
+            self._held, self._job, self._conn = True, job, conn
+            self._asked.clear()
+            if job and job in self._early:
+                self._early.discard(job)
+                self._asked.set()
+            return True
+
+    def end(self) -> None:
+        with self._cond:
+            self._held, self._job, self._conn = False, "", None
+            self._asked.clear()
+            self._cond.notify_all()
+
+    def busy(self) -> bool:
+        with self._cond:
+            return self._held
+
+    def wait_free(self) -> None:
+        """Return once no job holds the room."""
+        with self._cond:
+            self._cond.wait_for(lambda: not self._held)
+
+    def ask(self, job: str = "") -> None:
+        """POST /stop. Without an id: whatever holds the room now (nothing, when it is free). With an id: that job, now or when it starts."""
+        with self._cond:
+            if not job:
+                if self._held:
+                    self._asked.set()
+            elif self._held and job == self._job:
+                self._asked.set()
+            else:
+                self._early.add(job)
+
+    def is_set(self) -> bool:
+        conn = self._conn
+        return self._asked.is_set() or (conn is not None and requester_gone(conn))
+
+
+JOB_STOP = JobStop()
 
 
 def safe_name(name: str) -> str:
@@ -141,8 +227,27 @@ def job_limits() -> processes.ProcessLimits:
     return processes.ProcessLimits(file_size_limit_bytes=DISK_LIMIT, allow_core_dumps=False, umask=0o077)
 
 
-def run_process(argv: list[str], cwd: Path, env: dict[str, str], timeout: float, watch: Path | None = None) -> dict[str, Any]:
+def disk_left(path: Path) -> int | None:
+    """Free bytes on the disk that holds `path` (what this program may still write there), or None when it cannot be read."""
+    try:
+        return shutil.disk_usage(path).free
+    except OSError:
+        return None
+
+
+def disk_almost_full(path: Path) -> bool:
+    """True when the disk under `path` has less than DISK_KEEP_FREE_BYTES free: a job writing there is stopped before it takes the
+    room the Kelo server's database and the system need (the same margin uploads and the library keep)."""
+    left = disk_left(path)
+    return left is not None and left < DISK_KEEP_FREE_BYTES
+
+
+def run_process(argv: list[str], cwd: Path, env: dict[str, str], timeout: float | None, watch: Path | None = None, *,
+                stop: Any = None, keep_free: Path | None = None) -> dict[str, Any]:
+    """Run one job's program. `watch`: the folder a run writes (the owner's WORKROOM_DISK size is checked there); `keep_free`: the
+    folder whose disk must keep DISK_KEEP_FREE_BYTES free (default: `watch`). killed_for: "stopped", "timeout", "disk", "disk_full"."""
     started = time.monotonic()
+    free_on = keep_free if keep_free is not None else watch
     proc = processes.start_group(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                  limits=job_limits())
     bufs: dict[str, list[bytes]] = {"out": [], "err": []}
@@ -166,10 +271,14 @@ def run_process(argv: list[str], cwd: Path, env: dict[str, str], timeout: float,
         t.start()
     killed_for = ""
     while proc.poll() is None:
-        if time.monotonic() - started > timeout:
+        if stop is not None and stop.is_set():
+            killed_for = "stopped"
+        elif timeout is not None and time.monotonic() - started > timeout:
             killed_for = "timeout"
-        elif watch is not None and tree_bytes(watch) > DISK_LIMIT:
+        elif watch is not None and DISK_LIMIT is not None and tree_bytes(watch) > DISK_LIMIT:
             killed_for = "disk"
+        elif free_on is not None and disk_almost_full(free_on):
+            killed_for = "disk_full"
         if killed_for:
             processes.stop_group(proc)
             break
@@ -240,7 +349,11 @@ def do_run(body: dict[str, Any]) -> dict[str, Any]:
     lang = str(body.get("language", ""))
     if lang not in LANGS:
         return {"error": f"language must be one of {', '.join(LANGS)}"}
-    timeout = max(1, min(int(body.get("timeout_s") or 60), MAX_TIMEOUT))
+    try:
+        raw = body.get("timeout_s")
+        timeout = max(1, int(raw)) if raw not in (None, "") else None
+    except (TypeError, ValueError):
+        timeout = None
     sweep()
     empty_dir(WORK)
     job = WORK / "job"
@@ -251,7 +364,7 @@ def do_run(body: dict[str, Any]) -> dict[str, Any]:
     script, argv = LANGS[lang]
     (job / script).write_text(str(body.get("code", "")), encoding="utf-8")
     try:
-        result = run_process(argv, job, job_env(job), timeout, watch=WORK)
+        result = run_process(argv, job, job_env(job), timeout, watch=WORK, stop=JOB_STOP)
     finally:
         sweep()
     result["files"], result["skipped"] = collect_outputs(job / "out")
@@ -370,6 +483,47 @@ def check_specs(kind: str, packages: Any) -> list[str] | str:
     return f"not a package name: {bad[0]!r}" if bad else [str(p) for p in packages]
 
 
+def mark_unfinished(kind: str) -> None:
+    """Note in /tools that pip or npm is about to change it; ended_by_itself() removes the note."""
+    TOOLS.mkdir(parents=True, exist_ok=True)
+    (TOOLS / UNFINISHED).write_text(kind, encoding="utf-8")
+
+
+def repair_tools() -> str:
+    """Undo what a cut-off install or removal left half done (stopped, past its time, or the agent died during it), so the next one
+    does the whole job again. pip writes a package's RECORD last: a dist-info without one is a package pip did not finish, and a "~"
+    entry is pip's own stash of files it could not put back; both go (pip installs the package in full next time, and an uninstall no
+    longer trips on it). npm writes its lock files last and then trusts them over the folders: they go, so the next npm install looks
+    at the folders themselves and fetches again what it cannot vouch for. Returns the kind repaired, "" when nothing was unfinished."""
+    marker = TOOLS / UNFINISHED
+    try:
+        kind = marker.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+    if kind == "pip":
+        site = TOOLS / "py" / PY_SITE
+        for p in sorted(site.iterdir()) if site.is_dir() else []:
+            if p.name.startswith("~") or (p.name.endswith(".dist-info") and p.is_dir() and not (p / "RECORD").exists()):
+                if p.is_dir() and not p.is_symlink():
+                    shutil.rmtree(p, ignore_errors=True)
+                else:
+                    p.unlink(missing_ok=True)
+    elif kind == "npm":
+        for p in (TOOLS / "npm" / "node_modules" / ".package-lock.json", TOOLS / "npm" / "package-lock.json"):
+            p.unlink(missing_ok=True)
+    marker.unlink(missing_ok=True)
+    return kind
+
+
+def settle_tools(r: dict[str, Any]) -> None:
+    """After pip or npm: a run that ended by itself (any exit code it chose) leaves /tools as pip / npm meant; a run that was ended
+    (stopped, past its time, killed by a signal) is repaired now."""
+    if not r.get("killed_for") and (r.get("exit_code") or 0) >= 0:
+        (TOOLS / UNFINISHED).unlink(missing_ok=True)
+    else:
+        repair_tools()
+
+
 def do_install(body: dict[str, Any]) -> dict[str, Any]:
     kind = str(body.get("kind", ""))
     specs = check_specs(kind, body.get("packages"))
@@ -381,6 +535,7 @@ def do_install(body: dict[str, Any]) -> dict[str, Any]:
     timeout = max(30, min(int(body.get("timeout_s") or INSTALL_TIMEOUT), INSTALL_TIMEOUT))
     sweep()
     empty_dir(WORK)                       # no user files anywhere while the network is on
+    repair_tools()                        # an earlier install or removal the agent did not live through
     job = WORK / "install"
     for d in ("home", "tmp"):
         (job / d).mkdir(parents=True, exist_ok=True)
@@ -401,16 +556,18 @@ def do_install(body: dict[str, Any]) -> dict[str, Any]:
                         "npm_config_update_notifier": "false"})
             argv = ["npm", "install", "--prefix", str(TOOLS / "npm"), "--ignore-scripts", "--no-audit", "--no-fund", "--userconfig", "/dev/null",
                     "--globalconfig", "/dev/null", "--registry", "https://registry.npmjs.org/", *specs]
-        r = run_process(argv, job, env, timeout, watch=None)
+        mark_unfinished(kind)
+        r = run_process(argv, job, env, timeout, watch=None, stop=JOB_STOP, keep_free=TOOLS)   # packages land in /tools
     finally:
         fwd.stop()
         sweep()
         empty_dir(WORK)
+    settle_tools(r)
     tools_bytes = tree_bytes(TOOLS)
     note = f"\n[warning: installed programs now take {tools_bytes // 1024**2} MB, over the work room's {DISK_LIMIT // 1024**2} MB]" \
-        if tools_bytes > DISK_LIMIT else ""
+        if DISK_LIMIT is not None and tools_bytes > DISK_LIMIT else ""
     return {"exit_code": r["exit_code"], "output": clip((r["stdout"] + "\n" + r["stderr"]).strip()) + note, "timed_out": r["timed_out"],
-            "installed": installed(kind), "tools_bytes": tools_bytes}
+            "killed_for": r["killed_for"], "installed": installed(kind), "tools_bytes": tools_bytes}
 
 
 def do_uninstall(body: dict[str, Any]) -> dict[str, Any]:
@@ -423,6 +580,7 @@ def do_uninstall(body: dict[str, Any]) -> dict[str, Any]:
     job = WORK / "uninstall"
     for d in ("home", "tmp"):
         (job / d).mkdir(parents=True, exist_ok=True)
+    repair_tools()
     names = [re.split(r"[=<>!~\[]", s)[0] if kind == "pip" else re.sub(r"(?<=.)@.*$", "", s) for s in specs]
     if kind == "pip":
         argv = ["python3", "-m", "pip", "uninstall", "-y", "--disable-pip-version-check", *names]
@@ -430,10 +588,12 @@ def do_uninstall(body: dict[str, Any]) -> dict[str, Any]:
         argv = ["npm", "uninstall", "--prefix", str(TOOLS / "npm"), "--ignore-scripts", "--offline", "--no-audit", "--no-fund",
                 "--userconfig", "/dev/null", "--globalconfig", "/dev/null", *names]
     try:
-        r = run_process(argv, job, job_env(job), 120)
+        mark_unfinished(kind)
+        r = run_process(argv, job, job_env(job), 120, stop=JOB_STOP)
     finally:
         sweep()
         empty_dir(WORK)
+    settle_tools(r)
     return {"exit_code": r["exit_code"], "output": clip((r["stdout"] + "\n" + r["stderr"]).strip()), "installed": installed(kind)}
 
 
@@ -441,6 +601,7 @@ def do_reset(_: dict[str, Any]) -> dict[str, Any]:
     sweep()
     for d in ("py", "npm"):
         shutil.rmtree(TOOLS / d, ignore_errors=True)
+    (TOOLS / UNFINISHED).unlink(missing_ok=True)
     return {"ok": True}
 
 
@@ -470,15 +631,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         if self.path != "/health":
             return self._send(404, {"error": "not found"})
-        busy = not _job_lock.acquire(blocking=False)
-        if not busy:
-            _job_lock.release()
-        self._send(200, {"ok": True, "build": BUILD, "busy": busy, "disk_limit": DISK_LIMIT})
+        self._send(200, {"ok": True, "build": BUILD, "busy": JOB_STOP.busy(), "disk_limit": DISK_LIMIT})
 
     def do_POST(self) -> None:  # noqa: N802
-        fn = ROUTES.get(self.path)
-        if fn is None:
-            return self._send(404, {"error": "not found"})
         size = int(self.headers.get("Content-Length") or 0)
         if size > MAX_REQUEST:
             return self._send(413, {"error": "request too large"})
@@ -486,14 +641,23 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(size) or b"{}")
         except ValueError:
             return self._send(400, {"error": "bad JSON"})
-        if not _job_lock.acquire(timeout=5):
+        b = body if isinstance(body, dict) else {}
+        if self.path == "/stop":            # never waits for the job lock to ask: it is how a running job is ended
+            JOB_STOP.ask(str(b.get("job") or ""))
+            if b.get("wait"):
+                JOB_STOP.wait_free()        # answered once the stopped job has cleaned up, so the next request finds the room free
+            return self._send(200, {"ok": True})
+        fn = ROUTES.get(self.path)
+        if fn is None:
+            return self._send(404, {"error": "not found"})
+        if not JOB_STOP.begin(str(b.get("job") or ""), self.connection, timeout=5):
             return self._send(409, {"error": "the work room is busy with another job"})
         try:
-            result = fn(body if isinstance(body, dict) else {})
+            result = fn(b)
         except Exception as e:  # noqa: BLE001 - reported to the server, never crash the agent
             result = {"error": f"{type(e).__name__}: {str(e)[:300]}"}
         finally:
-            _job_lock.release()
+            JOB_STOP.end()
         self._send(200 if "error" not in result else 422, result)
 
 
@@ -521,6 +685,7 @@ def main() -> None:
         pass
     srv = workroom_agent_channel(SOCK_DIR).make_server(Handler)   # the server reaches it through the shared group; nobody else mounts this folder
     empty_dir(WORK)
+    repair_tools()                        # an install or removal this agent's last run did not live through
     sys.stderr.write(f"workroom: ready (build {BUILD})\n")
     srv.serve_forever()
 

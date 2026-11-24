@@ -1059,6 +1059,7 @@
 "work_job_line" = "%1$s · 后台";
 "work_task_in_background" = "后台运行中";
 "work_job_steps" = "第 %1$d 步，共 %2$d 步";
+"work_job_step_count" = "第 %1$d 步";
 "work_job_needs_input" = "等你处理";
 "work_job_blocked" = "卡住了";
 "work_job_interrupted" = "已中断";
@@ -1742,6 +1743,7 @@
 "device_send_now" = "立即发送";
 "device_sending" = "正在发送…";
 "device_send_failed" = "发送失败，稍后会再试。";
+"device_send_too_large" = "内容太大，无法一次发送。如果 Kelo 服务器不是最新版本，请更新。";
 "device_off_failed" = "已关闭。服务器上剩余的内容会在下次连接时删除。";
 "device_denied" = "权限已关闭。在设置中允许后即可开启。";
 "device_open_settings" = "打开设置";
@@ -2544,6 +2546,7 @@
 "voice_server_offline" = "无法连接 Kelo 服务器，没能转换成文字。";
 "voice_server_busy" = "Kelo 服务器正在处理另一段录音，请稍后再试。";
 "voice_server_too_long" = "录音太长了，请控制在 2 分钟以内。";
+"voice_server_too_big" = "录音太大，没能传到 Kelo 服务器。";
 "voice_page_title" = "语音";
 "voice_page_intro" = "你的声音会在 Kelo 服务器上转换成文字，文字放进输入框。不会自动发送。";
 "voice_model_in_use" = "正在使用的语音模型";

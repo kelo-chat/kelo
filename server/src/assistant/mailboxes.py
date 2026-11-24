@@ -108,6 +108,11 @@ class Mailboxes:
         b, name = self._pick(account)
         return await b.arrivals(name, cursor, kind)
 
+    def cursor_at(self, account: str, ts: float) -> dict[str, Any]:
+        """A cursor at a moment for this mailbox's arrivals() (each backend has its own form)."""
+        b, _name = self._pick(account)
+        return b.cursor_at(ts)
+
     async def read(self, account: str, uid: str, folder: str = "INBOX") -> dict[str, Any]:
         b, name = self._pick(account)
         return await b.read(name, uid, folder)

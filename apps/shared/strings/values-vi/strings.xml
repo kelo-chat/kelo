@@ -1169,6 +1169,7 @@
     <string name="work_job_line">%1$s · Chạy nền</string>
     <string name="work_task_in_background">Đang chạy nền</string>
     <string name="work_job_steps">Bước %1$d/%2$d</string>
+    <string name="work_job_step_count">Bước %1$d</string>
     <string name="work_job_needs_input">Đang chờ bạn</string>
     <string name="work_job_blocked">Bị kẹt</string>
     <string name="work_job_interrupted">Bị gián đoạn</string>

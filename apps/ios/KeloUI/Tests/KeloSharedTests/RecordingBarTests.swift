@@ -32,9 +32,15 @@ struct RecordingBarTests {
         #expect(RecordingBarRules.height(0) == 3)
         #expect(RecordingBarRules.height(1) == 24)
         #expect(RecordingBarRules.visibleBars(widthDp: 200) == 40)
-        #expect(RecordingBarRules.endsIn(elapsedMs: 109_999) == nil)
-        #expect(RecordingBarRules.endsIn(elapsedMs: 110_000) == 10)
-        #expect(RecordingBarRules.endsIn(elapsedMs: 120_000) == 0)
+        #expect(RecordingBarRules.endsIn(elapsedMs: 109_999, maxMs: 120_000) == nil)
+        #expect(RecordingBarRules.endsIn(elapsedMs: 110_000, maxMs: 120_000) == 10)
+        #expect(RecordingBarRules.endsIn(elapsedMs: 120_000, maxMs: 120_000) == 0)
+    }
+
+    @Test func noCountdownWithoutAServerLimit() {
+        #expect(RecordingBarRules.endsIn(elapsedMs: 0, maxMs: nil) == nil)
+        #expect(RecordingBarRules.endsIn(elapsedMs: 115_000, maxMs: nil) == nil)
+        #expect(RecordingBarRules.endsIn(elapsedMs: 600_000, maxMs: nil) == nil)
     }
 
     @Test func sendIsOffWhileTurningToTextOrKeloReplies() {

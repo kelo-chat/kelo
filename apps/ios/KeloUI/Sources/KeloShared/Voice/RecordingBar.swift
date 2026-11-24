@@ -4,7 +4,7 @@ import Observation
 // The recording bar's pure rules, the iPhone mirror of apps/shared/.../voice/RecordingBar.kt (the same numbers and the same
 // behaviour; the Kotlin file is the reference when they differ).
 
-/// Where the words go when the owner ends a recording: the field (■, a pause, the 2-minute cap) or sent at once (↑).
+/// Where the words go when the owner ends a recording: the field (■, a pause, an older server's limit) or sent at once (↑).
 public enum AfterSpeech: Equatable, Sendable { case field, send }
 
 /// What the composer draws while the owner speaks.
@@ -49,10 +49,11 @@ public enum RecordingBarRules {
 
     public static func visibleBars(widthDp: Float) -> Int { max(0, Int((widthDp + gapDp) / (dotDp + gapDp))) }
 
-    /// nil before the countdown starts (1:50), else the whole seconds left until the 2-minute cap, never below 0.
-    public static func endsIn(elapsedMs: Int64) -> Int? {
-        if elapsedMs < RecordingClock.countdownFromMs { return nil }
-        let left = RecordingClock.maxMs - elapsedMs
+    /// nil before the countdown starts (within countdownMs of maxMs), else the whole seconds left until the cap, never below 0.
+    public static func endsIn(elapsedMs: Int64, maxMs: Int64?) -> Int? {
+        guard let maxMs else { return nil }
+        let left = maxMs - elapsedMs
+        if left > RecordingClock.countdownMs { return nil }
         return left <= 0 ? 0 : Int((left + 999) / 1000)
     }
 

@@ -198,7 +198,9 @@ needs it disclosed).
 2. **Streamed request bodies** (large uploads): envelope version `0x02` = `0x02` ‖ `kid` ‖ `enc` ‖ `u32 BE len(ct)` ‖ `ct` (sealing
    only the head `H`, with an empty body) ‖ body frames. Body frames use `Export("kelo-e2e v1 req body", 32)`, the response frame
    layout (`u32` length, counter nonce, flag byte) with `aad = "kelo-e2e v1 req" ‖ flag`, at most 64 KiB plaintext each, last frame
-   flagged `0x01`. Version `0x01` (body inside `ct`) stays for normal calls.
+   flagged `0x01`. Version `0x01` (body inside `ct`) stays for normal calls. The server reads body frames only as the inner app reads
+   its body: nothing past the head is taken in before the route has checked the token, and a slow reader holds the sender back (no
+   queue in between).
 3. **Response head headers**: `h` carries every response header except hop-by-hop headers (connection, keep-alive,
    transfer-encoding, upgrade, proxy-*, te, trailer) and `set-cookie`, names lowercased. (The desktop live view needs `x-frame-*`,
    `x-you-control`, `x-controller`; downloads need `content-length` and `content-disposition`.)
@@ -206,7 +208,8 @@ needs it disclosed).
    neither is an error.
 5. **No silent plaintext after support was seen**: once an app has seen KE2E on a server (pinned or `/api/e2e/info` answered), a later
    `404` or plaintext answer from that server is an error, never a reason to stay plain. Only a server that never offered KE2E may be
-   used in plaintext, and the app shows that state.
+   used in plaintext, and the app shows that state. A plaintext `413` from that server's address (a proxy or tunnel on the way refused
+   the request body) becomes the app's own error `413 request_too_large`; nothing from its body is read.
 6. **Libraries**: JVM (desktop) and Android use **BouncyCastle** (`org.bouncycastle:bcprov-jdk18on`, lightweight API: HPKE with
    export, fixed ephemeral keys for tests). Tink's public API cannot export secrets. The pure-JVM core lives once in Android
    (`chat.kelo.app.core.e2e`) and reaches the desktop through the `apps/shared/` module; no second copy.

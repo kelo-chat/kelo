@@ -210,9 +210,17 @@ public enum AttachError: Equatable, Sendable {
     case unreadable
 }
 
+/// Which uploaded files go with the message being sent; the rest stay in the tray for the next one. `perMessage` nil = all.
+public enum TrayRules {
+    public static func toSend<T>(_ ready: [T], perMessage: Int?) -> [T] {
+        guard let perMessage else { return ready }
+        return Array(ready.prefix(perMessage))
+    }
+}
+
 /// Photo scaling and naming (Android ImageScale). The size limits are not here: they come from the server (`UploadLimits`).
 public enum UploadRules {
-    public static let maxPhotos = 5
+    public static let maxPhotos: Int? = nil
     public static let maxEdge = 2048
     public static let jpegQuality = 0.85
 

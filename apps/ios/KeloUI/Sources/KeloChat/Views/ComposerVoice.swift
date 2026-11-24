@@ -44,6 +44,7 @@ final class ComposerVoiceModel {
 
     init() {
         server.onText = { [weak self] words, after in self?.deliver(words, after: after) }
+        server.maxMs = { [weak self] in self?.view?.maxSeconds.map { Int64($0) * 1000 } }
     }
 
     /// The Composer appears: the app gives the server and the activity (the header's character listens).

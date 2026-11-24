@@ -97,12 +97,13 @@ failed or was skipped, say it is nothing when it is nothing (`NO_REPLY` still me
 
 ## Files
 
-- `server/src/assistant/scheduled_runs.py`: `RunEvidence`, `Closer`, `Decision`, `PromiseJudge`, `declare(tools)`, the prompts, `PROMISE_ROUND_NOTE`.
+- `server/src/assistant/scheduled_runs.py`: `RunEvidence`, `Closer`, `Decision`, `HandedRuns`, `PromiseJudge`, `declare(tools)`, the prompts, `PROMISE_ROUND_NOTE`.
 - `server/src/assistant/agent/loop.py`: `Tool.reaches_owner`, `Tool.keeps_promise`.
 - `server/src/assistant/turn_engine.py`: `Turn.evidence / defer_report / report`, the tool filter of a scheduled run, `two_phase`, `promise_round`.
 - `server/src/assistant/server.py`: `run_schedule` (closing phase), `task_closed` (no notification for a deferred working phase), `SCHEDULE_NOTE`.
 - `server/src/assistant/activity.py`: `set_outcome(task_id, text)`.
-- `server/tests/test_scheduled_runs.py`.
+- `server/src/assistant/workers.py`: `JobStanding`, `Workers.standing` / `handed_by`, `STARTED_BY_HANDOFF`, `STARTED_BY_BRIEF`.
+- `server/tests/test_scheduled_runs.py`, `server/tests/test_schedule_handoff.py`.
 
 ## Data
 
@@ -113,6 +114,37 @@ No new table or column. The working report stays in `tasks.answer`; the outcome 
 `tests/test_scheduled_runs.py`: strict parsing; the report fallback; the guard after a failed or skipped step; evidence from events;
 nothing / tell through the whole app; the working phase is not offered owner tools; a promise gets one correction; a reply that made
 the schedule is not checked. Older tests that read "the last model request of a run" now skip the closing request.
+
+## A run that hands its work to a background job
+
+When the working phase of a scheduled run hands work to a background job (`delegate`), the run does not end there. Its row
+waits for the jobs (`HandedRuns`, scheduled_runs.py), and the closing request is never asked for such a run: nothing it could say
+about unfinished work would be true while a job works.
+
+| The jobs the run handed work to | The run's row |
+|---|---|
+| any job working (running, or paused to go on by itself) | `running`, history line "Background job" |
+| none working, any waiting for the owner | `running`, the line is that job's summary (its question) |
+| all over | `done` (the jobs' summaries as the result), `failed` (a failed job; its summary is the error; the one automatic try again is planned as for any failed run), or `stopped` (a job stopped or gone) |
+
+The row's held result keeps the job ids (`held_result["jobs"]`). A restart keeps the waiting row: the start-up cleanup leaves held
+rows alone, `finish_held_runs` skips them, and `HandedRuns.reconcile()` looks at the jobs again. A paused job that resumes after a
+restart keeps its job id, so the same run finishes with it. Jobs report `on_state` to the run whenever they report, end, stop or
+go on (`WorkerHost.on_state`). The job's own report still reaches the owner through the hand-off, which now carries the schedule's
+name and instructions (`STARTED_BY_HANDOFF`), so the main agent says what the schedule asks to be told. A job a schedule starts also
+gets the schedule's instructions in its brief (`STARTED_BY_BRIEF`), from code and not copied by the model.
+
+Every change of a job's standing (`status`, `auto_resume`, `wake_at`, `wait_on`) calls `on_state` from `Workers._update`, so a stop
+of a job that waits for the owner stops its run at once. The scheduler's tick ("handed runs", every `TICK_SECONDS`) looks at the
+waiting runs too: it covers a job row that was deleted (no write hook sees it) and a hook that raised. A job that stays "working" on
+paper and never goes on is not covered by any tick: a copy that does not resume jobs does not count such a pause as working.
+
+A job that ended failed is the run's failure, and its one automatic try again is planned as for any failed run. If the owner resumes
+that job by hand before the try starts, the resume IS the try: the pending try is dropped and the run waits for the resumed job
+again (retry kind "failed": a second failure counts nothing more and plans nothing). Once the try has started, the owner's resume of
+the old job is the owner's own explicit act: both may go on. The guards then are the try's note (check whether the earlier run already
+did it), the job's own list rules (look at the site's own record first), the jobs block in the try's prompt ("Do not start a new job
+for the same thing") and one checkout job per shop.
 
 ## Runs Kelo starts on its own
 

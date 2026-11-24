@@ -82,8 +82,6 @@ sealed interface Repeat {
 
 /** Turns picker choices into what POST/PATCH /api/schedules takes, and a saved schedule back into picker choices. */
 object CronBuilder {
-    const val MIN_INTERVAL = 5
-
     /** The cron expression, or null for a one-time run (that one goes as [runAt]). */
     fun cron(r: Repeat): String? = when (r) {
         is Repeat.Daily -> "${r.minute} ${r.hour} * * *"
@@ -103,11 +101,10 @@ object CronBuilder {
     fun problem(r: Repeat): Problem? = when (r) {
         is Repeat.Weekly -> if (r.days.isEmpty()) Problem.NO_DAY else null
         is Repeat.Custom -> if (r.cron.trim().split(Regex("\\s+")).size != 5 && !r.cron.trim().startsWith("@")) Problem.BAD_CRON else null
-        is Repeat.Interval -> if (r.minutes < MIN_INTERVAL) Problem.TOO_OFTEN else null
         else -> null
     }
 
-    enum class Problem { NO_DAY, BAD_CRON, TOO_OFTEN }
+    enum class Problem { NO_DAY, BAD_CRON }
 
     fun fromSchedule(s: Schedule): Repeat = when {
         s.kind == "interval" || (s.cron.isNullOrBlank() && s.everyMinutes != null) -> Repeat.Interval(s.everyMinutes ?: 60)

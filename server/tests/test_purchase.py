@@ -305,6 +305,16 @@ def test_the_prompt_describes_this_apps_purchase_path_and_nothing_site_specific(
     assert "checkout_review" in short and "approved" in short
 
 
+def test_the_buying_rule_names_a_new_job_for_an_unknown_order_in_every_buying_prompt():
+    prompts = CONTENT / "prompts"
+    sys_text = (prompts / "system.md").read_text(encoding="utf-8")
+    texts = [sys_text.split("**Buying, ordering, booking.**", 1)[1].split("\n\n**", 1)[0]]
+    for name in ("buying-job-specialist.md", "buying-job.md", "buying-specialist.md"):
+        texts.append((prompts / name).read_text(encoding="utf-8"))
+    for text in texts:
+        assert "never placed again, by its job or a new one; tell a new job about it." in text
+
+
 def test_the_prompt_says_not_to_decline_a_purchase_on_assumed_requirements():
     text = (CONTENT / "prompts" / "system.md").read_text(encoding="utf-8")
     section = text.split("**Buying, ordering, booking.**", 1)[1].split("\n\n**", 1)[0]
@@ -320,3 +330,13 @@ def test_no_site_names_in_what_was_written_for_purchases():
              by_name(purchase_tools(None))["confirm_purchase"].description]
     for t in texts:
         assert not re.search(r"https?://|www\.|\.co\.kr|\.com\b|로또|복권|lotto|lottery", t, re.I), t[:80]
+
+
+async def test_the_approval_card_lists_every_item():
+    from assistant.tools.purchase import clean_items
+    items = [{"name": f"item {i}", "quantity": 1} for i in range(45)]
+    assert [x["name"] for x in clean_items(items)] == [f"item {i}" for i in range(45)]
+    session, _ = shop()
+    await session.page()
+    t = by_name(purchase_tools(session))["confirm_purchase"]
+    assert len(t.approval_extra("ap-45", {**ORDER, "items": items})["payment"]["items"]) == 45

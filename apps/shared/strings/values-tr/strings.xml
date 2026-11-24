@@ -1193,6 +1193,7 @@
     <string name="work_job_line">%1$s · Arka plan</string>
     <string name="work_task_in_background">Arka planda</string>
     <string name="work_job_steps">Adım %1$d / %2$d</string>
+    <string name="work_job_step_count">Adım %1$d</string>
     <string name="work_job_needs_input">Seni bekliyor</string>
     <string name="work_job_blocked">Takıldı</string>
     <string name="work_job_interrupted">Yarıda kaldı</string>

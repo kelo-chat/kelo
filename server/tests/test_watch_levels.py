@@ -1,6 +1,7 @@
 """Watchers look lightly first (S68): light / tab / page, escalation when blocked, the human-check pause, the spread of checks, the
 confirmation of a hit, a watcher's own request (POST, headers, signed in) and the browser's site tab. Fakes only, no network."""
 
+import asyncio
 import random
 
 import httpx
@@ -10,7 +11,8 @@ from assistant import watchers as watchers_mod
 from assistant.browser_identity import user_agent as chrome_user_agent
 from assistant.netguard import VPN_DOWN, NetGuardError
 from assistant.store import Store
-from assistant.tools.browser import SITE_TAB_IDLE_SECONDS, SITE_TABS_MAX, BrowserPolicyError, BrowserSession, is_site_tab, one_run_tab
+from assistant.tools import browser as browser_mod
+from assistant.tools.browser import BrowserPolicyError, BrowserSession, browser_owner, is_site_tab, one_run_tab
 from assistant.tools.challenge import Challenge
 import assistant.watchers as watchers_mod
 from assistant.watchers import MAX_ERRORS, Page, WatchError, Watchers, clean_headers, public_get, watch_tools
@@ -436,6 +438,9 @@ class SitePage(BrowserFakePage):
         super().__init__()
         self.answer, self.fetches = answer, []
 
+    async def close(self):
+        self._closed = True
+
     async def evaluate(self, js, arg=None):
         self.fetches.append(arg)
         return self.answer or {"status": 200, "contentType": "application/json", "text": '{"seats": 3}', "headers": {"server": "x"},
@@ -462,11 +467,11 @@ async def test_site_fetch_runs_the_request_inside_one_tab_per_site_and_keeps_no_
     a = await s.site_fetch("https://shop.example.com/api/seats", method="POST", headers={"X-A": "1"}, body="{}", key="task:watch-site:example.com")
     assert a["status"] == 200 and a["text"] == '{"seats": 3}' and a["content_type"] == "application/json"
     await s.site_fetch("https://shop.example.com/api/seats", key="task:watch-site:example.com")
-    assert len(pages) == 1                                                       # one tab per site, opened once (at the root for a POST)
-    assert pages[0].calls == [("goto", "https://shop.example.com/")]
+    assert len(pages) == 2                                                       # one tab per check: each check opens its own and closes it
+    assert pages[0].calls == [("goto", "https://shop.example.com/")]             # a POST goes to the origin root first
     assert pages[0].fetches[0] == {"url": "https://shop.example.com/api/seats", "method": "POST", "headers": {"X-A": "1"}, "body": "{}",
                                    "cap": 2_000_000, "timeout": 20_000}
-    assert "cookie" not in str(pages[0].fetches).lower() and s.has_tab("task:watch-site:example.com")
+    assert "cookie" not in str(pages[0].fetches).lower() and not s.has_tab("task:watch-site:example.com")
     assert is_site_tab("task:watch-site:example.com") and not one_run_tab("task:watch-site:example.com") and one_run_tab("task:watch-7")
 
 
@@ -480,12 +485,14 @@ async def test_site_fetch_stays_on_one_origin():
     s._connect = connect
     with pytest.raises(BrowserPolicyError, match="another address"):                # the answer came from another origin
         await s.site_fetch("https://shop.example.com/api/seats", key=key)
+    assert not s.open_keys()
     s2, _ = site_session()
     page = SitePage()
     page.next_url = "https://login.example.net/"                                    # the site sends the tab to another origin
     s2._connect = lambda: _async(page)
     with pytest.raises(BrowserPolicyError, match="another address"):
         await s2.site_fetch("https://shop.example.com/api/seats", key=key)
+    assert not s2.open_keys()
     s3, _ = site_session(resolver=PUBLIC)
     with pytest.raises(BrowserPolicyError):                                         # internal addresses are refused before any tab opens
         await s3.site_fetch("http://lan.test/api", key=key)
@@ -495,26 +502,96 @@ async def test_site_fetch_stays_on_one_origin():
     await s4.site_fetch("https://www.example.com/a", key=key)
     pages4[0].answer = {"status": 200, "contentType": "", "text": "x", "headers": {}, "url": "https://api.example.com/b"}
     await s4.site_fetch("https://api.example.com/b", key=key)
-    assert [c[1] for c in pages4[0].calls if c[0] == "goto"] == ["https://www.example.com/a", "https://api.example.com/b"]
+    assert not s4.open_keys()
+    assert [c[1] for c in pages4[0].calls if c[0] == "goto"] == ["https://www.example.com/a"]
+    assert [c[1] for c in pages4[1].calls if c[0] == "goto"] == ["https://api.example.com/b"]
+
+
+async def test_a_finished_check_closes_its_site_tab():
+    s, pages = site_session()
+    got = await s.site_fetch("https://shop.example.com/api/seats", key="task:watch-site:example.com")
+    assert got["status"] == 200 and s.open_keys() == []
+    assert [p.is_closed() for p in pages] == [True] and s.unclosed_keys() == []      # the browser's page itself is closed
+
+
+async def test_a_failed_check_closes_its_site_tab():
+    s, _ = site_session()
+    page = SitePage()
+
+    async def broken(js, arg=None):
+        raise RuntimeError("the page broke")
+    page.evaluate = broken
+    s._connect = lambda: _async(page)
+    with pytest.raises(BrowserPolicyError):
+        await s.site_fetch("https://shop.example.com/api/seats", key="task:watch-site:example.com")
+    assert s.open_keys() == [] and page.is_closed()
+    s2, _ = site_session()
+    page2 = SitePage()
+    page2.next_url = "https://login.example.net/"
+    s2._connect = lambda: _async(page2)
+    with pytest.raises(BrowserPolicyError, match="another address"):
+        await s2.site_fetch("https://shop.example.com/api/seats", key="task:watch-site:example.com")
+    assert s2.open_keys() == [] and page2.is_closed()
+
+
+async def test_a_cancelled_check_closes_its_site_tab():
+    s, _ = site_session()
+    page = SitePage()
+    never = asyncio.Event()
+
+    async def hang(js, arg=None):
+        await never.wait()
+    page.evaluate = hang
+    s._connect = lambda: _async(page)
+    task = asyncio.ensure_future(s.site_fetch("https://shop.example.com/api/seats", key="task:watch-site:example.com"))
+    for _ in range(500):
+        if s.open_keys():
+            break
+        await asyncio.sleep(0)
+    assert s.open_keys()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert s.open_keys() == [] and page.is_closed()
+
+
+async def test_checks_on_many_sites_at_once_each_keep_their_tab_until_they_end():
+    s, _ = site_session()
+    gate = asyncio.Event()
+
+    async def connect():
+        p = SitePage()
+
+        async def wait_then_answer(js, arg=None):
+            await gate.wait()
+            return {"status": 200, "contentType": "application/json", "text": "{}", "headers": {}, "url": arg["url"]}
+        p.evaluate = wait_then_answer
+        return p
+    s._connect = connect
+    keys = [f"task:watch-site:site{i}.com" for i in range(5)]
+    tasks = [asyncio.ensure_future(s.site_fetch(f"https://www.site{i}.com/api", key=k)) for i, k in enumerate(keys)]
+    for _ in range(1000):
+        if len([k for k in s.open_keys() if is_site_tab(k)]) == 5:
+            break
+        await asyncio.sleep(0)
+    assert len([k for k in s.open_keys() if is_site_tab(k)]) == 5                 # main never has more than three
+    gate.set()
+    results = await asyncio.gather(*tasks)
+    assert [r["status"] for r in results] == [200] * 5
+    assert s.open_keys() == [] and s.unclosed_keys() == []
+
+
+async def test_closing_a_check_tab_that_fails_does_not_raise():
+    s, _ = site_session()
+
+    async def broken_close(key):
+        raise RuntimeError("the browser went away")
+    s.close_tab = broken_close
+    assert await s.close_check_tab("task:watch-site:x.com") is None
 
 
 async def _async(v):
     return v
-
-
-async def test_site_tabs_close_when_idle_and_at_most_three_stay():
-    clock = Clock(1000.0)
-    s, pages = site_session(clock)
-    keys = [f"task:watch-site:site{i}.com" for i in range(5)]
-    for i, k in enumerate(keys):
-        await s.site_fetch(f"https://www.site{i}.com/api", key=k)
-        clock.t += 5
-    assert len([k for k in s.open_keys() if is_site_tab(k)]) == SITE_TABS_MAX == 3
-    assert set(s.open_keys()) == set(keys[2:])                                      # the least recently used ones made room
-    clock.t += SITE_TAB_IDLE_SECONDS - 6
-    await s.site_fetch("https://www.site4.com/api", key=keys[4])                    # the newest is used again; the idle ones close
-    assert s.open_keys() == [keys[4]]
-    assert await s.chrome_version() == ""                                           # a fake without a real browser
 
 
 async def test_page_state_reads_the_status_and_the_check_of_the_current_tab():
@@ -530,3 +607,71 @@ async def test_page_state_reads_the_status_and_the_check_of_the_current_tab():
     finally:
         browser_owner.reset(tok)
     assert status == 403 and headers == {"cf-mitigated": "challenge"} and found.vendor == "cloudflare"
+
+
+class CloseFailsPage(SitePage):
+    """A page whose close fails the first `fails` times (the browser did not answer, a protocol error)."""
+
+    def __init__(self, fails=1):
+        super().__init__()
+        self.fails, self.close_calls = fails, 0
+
+    async def close(self):
+        self.close_calls += 1
+        if self.close_calls <= self.fails:
+            raise RuntimeError("Target page, context or browser has been closed")
+        self._closed = True
+
+
+async def test_a_check_tab_whose_close_fails_is_kept_and_closed_on_the_next_try():
+    s, _ = site_session()
+    page = CloseFailsPage(fails=1)
+    s._connect = lambda: _async(page)
+    got = await s.site_fetch("https://shop.example.com/api/seats", key="task:watch-site:example.com")
+    assert got["status"] == 200
+    assert s.open_keys() == [] and not page.is_closed()                         # the key is free for the next check...
+    assert s.unclosed_keys() == ["task:watch-site:example.com"]                  # ...and the page is not lost from sight
+    assert await s.close_unclosed() == ["task:watch-site:example.com"]
+    assert page.is_closed() and page.close_calls == 2 and s.unclosed_keys() == []
+    assert await s.close_unclosed() == []
+
+
+async def test_a_page_that_never_answers_its_close_does_not_hold_the_sites_next_check(monkeypatch):
+    monkeypatch.setattr(browser_mod, "CDP_SECONDS", 0.05)
+    s, _ = site_session()
+    never = asyncio.Event()
+    stuck, fresh = SitePage(), SitePage()
+
+    async def hang():
+        await never.wait()
+    stuck.close = hang
+    made = iter([stuck, fresh])
+    s._connect = lambda: _async(next(made))
+    key = "task:watch-site:example.com"
+    first = await asyncio.wait_for(s.site_fetch("https://shop.example.com/api/seats", key=key), 2)
+    second = await asyncio.wait_for(s.site_fetch("https://shop.example.com/api/seats", key=key), 2)
+    assert first["status"] == second["status"] == 200
+    assert fresh.is_closed() and s.unclosed_keys() == [key] and s.open_keys() == []
+
+
+async def test_a_failed_write_back_still_closes_the_check_tab():
+    s, pages = site_session()
+    key = "task:watch-site:example.com"
+    tok = browser_owner.set(key)
+    try:
+        await s.page()
+    finally:
+        browser_owner.reset(tok)
+
+    class BrokenWork:
+        def tab(self, key):
+            return object()
+
+        def note_signed(self, key, site):
+            pass
+
+        async def close(self, key, read_storage=None):
+            raise RuntimeError("could not read what the tab changed")
+    s.work = BrokenWork()
+    assert await s.close_check_tab(key) is None
+    assert pages[0].is_closed() and s.open_keys() == [] and s.unclosed_keys() == []

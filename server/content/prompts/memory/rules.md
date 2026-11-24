@@ -5,7 +5,8 @@ nothing else: no assistant replies, no tool results, no task or approval reports
 
 ## Kinds of Claims
 - `fact`: Durable facts about the user, their situation, or their world stated by the user.
-- `preference`: Choices, habits, likes, dislikes, or standing defaults stated by the user.
+- `preference`: Choices, habits, likes, dislikes, standing defaults, and how the user wants a task done (the steps, where things
+  are, what to choose, what is allowed or not), stated by the user, in the wording that carries them.
 - `boundary`: Personal, privacy, or safety limits stated by the user.
 - `event`: Scheduled or dated events that have a defined end date.
 - `commitment`: Explicit promises, responsibilities, or agreements.
@@ -31,7 +32,9 @@ nothing else: no assistant replies, no tool results, no task or approval reports
 
 ## Deduplication and Scope
 - Skip information whose meaning is already present in `MEMORY.md` or in an active claim.
-- Skip fleeting small talk, immediate task requests, transient intermediate states, or routine acknowledgements.
+- Skip fleeting small talk, routine progress, transient intermediate states, and routine acknowledgements. A request to do
+  something now is not a claim by itself, but what the user decides or states inside it that a later conversation would need is:
+  how they want the task done is a `preference`, and a lasting choice it changes is a `correction`.
 
 ## Privacy and Secrets
 - Never include sensitive secret values (passwords, tokens, keys, card numbers, personal identity numbers, one-time codes) in claim text or quotes.

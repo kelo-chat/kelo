@@ -8,14 +8,15 @@ owner's main model for every model step:
         with four lenses, apply by code
   14-15 the recall index is refreshed; memory_runs and memory:last_pass keep the counts the Records page shows
 
-Files: user.md (who the person is), MEMORY.md (About the user / Ongoing / Decided & done under a size budget, MEMORY_BUDGET characters,
+Files: user.md (who the person is), MEMORY.md (About the user / Ongoing / Decided & done under a size budget, MEMORY_BUDGET bytes,
 ASSISTANT_MEMORY_BUDGET), AGENTS.md (the assistant's own working lessons), memory/people/<slug>.md, memory/log/<date>.md (the dated
 source log, written by the pipeline only).
 
 When it runs: in the nightly jobs right after the look-back (same switch, same quiet slot, same idle wait, same model: the main one), and
-after a chat has gone quiet for a while when enough new messages have piled up (idle_tick, at most once per IDLE_GAP). A pass held back
+every hour when there is something new (idle_tick, at most once per PASS_EVERY; the reference's memory upkeep runs hourly). A pass held back
 by the AI model's usage limit (model_limits.py) is kept "pending" with retry_at (the hold's end) and idle_tick runs it once that time has
-passed and the app is left alone; claims already admitted wait in memory:unreconciled until a reconcile has seen them.
+passed (the hourly pass and the retry do not wait for the app to be left alone; the nightly job still does); claims already
+admitted wait in memory:unreconciled until a reconcile has seen them.
 
 What the code enforces whatever the model answers: the previous version of every file a pass changes is kept under .memory-passes/<id>/
 (the last KEEP_PASSES passes) and `undo` puts the whole last pass back (a file edited since is left as it is); size caps; no secrets
@@ -51,7 +52,7 @@ from .reflection import IDLE_BEFORE_RUN, IDLE_POLL, IDLE_WAIT_MAX
 
 log = logging.getLogger(__name__)
 
-MEMORY_BUDGET = 3_000                       # characters of MEMORY.md (ASSISTANT_MEMORY_BUDGET)
+MEMORY_BUDGET = 20_000                      # bytes of MEMORY.md, as the reference (ASSISTANT_MEMORY_BUDGET)
 CAPS = {"user.md": 1_500, "AGENTS.md": 1_500}
 PERSON_CAP = 2_000
 ITEM_MAX = 220                              # one MEMORY.md line, at most, once the budget has to be met
@@ -61,9 +62,7 @@ MAX_LOOKBACK_SECONDS = 3 * 24 * 3600
 RELATED_CLAIMS = 8                          # active claims shown next to the new ones in a reconcile request
 KEEP_PASSES = 10
 CHANGED_LINES = 60                          # changed lines kept per file and side for the app
-IDLE_AFTER = 30 * 60                        # a chat quiet this long (seconds) ...
-IDLE_MIN_MESSAGES = 6                       # ... with this many new messages from the user ...
-IDLE_GAP = 4 * 3600                         # ... starts a pass, at most this often
+PASS_EVERY = 3600                           # seconds: the reference's memory upkeep runs hourly when there is new signal
 LIMIT_RETRY_MIN = 600.0                     # a pass the usage limit held back tries again no sooner than this (seconds)
 MODEL_TIMEOUT = 600.0                       # seconds the model may take; a pass cut off here changes nothing
 BACKUPS = ".memory-passes"
@@ -85,6 +84,12 @@ _IBAN = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-
 _LABEL_VALUE = re.compile(r"^[^:：=]{1,60}[:：=]\s*[\"'“‘`]?([^\s\"'”’`,;)]{6,64})")   # "label: value" (the structure, not a word)
 REMOVED = "[removed]"
 EMPTY_ITEMS = frozenset({"none", "nothing captured yet"})   # the placeholder items older files carry
+
+
+def size_of(rel: str, text: str) -> int:
+    """A file's size as its cap counts it: MEMORY.md in UTF-8 bytes (the reference's budget is in bytes), the others in characters
+    (their caps are unchanged)."""
+    return len(text.encode("utf-8")) if rel == "MEMORY.md" else len(text)
 
 
 def _luhn(digits: str) -> bool:
@@ -561,7 +566,7 @@ class MemoryUpkeep:
     async def _run(self, trigger: str, force: bool) -> dict[str, Any]:
         """The driver of docs/memory-pipeline.md, steps 1-15."""
         from .memory_claims import build_window, record_run, reconcile_due, run_claims, _call_stream
-        from .memory_reconcile import pin, choose_targets, reconcile_file
+        from .memory_reconcile import pin, choose_targets, reconcile_file, diagnosis
         from .memory_types import Claim
 
         if not self.enabled():
@@ -584,6 +589,7 @@ class MemoryUpkeep:
                 log.warning("memory pass: the run row could not be written", exc_info=True)
             return self._record(status, code, reason, trigger=trigger, stats=stats, **extra)
 
+        self._requeue_blocked()
         # 1. window
         since = self._since()
         if force:
@@ -592,7 +598,7 @@ class MemoryUpkeep:
                               clock=self.clock, since=since, run_id=pass_id)
         pending_ids = self._pending_claims()
         # 2. branch: nothing new and nothing due -> no model call at all
-        due_now = bool(pending_ids) or reconcile_due(self.store, self.home, window.as_of, None, self.clock)
+        due_now = bool(pending_ids) or reconcile_due(self.store, self.home, window.as_of, None, self.clock, budget=self.budget)
         if not window.has_new and not due_now:
             return finish("skipped", "no_news", "nothing new since the last pass and nothing is due")
         chosen = self.model()
@@ -635,14 +641,16 @@ class MemoryUpkeep:
         to_reconcile = [*carried, *admitted]
 
         # 2 again, 6. reconcile due, choose targets
-        if not (to_reconcile or reconcile_due(self.store, self.home, window.as_of, admitted, self.clock)):
-            return finish("done", "", "nothing to change")
+        # (a pass that got this far always goes on: MEMORY.md is reconciled in every pass, the reconcile model answers no_change when
+        # there is nothing to do; docs/memory-pipeline.md step 6)
         try:
             counter = int(self.store.meta("memory:sweep_count") or 0) + 1
         except ValueError:
             counter = 1
-        targets = choose_targets(to_reconcile, counter)
         related = self._related(to_reconcile)
+        for c in [*to_reconcile, *related]:       # when the owner said each claim (the reconcile and review requests show it)
+            c.said_at = self._said_at(c.handle)
+        targets = choose_targets(to_reconcile, counter)
         resolve, log_append = self._resolver(), self._log_append(window)
 
         forgotten = self.tombstones.block() if self.tombstones is not None else ""
@@ -656,12 +664,13 @@ class MemoryUpkeep:
         applied_files: dict[str, tuple[str, str]] = {}
         index: dict[str, Any] = {}
         failure: Exception | None = None
+        filed_ids: set[str] = set()      # claims a target filed (applied) in this pass
         for rel in targets:
             before = self._read(rel)
             pinned = pin(self.home, rel, window.as_of, self._cap_of(rel))
             try:
                 res = await reconcile_file(pinned, to_reconcile, related, "", model_call, resolve, log_append, home=self.home,
-                                           run_id=pass_id, owner_evidence=self._owner_evidence)
+                                           run_id=pass_id, owner_evidence=self._owner_evidence, source_text=self._source_text)
             except Exception as e:  # noqa: BLE001
                 failure = e
                 break
@@ -669,6 +678,11 @@ class MemoryUpkeep:
             for k in ("edits_proposed", "edits_grounded", "edits_withheld", "edits_applied"):
                 stats[k] += int(res.get(k) or 0)
             stats["reconciled"][rel] = str(res.get("status") or "")
+            if res.get("applied"):
+                filed_ids.update(str(h)[6:] for h in res.get("filed_claims") or [] if str(h).startswith("claim:"))
+            elif str(res.get("status") or "") != "no_change":
+                stats.setdefault("reconcile_notes", {})[rel] = diagnosis(res)     # why it did not apply: kept in memory_runs
+                log.warning("memory pass: %s %s: %s", rel, res.get("status"), res.get("reason"))
             if res.get("applied") and forgotten:
                 try:
                     await self._screen_added(rel, before or "", call)
@@ -704,7 +718,11 @@ class MemoryUpkeep:
                 return finish("pending", "model_limit", f"the AI model's usage limit is used up: {str(failure)[:160]}", retry_at=retry, **extra)
             return finish("failed", "model_error", f"{type(failure).__name__}: {str(failure)[:160]}", **extra)
         # the reconcile ran to its end: its claims are seen, a sweep has been made
-        self.store.set_meta("memory:unreconciled", "[]")
+        # claims that a blocked (or refused, or left alone) target did not file stay for the next pass; the rest are seen
+        stuck = any(s in ("blocked", "refused", "left_alone") for s in stats["reconciled"].values())
+        keep = [c.id for c in to_reconcile if c.id not in filed_ids] if stuck else []
+        self.store.set_meta("memory:unreconciled", json.dumps(keep))
+        stats["claims_waiting"] = len(keep)
         self.store.set_meta("memory:last_sweep_at", repr(self.clock()))
         self.store.set_meta("memory:sweep_count", str(counter))
         # 14. refresh the indexes (the claims FTS follows its table by triggers)
@@ -715,6 +733,71 @@ class MemoryUpkeep:
                 log.warning("memory pass: the recall index could not be refreshed", exc_info=True)
         return finish("done", "", (f"{added} added, {tidied} tidied in {', '.join(sorted(applied_files))}" if applied_files
                                    else "nothing to change"), **extra)
+
+    def _mid(self, handle: str) -> int:
+        m = re.fullmatch(r"m(\d+)", str(handle or ""))
+        return int(m.group(1)) if m else 0
+
+    def _said_at(self, handle: str) -> str:
+        """When the owner wrote the message a claim cites, on the owner's clock ("" for anything else)."""
+        from .memory_claims import _stamp
+        mid = self._mid(handle)
+        if not mid or not OwnerMessages(self.store).is_owner(mid):
+            return ""
+        rows = self.store._all("SELECT created_at FROM messages WHERE id = ?", (mid,))
+        return _stamp(float(rows[0]["created_at"]), self.tz()) if rows else ""
+
+    def _source_text(self, handle: str) -> str:
+        """What a cited handle is, for the reconcile and review requests: an active claim (with its quote and the owner's message,
+        fenced), an owner message (fenced), or a line of a memory file; "" for anything else (the request says nothing was found)."""
+        from .agent.fence import fence
+        from .memory_claims import FENCE_BUDGET
+        h = str(handle or "")
+        owners = OwnerMessages(self.store)
+        if h.startswith("claim:"):
+            rows = self.store._all("SELECT kind, text, quote, handle FROM memory_claims WHERE claim_id = ? AND status = 'active'", (h[6:],))
+            if not rows:
+                return ""
+            r = rows[0]
+            head = (f'{r["kind"]} claim, said {self._said_at(r["handle"]) or "at an unknown time"} ({r["handle"]}): '
+                    f'{r["text"]} (quote: "{r["quote"]}")')
+            body = owners.text(self._mid(r["handle"])) if self._mid(r["handle"]) else None
+            return head + ("\n" + fence(body, budget=FENCE_BUDGET) if body else "")
+        if self._mid(h) and re.fullmatch(r"m\d+", h):
+            if not owners.is_owner(self._mid(h)):
+                return ""
+            return f"the user's message, said {self._said_at(h)}:\n" + fence(owners.text(self._mid(h)) or "", budget=FENCE_BUDGET)
+        path, sep, n = h.rpartition("#L")
+        if sep and n.isdigit() and is_memory_file(path):
+            text = self._read(path)
+            lines = (text or "").splitlines()
+            if text is not None and 1 <= int(n) <= len(lines):
+                return lines[int(n) - 1]
+        return ""
+
+    def _requeue_blocked(self) -> None:
+        """One-time catch-up (memory:requeue_blocked_v1): the owner's claims of a run whose reconcile a target blocked are offered to the
+        next reconcile again (the older passes had cleared them)."""
+        if self.store.meta("memory:requeue_blocked_v1") == "1":
+            return
+        ids = []
+        for r in self.store._all("SELECT run_id, stats FROM memory_runs"):
+            try:
+                st = json.loads(r["stats"] or "{}")
+            except ValueError:
+                continue
+            if "blocked" in (st.get("reconciled") or {}).values():
+                ids.append(r["run_id"])
+        if ids:
+            marks = ",".join("?" * len(ids))
+            rows = self.store._all(f"SELECT claim_id FROM memory_claims WHERE status = 'active' AND speaker = 'user' AND run_id IN ({marks})",
+                                   tuple(ids))
+            pending = self._pending_claims()
+            for r in rows:
+                if r["claim_id"] not in pending:
+                    pending.append(r["claim_id"])
+            self.store.set_meta("memory:unreconciled", json.dumps(pending))
+        self.store.set_meta("memory:requeue_blocked_v1", "1")
 
     async def _screen_added(self, rel: str, before: str, call: Callable[[list[dict[str, Any]]], Awaitable[str]]) -> None:
         """Lines a pass added to a file are screened against the forgotten topics; those about one are taken out again."""
@@ -757,33 +840,31 @@ class MemoryUpkeep:
         return await self.run(trigger="nightly")
 
     async def idle_tick(self) -> dict[str, Any] | None:
-        """Checked every few minutes: a pass once the chat has gone quiet for IDLE_AFTER with at least IDLE_MIN_MESSAGES new
-        messages from the user, at most once per IDLE_GAP. Costs nothing (no model call) when that does not hold."""
+        """Checked every few minutes: a pass every hour (PASS_EVERY) when there is something new: an owner message nobody has filed yet,
+        or a note in the inbox. Costs nothing (no model call) when that does not hold."""
         if not self.enabled() or self.lock.locked() or self.model() is None:
             return None
         now = self.clock()
         last = self.last_attempt() or {}
         if last.get("code") == "model_limit" and last.get("retry_at"):
             # a pass the usage limit held back: once the hold is over (and the app is left alone) it runs, whatever the gap
-            if now < float(last["retry_at"]) or now - self.last_use() < IDLE_BEFORE_RUN:
+            if now < float(last["retry_at"]):
                 return None
             return await self.run(trigger="retry")
         try:
             last_try = float(self.store.meta("memory:idle_at") or 0)
         except ValueError:
             last_try = 0.0
-        if now - max(float(last.get("at") or 0), last_try) < IDLE_GAP or now - self.last_use() < IDLE_BEFORE_RUN:
+        if now - max(float(last.get("at") or 0), last_try) < PASS_EVERY:
             return None
-        msgs = self._messages(self._since())
-        if not msgs or now - float(msgs[-1]["created_at"]) < IDLE_AFTER or (sum(self._from_user(m) for m in msgs) < IDLE_MIN_MESSAGES
-                                                                     and len(self._inbox_lines()) < IDLE_MIN_MESSAGES):
+        if not any(self._from_user(m) for m in self._messages(self._since())) and not self._inbox_lines():
             return None
         self.store.set_meta("memory:idle_at", repr(now))
-        return await self.run(trigger="idle")
+        return await self.run(trigger="hourly")
 
 
 def budget_from_env(env: dict[str, str] | None = None) -> int:
-    """ASSISTANT_MEMORY_BUDGET: MEMORY.md's size in characters (800..20000; MEMORY_BUDGET when unset or not a number)."""
+    """ASSISTANT_MEMORY_BUDGET: MEMORY.md's size in bytes (800..20000; MEMORY_BUDGET when unset or not a number)."""
     raw = (env if env is not None else os.environ).get("ASSISTANT_MEMORY_BUDGET", "").strip()
     try:
         return min(20_000, max(800, int(raw))) if raw else MEMORY_BUDGET

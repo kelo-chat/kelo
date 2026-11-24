@@ -194,6 +194,9 @@ object Timeline {
 
     /** How far a job is through its step budget (0..1), or null when the server gave no budget. */
     fun progress(worker: Worker): Float? = if (worker.maxSteps <= 0) null else (worker.steps.toFloat() / worker.maxSteps).coerceIn(0f, 1f)
+
+    /** A job with a step limit shows its steps of the limit; a job with none (the server sends max_steps 0) shows its count alone. */
+    fun showsStepLimit(worker: Worker): Boolean = worker.maxSteps > 0
 }
 
 /** 다가오는 일: the schedules as an agenda, by the day of their next run. */

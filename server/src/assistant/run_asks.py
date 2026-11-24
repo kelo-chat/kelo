@@ -5,7 +5,8 @@ a step that would need an OK is skipped and the owner hears only its result.
 
   * RunAsks       per run: the sites (rule kind, host) the owner allowed in this run are not asked again in it (a step whose kind can
                   never be remembered, a payment or a send, is never kept); and the run's one announcement, a chat line in the owner's
-                  language before its first card: "<reason> 때문에 <what>을(를) 확인하려고 해요".
+                  language before its first card: "Because <reason>, I am going to check <what>.". The reason is only the run's own
+                  recorded reason, never its title; a background job's runs share one key, so the line is said once per job (said_key).
   * purpose_lines  the card's first line: "Why: <the run's own reason>" (its record, never page text).
   * purpose_body   the push text: "<title> · <what> · Why: <reason>".
 """
@@ -39,6 +40,12 @@ class RunAsks:
             return ""
         self.announced = True
         return t("Because {reason}, I am going to check {what}.", reason=reason, what=what or "")
+
+
+def said_key(worker_id: str, task_id: int) -> str:
+    """The key the run's one line is stored under: every run of one background job shares it (a resume after a restart is a new run
+    of the same job), so the line is said once per job; any other run says it once per task."""
+    return f"run-said:job:{worker_id}" if worker_id else f"run-said:task:{task_id}"
 
 
 def purpose_lines(why: str, lines: list[dict[str, Any]]) -> list[dict[str, Any]]:

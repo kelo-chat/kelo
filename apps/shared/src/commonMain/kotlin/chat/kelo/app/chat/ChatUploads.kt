@@ -7,6 +7,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 
@@ -14,6 +16,7 @@ import kotlinx.serialization.json.JsonElement
 internal class ChatUploads(private val host: ChatHost) {
     // ---- attachments ("+": a photo, the camera, a file)
     private val uploads = HashMap<String, Job>()
+    private val prepareLock = Mutex()
 
     /**
      * Puts a chip in the tray at once and uploads in the background (PUT /api/uploads/{name}): [prepare] reads the pick (and makes
@@ -26,7 +29,9 @@ internal class ChatUploads(private val host: ChatHost) {
         uploads[id] = host.scope.launch {
             var prepared: Prepared? = null
             try {
-                val p = withContext(Dispatchers.IO) { prepare() }
+                val p = prepareLock.withLock {
+                    withContext(Dispatchers.IO) { prepare() }
+                }
                 prepared = p
                 change(id) { it.copy(name = p.name, total = p.length.coerceAtLeast(0), thumbnail = p.thumbnail) }
                 var shown = -1

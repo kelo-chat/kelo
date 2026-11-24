@@ -608,3 +608,37 @@ async def test_the_runs_instructions_say_what_was_allowed(tmp_path):
     from assistant.scheduled_runs import CLOSE_SYSTEM
     text = json.dumps([m for m in seen if m[0].get("content") != CLOSE_SYSTEM][-1], ensure_ascii=False)   # not the closing request
     assert "Allowed by the user when this task was set up" in text and "the package is delivered" in text and "wife@example.com" in text
+
+
+# ------------------------------------------------------------- guards: the default limits and an owner-set purchase (decision 4)
+async def test_an_owner_set_watcher_buy_ignores_the_default_limits_even_with_this_months_auto_pay_used_up(tmp_path):
+    store, wallet, schedules, grants, poll = world(tmp_path)
+    card = auto_card(wallet)
+    used = wallet.limit_for("KRW")[1]
+    wallet.record("auto", card, "shop.example.net", "earlier automatic payments", used, "KRW")
+    assert wallet.spent("KRW") == used
+    from assistant.watchers import Watchers
+    watchers = Watchers(store)
+    grants.watchers = watchers
+    w = watchers.create("agent", name="Seat watch", url="https://tickets.example.com/show", mode="text_appears", match="available")
+    scope = f"watcher:{w['id']}"
+    g = grants.add_purchase(None, "tickets.example.com", "concert ticket", 250000, "KRW", scope=scope, max_count=1, card_id=card["id"],
+                            once=True, trigger="a cancelled seat shows up", action="buy it with the usual card")
+    run, asked, shown = buyer(wallet, [call(1, "confirm_purchase", dict(TICKET, amount=250000)), END], [], grants)
+    with in_scope(scope):
+        (res,) = await run()
+    assert asked == [] and res.approved is None
+    ev = [e for e in shown if e.get("type") == "payment_auto"]
+    assert len(ev) == 1 and ev[0]["grant"]["id"] == g["id"]
+    assert [p["grant_id"] for p in wallet.payments() if p["grant_id"] == g["id"]] == [g["id"]]
+
+
+async def test_a_purchase_without_a_task_permission_above_the_default_limit_still_asks(tmp_path):
+    store, wallet, schedules, grants, poll = world(tmp_path)
+    card = auto_card(wallet)
+    used = wallet.limit_for("KRW")[1]
+    wallet.record("auto", card, "shop.example.net", "earlier automatic payments", used, "KRW")
+    run, asked, shown = buyer(wallet, [call(1, "confirm_purchase", TICKET), END], [False], grants)
+    (res,) = await run()
+    assert len(asked) == 1 and asked[0][1]["reason"] == "over_per_payment"
+    assert not [e for e in shown if e.get("type") == "payment_auto"]

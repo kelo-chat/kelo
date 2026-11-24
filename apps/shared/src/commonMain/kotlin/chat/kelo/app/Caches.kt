@@ -16,7 +16,7 @@ import kotlinx.serialization.builtins.serializer
 object Caches {
     /** The profile the app gate needs before the main screens can show */
     val PROFILE = CacheSlot("profile", Profile.serializer())
-    /** The newest chat messages (at most [ChatHistoryCache.MAX_MESSAGES]) */
+    /** The newest chat page (within [ChatHistoryCache.MAX_CHARS]) */
     val MESSAGES = CacheSlot("messages", ListSerializer(StoredMessage.serializer()), ChatHistoryCache::trim)
     /** The My page's overview numbers */
     val MY = CacheSlot("my", MyOverview.serializer())

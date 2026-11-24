@@ -28,13 +28,10 @@ class Settings:
     cdp_port: int = 9223
     approve_browser_actions: bool = False   # True = every browser click / typing step asks; default: only steps that commit something
     allow_private_browsing: bool = False
-    max_steps: int = 30                  # steps of one chat turn (longer work goes to a background job: workers.py)
-    workers_max: int = 3                 # background jobs running at once (ASSISTANT_WORKERS_MAX)
+    workers_on: bool = True              # background jobs run in this copy (ASSISTANT_WORKERS; ASSISTANT_WORKERS_MAX=0 turns them off too). No cap on how many run at once
     aeroapi_allowance: int = 500         # flight lookups a month on the owner's FlightAware key (ASSISTANT_AEROAPI_ALLOWANCE; the free
                                          # personal tier's amount); lookups stop at 90 % of it (docs/follow-through.md)
-    worker_steps: int = 200              # steps of a browser job; research gets half, general under a third (ASSISTANT_WORKER_STEPS)
-    worker_minutes: int = 60             # minutes of a browser job; the others half (ASSISTANT_WORKER_MINUTES)
-    worker_tokens: int = 4_000_000       # input + output tokens of one job from its last start (ASSISTANT_WORKER_TOKENS)
+    worker_steps: int = 200              # the loop check's window: steps in which no new distinct call succeeds stop a job (ASSISTANT_WORKER_STEPS; research half, general under a third)
     payment_specialist: bool = True      # (owner 2026-11-17: on, as the reference agent does) only a job of kind "checkout" has the payment tools (ASSISTANT_PAYMENT_SPECIALIST; tool_roles.py)
     phone_worker: bool = True            # only a job of kind "phone" has the phone (android_*) tools (ASSISTANT_PHONE_WORKER; tool_roles.py)
     browser_worker: bool = True          # the chat does not click or type on websites: a job of kind browser does, the chat keeps reading pages (ASSISTANT_BROWSER_WORKER; tool_roles.py)
@@ -154,12 +151,9 @@ class Settings:
             vpn_dir=env.get("KELO_VPN_DIR", "").strip(),
             browser_download_dir=env.get("BROWSER_DOWNLOADS_DIR", "").strip(),
             browser_lang=env.get("BROWSER_LANG", "").strip().split(",")[0],
-            max_steps=_count(env, "ASSISTANT_MAX_STEPS", 30, 4, 200),
-            workers_max=_count(env, "ASSISTANT_WORKERS_MAX", 3, 0, 20),
+            workers_on=flag("ASSISTANT_WORKERS", "1") and env.get("ASSISTANT_WORKERS_MAX", "").strip() != "0",
             aeroapi_allowance=_count(env, "ASSISTANT_AEROAPI_ALLOWANCE", 500, 0, 1_000_000_000),
             worker_steps=_count(env, "ASSISTANT_WORKER_STEPS", 200, 10, 2000),
-            worker_minutes=_count(env, "ASSISTANT_WORKER_MINUTES", 60, 1, 1440),
-            worker_tokens=_count(env, "ASSISTANT_WORKER_TOKENS", 4_000_000, 10_000, 100_000_000),
             worker_resume_on_start=flag("ASSISTANT_WORKER_RESUME", "1"),
             payment_specialist=flag("ASSISTANT_PAYMENT_SPECIALIST", "1"),
             phone_worker=flag("ASSISTANT_PHONE_WORKER", "1"),
@@ -204,7 +198,7 @@ def _site_only_settings(s: Settings) -> None:
     s.auto_update = False
     s.notices_url = ""               # the site serves notices.json itself; it does not read the feed
     s.unofficial_providers = False
-    s.workers_max = 0
+    s.workers_on = False
 
 
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")

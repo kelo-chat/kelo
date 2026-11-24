@@ -32,6 +32,9 @@ Respond with JSON only:
 }
 ```
 
+A correction (the user says that something believed before is no longer so) matters most: its `text` states both the new value and
+what it replaces, and `supersedes` names the active claim it replaces when there is one.
+
 `secret` is required on every claim and must be a boolean. Set it to `true` when the claim or its quote holds or points to a password, passcode, PIN, one-time or recovery code, security code, API key or token, card or bank account number, identity or passport number, door or entry code, or any other value that opens, unlocks or authenticates something. Set it to `false` only when you are sure it does not. A claim with `secret` missing or not exactly `false` is dropped.
 
 If nothing new needs to be saved:

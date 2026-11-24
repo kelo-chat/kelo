@@ -166,6 +166,10 @@ images), so the owner of an extra copy cannot update the others. `assistant upda
 without it. A copy built from the source files (no release label on its images) is reported as such in the app, which then says to
 update with `kelo update` on the server machine.
 
+Running work is never cut silently. The nightly update does not restart while work runs or is about to start (a running reply, background job or open approval card, a payment in progress, or an automatic run due before the update's usual restart time). It tells the owner once that night (notification "Server update is waiting", which opens My -> Server update); the owner's Update there updates at once, and otherwise the server updates by itself later that night at a moment when nothing runs or is about to start within the restart time, or asks again the next night. If work keeps starting every few minutes, there is no such moment: the nightly update does not start, sends the notice each night, and waits until the owner presses Update. Update on My -> Server update updates at once, with the app's own confirmation.
+
+`assistant update` and `assistant instance update` list the running and upcoming work of each copy before they change anything, with the reason. In a terminal they ask `Update anyway? [y/N]:`; `--yes` goes on without asking. Without a terminal they print the list and go on, as they always did, so use `--yes` only when the list is already known to be acceptable. A copy whose server is not running, and a site-only copy, have nothing to ask about.
+
 How a release is made (for the operator; nothing is published automatically): a version tag `v0.5.0` in the source repository runs
 `.github/workflows/release-images.yml`, which builds `server` (the server, browser and egress roles), `workroom` and `updater` for
 linux/amd64 and linux/arm64, pushes them to `ghcr.io/kelo-chat/<name>:<version>` and `:stable`, signs them with cosign keyless, and

@@ -286,3 +286,71 @@ def test_the_inner_request_keeps_the_outer_cf_ray():
     names = [k for k, _ in scope["headers"]]
     assert b"cf-ray" in names and b"x-other" not in names
     assert b"cf-ray" not in [k for k, _ in inner_scope({"type": "http", "headers": []}, inner, "kid")["headers"]]
+
+
+async def test_a_streamed_body_is_taken_in_only_as_the_app_reads_it(tmp_path):
+    """0x02 (how the apps send a big phone snapshot): past the envelope head the gateway reads the outer body only when the app asks
+    for its next piece. A request the app refuses before reading its body (no valid token) costs the head and nothing more, and a
+    slow reader holds the sender back instead of the gateway filling memory ahead of it."""
+    key = e2e.ServerKey.load_or_create(tmp_path)
+    client = E2EClient(key.public_bytes)
+    sealed, frames = client.seal_stream("PUT", "/api/phone/contacts", {"content-type": "application/json"}, b"x" * (20 * 65536))
+    outer = [sealed.envelope, *frames]
+    taken = 0
+
+    async def receive():
+        nonlocal taken
+        if taken < len(outer):
+            taken += 1
+            return {"type": "http.request", "body": outer[taken - 1], "more_body": taken < len(outer)}
+        await asyncio.Event().wait()                     # the client never hangs up in this test
+
+    async def refuses_first(scope, receive, send):       # what the app does without a valid token: it answers before reading
+        await asyncio.sleep(0.05)                        # (the token check runs in a worker thread)
+        await send({"type": "http.response.start", "status": 401, "headers": [(b"content-type", b"application/json")]})
+        await send({"type": "http.response.body", "body": b'{"detail": "invalid or missing bearer token"}'})
+
+    sent = []
+
+    async def send(msg):
+        sent.append(msg)
+
+    scope = {"type": "http", "method": "POST", "path": "/e2e", "query_string": b"", "headers": []}
+    await E2EGateway(refuses_first, e2e.E2EServer(key))(scope, receive, send)
+    assert taken == 1                                    # the envelope head only: not one body frame was read
+    head, _ = e2e.open_response(sealed.response_key(), b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body"))
+    assert head["s"] == 401
+
+
+async def test_a_streamed_body_reaches_the_app_piece_by_piece_and_whole(tmp_path):
+    """The same gateway hands the app every piece in order and then the end, however the outer chunks are cut."""
+    key = e2e.ServerKey.load_or_create(tmp_path)
+    client = E2EClient(key.public_bytes)
+    body = bytes(range(256)) * 1000
+    sealed, frames = client.seal_stream("PUT", "/api/phone/contacts", {}, body)
+    wire = sealed.envelope + b"".join(frames)
+    cuts = [wire[i:i + 7777] for i in range(0, len(wire), 7777)]
+    got = bytearray()
+
+    async def receive():
+        if cuts:
+            piece = cuts.pop(0)
+            return {"type": "http.request", "body": piece, "more_body": bool(cuts)}
+        return {"type": "http.disconnect"}
+
+    async def reads_all(scope, receive, send):
+        while True:
+            msg = await receive()
+            assert msg["type"] == "http.request"
+            got.extend(msg.get("body", b""))
+            if not msg.get("more_body"):
+                break
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    async def send(msg):
+        pass
+
+    scope = {"type": "http", "method": "POST", "path": "/e2e", "query_string": b"", "headers": []}
+    await E2EGateway(reads_all, e2e.E2EServer(key))(scope, receive, send)
+    assert bytes(got) == body

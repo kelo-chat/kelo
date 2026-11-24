@@ -2,6 +2,11 @@
 
 An update of one copy (the main one, or `assistant update <name>`; `assistant instance update` does every extra copy) runs:
 
+ 0. Work check (update_gate.py): the running server of each copy is asked what runs or starts before the restart
+    (GET /api/server-update/work). When something does, it is listed with its reason, and in a terminal the update asks
+    "Update anyway? [y/N]:" (`--yes` goes on without asking; without a terminal the list is printed and the update goes on). It asks
+    again right before the restart about work that started during the build, and a "no" there puts the shared tags and the rollback
+    points back, as after a failed build.
  1. Preflight: the running server's version and database schema (GET /api/about), and free disk on the Docker disk for the backups of
     every copy in this run plus what the build writes (the current size of each image it rebuilds, or what the last builds of those
     images were measured to use, whichever is more). When it is short, old rollback sets and Kelo's dangling images go first; when it
@@ -294,6 +299,7 @@ class Updater:
         self.source = source
         self.step = step or (lambda name: None)
         self.result: dict[str, Any] = {}
+        self.gate: Any = None   # WorkGate (update_gate.py) set by run_command; None: no check (the updater container, direct calls)
 
     # ------------------------------------------------------------------ docker plumbing
     def _run(self, cmd: list[str], *, env: dict[str, str] | None = None, check: bool = False) -> Any:
@@ -309,6 +315,10 @@ class Updater:
 
     def _who(self, inst: Instance) -> str:
         return "the main copy" if inst.is_main else inst.name
+
+    def _kind(self, build: bool, clis: list[str] | None) -> str:
+        """What kind of update this is: how long it took until its restart is remembered per kind (update_gate.UpdateTimes)."""
+        return "release" if self.source is not None else "cli" if clis else "build" if build else "no-build"
 
     def _flag(self, inst: Instance) -> str:
         return "" if inst.is_main else f" {inst.name}"
@@ -855,6 +865,17 @@ class Updater:
                                         f"Run `assistant setup --cli {missing[0]}` (or `assistant enable oauth`) first.")
         stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(self.clock()))
         self.result = {"outcome": "failed", "changed": False, "data_restored": False, "problem": None, "stamp": stamp, "updated": []}
+        kind = self._kind(build, clis)
+        if self.gate is not None:
+            try:
+                go = self.gate.first(insts, kind)                          # work runs there: shown, and the operator said no
+            except (EOFError, KeyboardInterrupt):                          # an interrupt or a closed input is a "no" (nothing changed yet)
+                go = False
+                self.out("Nothing was changed.")
+            if not go:
+                self.result["problem"] = "work is running"
+                return 1
+        t0 = self.monotonic()                  # the measure starts after the first question (update_gate.UpdateTimes)
         self.step("preflight")
         try:                                   # 1. nothing changed yet when this fails
             pre = {i.name: self.preflight(i, build=self.builds_locally(build)) for i in insts}
@@ -863,8 +884,10 @@ class Updater:
             self.out(f"Update stopped before changing anything: {e}.")
             self.result["problem"] = str(e)
             return 1
+        from . import limits
         for inst in insts:   # a copy made before the key container existed gets its shared secret before it restarts
             ensure_keyring_token(inst.env)
+            limits.lift_unset_workroom_caps(inst.env)  # the work room has no default cap since 2026-11-22: older setups get it lifted before they restart
         shared_before = {v: self.image_id(self.m.shared_image(v)) for v in IMAGE_VARS}
         before_points = {i.name: self.point(i) for i in insts}
         points: dict[str, dict[str, Any]] = {}
@@ -903,6 +926,19 @@ class Updater:
                          + ", ".join(self._who(i) for i in insts) + " keep running the version they had.")
                 self.result["problem"] = why
                 return 1
+        t1 = self.monotonic()                  # the measure ends before the second look: questions and looks are not in it
+        try:
+            go = self.gate is None or self.gate.again(insts)                # work started during the build, and the operator's answer
+        except (EOFError, KeyboardInterrupt):  # an interrupt or a closed input here is a "no": everything goes back
+            go = False
+        if not go:
+            self._restore_shared(shared_before)
+            self._put_points_back(insts, before_points)
+            self.tidy(insts, why="stopped update")
+            self.out("Nothing was restarted: " + ", ".join(self._who(i) for i in insts) + " keep running the version they had.")
+            self.result["problem"] = "work is running"
+            return 1
+        took = t1 - t0                                                   # the time until the restart (update_gate.UpdateTimes)
         done: list[str] = []
         for inst in insts:
             point = points[inst.name]
@@ -928,6 +964,8 @@ class Updater:
         self.tidy(insts, why="update", releases=True)
         self.tidy_installers(insts)
         self.result.update(outcome="done")
+        from .update_gate import UpdateTimes
+        UpdateTimes(self.m.dir).save(kind, took)
         finish = getattr(self.source, "finish", None)
         if finish is not None:                 # e.g. the updater container itself moves to the new release, last
             finish(self)
@@ -1073,6 +1111,11 @@ def run_command(args: Any, manager: Instances | None = None, updater: Updater | 
                     and not getattr(args, "no_build", False):
                 from .updater_service import terminal_source   # copies on signed release images update from the release list
                 u.source = terminal_source(m, getattr(args, "source", None) or "auto")
+            if args.cmd in ("update", "instance"):
+                from .update_gate import UpdateTimes, WorkGate
+                interactive = ask is not None or sys.stdin.isatty()
+                u.gate = WorkGate(u, yes=bool(getattr(args, "yes", False)), ask=(ask or input) if interactive else None,
+                                  times=UpdateTimes(m.dir))
             if args.cmd == "update":
                 return u.update([getattr(args, "name", None) or MAIN], build=not getattr(args, "no_build", False),
                                 clis=getattr(args, "clis", None))

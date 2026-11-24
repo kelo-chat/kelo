@@ -217,3 +217,100 @@ async def test_while_the_updater_replaces_itself_the_running_job_stays_visible()
     assert st["state"] == "ok" and st["job"]["state"] == "running"
     t[0] += 600                                              # but not for ever
     assert (await su.status())["state"] == "unavailable"
+
+
+# ---------------------------------------------------------------- the auto-update asks while work runs (owner decision O3 = a)
+
+WORK = [{"kind": "schedule", "name": "Weekly purchase", "state": "running", "at": 0.0, "ref": "task:1", "of": ""}]
+
+
+async def test_auto_update_does_not_restart_while_work_runs_and_asks_once_a_night():
+    now = ts(2026, 11, 10, 4, 40)
+    work = list(WORK)
+    su, fake, notes, store = make(clock=lambda: now, work=lambda within: list(work))
+    store.set_meta("nightly:last", "2026-11-09")
+    store.set_meta("server_update:auto", "1")
+    assert await su.tick(now) == ["waiting"]
+    assert ("POST", "/update") not in fake.calls
+    assert len(notes) == 1 and notes[0][0] == "server_update" and "Weekly purchase" in notes[0][2] and "0.5.0" in notes[0][2]
+    assert await su.tick(now + 300) == [] and len(notes) == 1 and ("POST", "/update") not in fake.calls
+
+
+async def test_auto_update_goes_on_once_the_work_is_done():
+    now = ts(2026, 11, 10, 4, 40)
+    work = list(WORK)
+    su, fake, notes, store = make(clock=lambda: now, work=lambda within: list(work))
+    store.set_meta("nightly:last", "2026-11-09")
+    store.set_meta("server_update:auto", "1")
+    assert await su.tick(now) == ["waiting"]
+    work.clear()
+    assert await su.tick(now + 600) == ["auto"] and ("POST", "/update") in fake.calls
+
+
+async def test_the_next_night_asks_again():
+    now = ts(2026, 11, 10, 4, 40)
+    su, fake, notes, store = make(clock=lambda: now, work=lambda within: list(WORK))
+    store.set_meta("nightly:last", "2026-11-09")
+    store.set_meta("server_update:auto", "1")
+    assert await su.tick(now) == ["waiting"]
+    next_night = ts(2026, 11, 11, 4, 40)
+    su.clock = lambda: next_night
+    store.set_meta("nightly:last", "2026-11-10")
+    assert await su.tick(next_night) == ["waiting"] and len(notes) == 2
+
+
+async def test_an_item_without_a_name_is_told_by_its_kind():
+    from assistant.i18n import t
+    now = ts(2026, 11, 10, 4, 40)
+    su, fake, notes, store = make(clock=lambda: now, work=lambda within: [
+        {"kind": "approval", "name": "", "state": "waiting_owner", "at": now, "ref": "approval:a1", "of": ""}])
+    store.set_meta("nightly:last", "2026-11-09")
+    store.set_meta("server_update:auto", "1")
+    assert await su.tick(now) == ["waiting"]
+    assert t("Approval") in notes[0][2]
+
+
+async def test_the_auto_window_is_the_updaters_measured_restart_time():
+    """R3.1: the window is the updater's measured time until its restart; a job's own times are not used."""
+    now = ts(2026, 11, 10, 4, 40)
+    seen = []
+    su, fake, notes, store = make(clock=lambda: now, work=lambda within: seen.append(within) or [])
+    fake.status["restart_after"] = 600
+    store.set_meta("nightly:last", "2026-11-09")
+    store.set_meta("server_update:auto", "1")
+    await su.tick(now)
+    assert seen == [600.0]
+
+    su2, fake2, notes2, store2 = make(clock=lambda: now, work=lambda within: seen.append(within) or [])
+    fake2.status["job"] = {"id": "j0", "action": "update", "state": "done", "step": "done", "progress": 100, "from": "0.4.0",
+                           "to": "0.5.0", "error": None, "data_restored": False, "started_at": 100.0, "finished_at": 700.0}
+    store2.set_meta("server_update:noted_job", "j0")
+    store2.set_meta("nightly:last", "2026-11-09")
+    store2.set_meta("server_update:auto", "1")
+    seen.clear()
+    await su2.tick(now)
+    assert seen == [0.0]
+
+
+async def test_a_real_gap_starts_the_update_before_the_last_chance():
+    now = ts(2026, 11, 10, 4, 40)
+    work = [{"kind": "schedule", "name": "Every few minutes", "state": "starts", "at": now + 60, "ref": "task:2", "of": ""}]
+    su, fake, notes, store = make(clock=lambda: now, work=lambda within: list(work))
+    store.set_meta("nightly:last", "2026-11-09")
+    store.set_meta("server_update:auto", "1")
+    assert await su.tick(now) == ["waiting"] and ("POST", "/update") not in fake.calls
+    work.clear()
+    assert await su.tick(now + 300) == ["auto"] and ("POST", "/update") in fake.calls
+
+
+async def test_work_that_starts_all_night_holds_the_update_until_the_owner_presses_update():
+    """O6 = b: a run that starts every few minutes leaves no gap, so each night only the notice goes out and the update waits."""
+    now = ts(2026, 11, 10, 4, 40)
+    su, fake, notes, store = make(clock=lambda: now, work=lambda within: [
+        {"kind": "schedule", "name": "Every few minutes", "state": "starts", "at": now + 60, "ref": "task:2", "of": ""}])
+    fake.status["restart_after"] = 1800
+    store.set_meta("nightly:last", "2026-11-09")
+    store.set_meta("server_update:auto", "1")
+    assert await su.tick(now) == ["waiting"] and len(notes) == 1
+    assert await su.tick(ts(2026, 11, 10, 5, 0)) == [] and len(notes) == 1
+    assert await su.tick(ts(2026, 11, 10, 7, 31)) == [] and ("POST", "/update") not in fake.calls

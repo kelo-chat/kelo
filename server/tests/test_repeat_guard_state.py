@@ -349,7 +349,7 @@ async def test_a_failing_relay_reads_as_no_words():
 # ------------------------------------------------------------------------------------------------------------- S4 the job brief
 def test_the_job_brief_says_to_report_a_forbidden_required_step_at_once():
     from test_workers import _bare_workers
-    brief = _bare_workers()._brief("w1", "buy the shirt", "browser", "https://shop.example/item", [], 10, 5)
+    brief = _bare_workers()._brief("w1", "buy the shirt", "browser", "https://shop.example/item", [])
     assert "A step the site requires before it goes on that your task forbids or does not mention is the user's choice" in brief
     assert "report needs_input at once" in brief and "try 2-3 other ways yourself" in brief
 
@@ -375,7 +375,7 @@ def test_worker_message_results_ask_for_one_short_line_only():
     assert "one short line" in asyncio.run(tool.handler({"id": "w1", "text": "x"}))
     ws.message = lambda *a, **k: (True, "resumed")
     assert "promise nothing about the result" in asyncio.run(tool.handler({"id": "w1", "text": "x"}))
-    ws.message = lambda *a, **k: (True, "queued")
+    ws.message = lambda *a, **k: (True, "resumed")
     assert "in one short line" in asyncio.run(tool.handler({"id": "w1", "text": "x"}))
 
 

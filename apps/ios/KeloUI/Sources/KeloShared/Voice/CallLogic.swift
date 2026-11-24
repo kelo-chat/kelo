@@ -151,7 +151,7 @@ public final class SpeechGate: @unchecked Sendable {
     private let innerPauseMs: Int
     private let resumeMs: Int
     private let preRollMs: Int
-    private let maxMs: Int
+    public var maxMs: Int? = nil
     private let minSpeechMs: Int
 
     public var speaking: Bool = false
@@ -189,7 +189,6 @@ public final class SpeechGate: @unchecked Sendable {
         innerPauseMs: Int = 300,
         resumeMs: Int = 60,
         preRollMs: Int = 300,
-        maxMs: Int = 60_000,
         minSpeechMs: Int = 300
     ) {
         self.startDb = startDb
@@ -206,7 +205,6 @@ public final class SpeechGate: @unchecked Sendable {
         self.innerPauseMs = innerPauseMs
         self.resumeMs = resumeMs
         self.preRollMs = preRollMs
-        self.maxMs = maxMs
         self.minSpeechMs = minSpeechMs
         self.maxPreRollWindows = preRollMs / 20
     }
@@ -285,7 +283,7 @@ public final class SpeechGate: @unchecked Sendable {
             utteranceChunks.append(window)
             utteranceTotalMs += 20
 
-            if utteranceQuietMs >= endNeededMs() || utteranceTotalMs >= maxMs {
+            if utteranceQuietMs >= endNeededMs() || (maxMs != nil && utteranceTotalMs >= maxMs!) {
                 finishUtterance(out: &out)
             }
         }
@@ -298,7 +296,7 @@ public final class SpeechGate: @unchecked Sendable {
 
     private func finishUtterance(out: inout [Out]) {
         let totalBytes = utteranceChunks.reduce(0) { $0 + $1.count }
-        let limit = min(totalBytes, maxMs * 32)
+        let limit = maxMs.map { min(totalBytes, $0 * 32) } ?? totalBytes
         var pcm = Data(capacity: limit)
         for chunk in utteranceChunks {
             if pcm.count + chunk.count <= limit {

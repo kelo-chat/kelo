@@ -34,6 +34,7 @@
     <string name="device_send_now">立即傳送</string>
     <string name="device_sending">正在傳送…</string>
     <string name="device_send_failed">無法傳送，稍後會再試一次。</string>
+    <string name="device_send_too_large">內容太大，無法一次傳送。如果 Kelo 伺服器不是最新版本，請更新。</string>
     <string name="device_off_failed">已關閉。伺服器上剩下的內容會在下次連線時刪除。</string>
     <string name="device_denied">權限已關閉。在設定中允許後即可開啟。</string>
     <string name="device_open_settings">開啟設定</string>

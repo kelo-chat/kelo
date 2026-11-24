@@ -9,11 +9,14 @@ import kotlinx.serialization.json.longOrNull
 /**
  * What the server takes in one upload on THIS route (GET /api/uploads/limits).
  * [singleMax]: the most one PUT may carry (null: no per-request limit, e.g. Tailscale or a direct own domain);
- * [partSize]: the size of one part of a part-upload (null: the server has no parts); [imageMax]: the most a photo may be.
+ * [partSize]: the size of one part of a part-upload (null: the server has no parts); [imageMax]: the most a photo may be;
+ * [perMessage]: how many uploads one chat message may carry (null: any number).
  * The same table, the same rules and the same test vectors (apps/shared/test-vectors/upload-plan.json) are in the iPhone app (UploadPlan.swift).
  */
-data class UploadLimits(val singleMax: Long?, val partSize: Long?, val imageMax: Long) {
+data class UploadLimits(val singleMax: Long?, val partSize: Long?, val imageMax: Long, val perMessage: Int? = OLD_SERVER_PER_MESSAGE) {
     companion object {
+        /** What one chat message could carry on servers before 2026-11-22 (they did not say; chat_attachments.py had 10). */
+        const val OLD_SERVER_PER_MESSAGE = 10
         /** An old server (the limits route answers 404): one request up to 99 MB, no parts, photos up to 15 MB: as before parts existed. */
         val LEGACY = UploadLimits(singleMax = 99_000_000L, partSize = null, imageMax = 15_000_000L)
 
@@ -23,8 +26,10 @@ data class UploadLimits(val singleMax: Long?, val partSize: Long?, val imageMax:
             fun number(key: String): Long? = (o[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.longOrNull
             val image = number("image_max") ?: return null
             if (image <= 0) return null
+            // "attachments_per_message": null = any number; missing = an older server
+            val perMessage = if ("attachments_per_message" in o) number("attachments_per_message")?.toInt()?.takeIf { it > 0 } else OLD_SERVER_PER_MESSAGE
             // an unreadable or non-positive size is "none", never a division by zero
-            return UploadLimits(number("single_max")?.takeIf { it > 0 }, number("part_size")?.takeIf { it > 0 }, image)
+            return UploadLimits(number("single_max")?.takeIf { it > 0 }, number("part_size")?.takeIf { it > 0 }, image, perMessage)
         }
     }
 }

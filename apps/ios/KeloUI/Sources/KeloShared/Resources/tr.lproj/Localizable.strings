@@ -1080,6 +1080,7 @@
 "work_job_line" = "%1$s · Arka plan";
 "work_task_in_background" = "Arka planda";
 "work_job_steps" = "Adım %1$d / %2$d";
+"work_job_step_count" = "Adım %1$d";
 "work_job_needs_input" = "Seni bekliyor";
 "work_job_blocked" = "Takıldı";
 "work_job_interrupted" = "Yarıda kaldı";
@@ -1779,6 +1780,7 @@
 "device_send_now" = "Şimdi gönder";
 "device_sending" = "Gönderiliyor…";
 "device_send_failed" = "Gönderilemedi. Birazdan tekrar deneyeceğim.";
+"device_send_too_large" = "Tek seferde göndermek için çok büyük. Kelo sunucusu güncel değilse güncelleyin.";
 "device_off_failed" = "Kapatıldı. Sunucuda kalanlar bir sonraki bağlantıda silinir.";
 "device_denied" = "İzin kapalı. Bunu açmak için Ayarlar'dan izin ver.";
 "device_open_settings" = "Ayarlar'ı aç";
@@ -2585,6 +2587,7 @@
 "voice_server_offline" = "Metne dönüştürmek için Kelo sunucunuza ulaşılamadı.";
 "voice_server_busy" = "Kelo sunucunuz başka bir kayıtla meşgul. Biraz sonra yeniden deneyin.";
 "voice_server_too_long" = "Kayıt çok uzun. Lütfen 2 dakikadan kısa konuşun.";
+"voice_server_too_big" = "Kayıt, Kelo sunucunuza ulaşamayacak kadar büyüktü.";
 "voice_page_title" = "Ses";
 "voice_page_intro" = "Sesiniz Kelo sunucunuzda metne dönüştürülür ve metin alana eklenir. Kendiliğinden gönderilen bir şey olmaz.";
 "voice_model_in_use" = "Kullanılan konuşma modeli";

@@ -748,7 +748,7 @@ async def test_a_pass_that_goes_in_circles_is_cut_short_and_started_over_without
         else:
             yield TextDelta("signed in"); yield Done("stop")
 
-    async with Running(create_app(settings(max_steps=12), tools=[look_tool()], stream_fn=fn)) as srv, httpx.AsyncClient(base_url=srv.url, headers=AUTH) as c:
+    async with Running(create_app(settings(), tools=[look_tool()], stream_fn=fn)) as srv, httpx.AsyncClient(base_url=srv.url, headers=AUTH) as c:
         async with c.stream("POST", "/api/chat", json=LONG_BODY) as r:
             ev = await read_events(r)
     kinds = [e["type"] for e in ev]

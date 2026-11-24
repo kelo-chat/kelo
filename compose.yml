@@ -238,7 +238,7 @@ services:
   # ---- the work room: where the agent runs code and makes documents, charts and media (docker/workroom.Dockerfile, workroom.py).
   # No network at all, no env_file (no keys, no ASSISTANT_TOKEN, no database), read-only root, unprivileged. The server talks to it
   # through a Unix socket in `workroom-io`, the only volume the two share; installs reach the package registries through the
-  # server's proxy socket there, only while an install the user approved runs. Capped by default (`assistant limits --workroom-*`).
+  # server's proxy socket there, only while an install the user approved runs. Not capped unless the owner sets a size (`assistant limits --workroom-*`, or a size profile).
   workroom:
     build:
       context: .
@@ -248,13 +248,14 @@ services:
     image: ${KELO_WORKROOM_IMAGE:-assistant-workroom:local}
     <<: *hardening
     restart: unless-stopped
-    mem_limit: ${WORKROOM_MEMORY:-2g}
-    memswap_limit: ${WORKROOM_MEMORY:-2g}
+    mem_limit: ${WORKROOM_MEMORY:-0}
+    memswap_limit: ${WORKROOM_MEMORY:-0}
+    oom_score_adj: 1000                 # when memory runs short, the code running here is ended first (the kernel's end value, not a cap)
     cpus: ${WORKROOM_CPUS:-0}
     pids_limit: 512
     user: "1003:1050"
     environment:
-      WORKROOM_DISK: ${WORKROOM_DISK:-}   # bytes one job may write (and installed packages may take); empty = 2 GB, 0 = no cap
+      WORKROOM_DISK: ${WORKROOM_DISK:-}   # bytes one job may write (and installed packages may take); empty or 0 = no cap
     network_mode: none
     read_only: true
     tmpfs: ["/tmp:size=64m"]

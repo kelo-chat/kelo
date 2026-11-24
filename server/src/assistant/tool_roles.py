@@ -61,12 +61,14 @@ PHONE_HELPERS: frozenset[str] = frozenset({"vault_status", "request_login", "fin
 #   browser_read: the page text again (no click)
 #   browser_downloads / browser_save_download / browser_save_pdf: list and keep what a tab downloaded or the page as a PDF
 #   browser_site_state: lists and moves a saved sign-in state; browser_forget_site: clears a site's data, but only after the owner's card
+# browser_try_site_again: lifts a refusal pause when the owner asks to try again (chat only; a run nobody watches cannot lift it).
 # Everything else named `browser_*` (click, click_at, type, drag, upload, login, look, human_check, private, fill_shipping, ...) acts on a
 # page: a job's. `find_login_code` types a one-time code into a page, so it is a job's too.
 BROWSER_PREFIX = "browser_"
 # Owner 2026-11-19 03:10: the chat has no web work at all (opening, reading, acting): every such step is a browser job with one window.
 # What stays in the chat is what is not web work: the owner's sign-in and data controls (a card each).
-BROWSER_CHAT_KEEPS: frozenset[str] = frozenset({"browser_site_state", "browser_forget_site", "browser_profiles", "browser_profile_delete"})
+BROWSER_CHAT_KEEPS: frozenset[str] = frozenset({"browser_site_state", "browser_forget_site", "browser_profiles", "browser_profile_delete",
+                                              "browser_try_site_again"})
 BROWSER_JOB_ONLY_EXTRA: frozenset[str] = frozenset({"find_login_code"})
 
 
@@ -120,7 +122,7 @@ def for_kind(tools: Iterable[Any], kind: str | None, *, pay_split: bool = True, 
 # Tools that read and nothing else, by name: the agent's own files and earlier messages, memory, the web, the weather, the lists of
 # schedules, watchers and jobs, the calendar of the briefing, a goal.
 RESEARCH_READ_NAMES: frozenset[str] = frozenset({
-    "read_file", "list_files", "read_skill", "search_skills", "read_earlier_messages", "memory_explain", "web_search", "web_fetch", "weather",
+    "read_file", "list_files", "read_skill", "search_skills", "read_earlier_messages", "memory_explain", "memory_search", "web_search", "web_fetch", "weather",
     "schedule_list", "schedule_runs", "watch_list", "ha_watch_list", "event_reminders_list", "workers_list", "worker_status", "goal_get", "work_list", "calendar_events",
 })
 # Connector tools whose every call is a read, by the effect kinds in effects.TOOL_FAMILY (never by words in a name). The phone's own data
@@ -128,8 +130,8 @@ RESEARCH_READ_NAMES: frozenset[str] = frozenset({
 RESEARCH_NOT: frozenset[str] = frozenset({"connector_download"})
 RESEARCH_OWN: tuple[str, ...] = ("propose_help", "record_owner_preference")   # the research step's own tools (situation.py)
 SELECTION_OWN: tuple[str, ...] = ("select_help", "drop_help")                 # the selection step's own tools
-SELECTION_READ: frozenset[str] = frozenset({"read_file", "read_earlier_messages", "memory_explain"})   # what the selection step may read with
-WRITER_READ: frozenset[str] = frozenset({"read_file", "read_earlier_messages", "memory_explain", "web_search", "web_fetch", "weather",
+SELECTION_READ: frozenset[str] = frozenset({"read_file", "read_earlier_messages", "memory_explain", "memory_search"})   # what the selection step may read with
+WRITER_READ: frozenset[str] = frozenset({"read_file", "read_earlier_messages", "memory_explain", "memory_search", "web_search", "web_fetch", "weather",
                                          "email_list", "email_read", "gcal_events", "calendar_events"})   # the main agent's check before it writes
 
 

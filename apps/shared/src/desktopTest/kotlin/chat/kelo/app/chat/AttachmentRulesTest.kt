@@ -29,6 +29,11 @@ class AttachmentRulesTest {
         assertEquals(2048 to 1, ImageScale.target(10000, 3))     // never 0 px
     }
 
+    @Test fun theLongEdgeStays2048() {
+        assertEquals(2048, ImageScale.MAX_EDGE)
+        assertEquals(85, ImageScale.JPEG_QUALITY)
+    }
+
     @Test fun decodingSkipsWhatIsNotNeeded() {
         assertEquals(1, ImageScale.sampleSize(3000, 2000))   // halving would go under 2048
         assertEquals(2, ImageScale.sampleSize(4096, 3072))

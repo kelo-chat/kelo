@@ -5,8 +5,7 @@ ever leaves the process."""
 
 import httpx
 
-from assistant.memory_upkeep import (CAPS, IDLE_AFTER, IDLE_GAP, IDLE_MIN_MESSAGES, MemoryUpkeep, budget_from_env, fit_budget, in_layout,
-                                     line_changes, migrate_layout, scrub)
+from assistant.memory_upkeep import (CAPS, MemoryUpkeep, budget_from_env, fit_budget, in_layout, line_changes, migrate_layout, scrub)
 from assistant.home import Home
 from assistant.server import Settings, create_app
 from assistant.store import Store
@@ -23,8 +22,8 @@ def test_finished_logs_go_first_and_durable_facts_stay_when_the_budget_bites():
     assert out.count("Finished job") < 20 and "Finished job 19" in out                  # the oldest finished items went first
     assert all(len(line) <= 170 for line in out.splitlines() if "Finished job" in line)
     assert CAPS == {"user.md": 1_500, "AGENTS.md": 1_500} and in_layout(out)
-    assert budget_from_env({"ASSISTANT_MEMORY_BUDGET": "5000"}) == 5000 and budget_from_env({}) == 3000
-    assert budget_from_env({"ASSISTANT_MEMORY_BUDGET": "12"}) == 800 and budget_from_env({"ASSISTANT_MEMORY_BUDGET": "a lot"}) == 3000
+    assert budget_from_env({"ASSISTANT_MEMORY_BUDGET": "5000"}) == 5000 and budget_from_env({}) == 20000
+    assert budget_from_env({"ASSISTANT_MEMORY_BUDGET": "12"}) == 800 and budget_from_env({"ASSISTANT_MEMORY_BUDGET": "a lot"}) == 20000
 
 
 def test_other_section_names_move_into_the_current_layout_keeping_every_item():
@@ -63,23 +62,34 @@ def test_changes_count_rewrites_as_tidied():
     assert ch["tidied"] == 2 and ch["new"] == 1 and ch["added"] == ["Shoe size 255 mm, clothing M", "Lives near the river"]
 
 
-async def test_the_idle_trigger_waits_for_a_quiet_chat_with_enough_new_messages(tmp_path):
+async def test_a_pass_runs_every_hour_when_there_is_something_new(tmp_path):
+    from assistant.memory_upkeep import PASS_EVERY
     fn = brain()
-    store, home, up, clock, inbox = setup(tmp_path, fn)
-    for i in range(IDLE_MIN_MESSAGES - 1):
-        say(store, clock.t - 600 + i, "user", f"msg {i}")
-    assert await up.idle_tick() is None                          # too few, and too recent
-    say(store, clock.t - 500, "user", "one more")
-    assert await up.idle_tick() is None                          # enough, but the chat is not quiet yet
-    clock.t += IDLE_AFTER
+    store, home, up, clock, inbox = setup(tmp_path, fn, swept=False)
+    first = say(store, clock.t - 60, "user", "first")
     out = await up.idle_tick()
-    assert out is not None and out["status"] == "done" and out["trigger"] == "idle" and len(fn.calls) == 1
-    for i in range(IDLE_MIN_MESSAGES):
-        say(store, clock.t + i, "user", f"later {i}")
-    clock.t += IDLE_AFTER + 60
-    assert await up.idle_tick() is None and len(fn.calls) == 1   # at most once per IDLE_GAP
-    clock.t += IDLE_GAP
-    assert (await up.idle_tick())["status"] == "done" and len(fn.calls) == 2
+    assert out is not None and out["trigger"] == "hourly" and len(fn.calls) >= 1
+    clock.t += 1800
+    say(store, clock.t - 10, "user", "second")
+    assert await up.idle_tick() is None                          # less than an hour after the last pass
+    clock.t += PASS_EVERY + 1
+    out = await up.idle_tick()
+    assert out is not None and out["trigger"] == "hourly"       # an hour on, with a message nobody has filed yet
+    clock.t += 3 * 3600
+    assert await up.idle_tick() is None                          # no new message and an empty inbox: nothing new
+    inbox.add("Likes oat milk", "preference", first)           # a note alone is new signal
+    clock.t += PASS_EVERY + 1
+    out = await up.idle_tick()
+    assert out is not None and out["trigger"] == "hourly"
+
+
+async def test_the_hourly_pass_runs_while_the_app_is_in_use(tmp_path):
+    fn = brain()
+    store, home, up, clock, inbox = setup(tmp_path, fn, swept=False)
+    up.last_use = lambda: clock.t - 60                           # the app was used a minute ago: no 10-minute wait for the hourly pass
+    say(store, clock.t - 60, "user", "first")
+    out = await up.idle_tick()
+    assert out is not None and out["trigger"] == "hourly"
 
 
 async def test_the_nightly_pass_waits_until_the_app_is_left_alone(tmp_path):
@@ -128,3 +138,16 @@ async def test_memory_pass_api_shows_the_last_pass_its_changes_and_undoes_it(tmp
         await c.put("/api/reflection/enabled", json={"enabled": False})
         n = len(fn.calls)
         assert (await c.post("/api/reflection/memory/run?force=true")).json()["code"] == "switched_off" and len(fn.calls) == n
+
+
+def test_memory_md_size_counts_bytes_and_other_files_characters(tmp_path):
+    from assistant.memory_reconcile import pin
+    home = Home(tmp_path / "home")
+    home.write("MEMORY.md", "# MEMORY.md\n\n## About the user\n- " + "가" * 7000 + "\n", by="system")      # 21,000 bytes
+    assert pin(home, "MEMORY.md", "2026-11-16", 20000).over_budget is True
+    home.write("MEMORY.md", "# MEMORY.md\n\n## About the user\n- " + "a" * 19000 + "\n", by="system")     # 19,000 bytes
+    assert pin(home, "MEMORY.md", "2026-11-16", 20000).over_budget is False
+    home.write("user.md", "가" * 1000, by="system")                                                       # 3,000 bytes, 1,000 characters
+    assert pin(home, "user.md", "2026-11-16", 1500).over_budget is False
+    home.write("user.md", "a" * 1600, by="system")
+    assert pin(home, "user.md", "2026-11-16", 1500).over_budget is True

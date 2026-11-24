@@ -44,6 +44,7 @@ class FakeSpeechClient:
         self.pcm = pcm if pcm is not None else (b"\x00\x40" * 2000)
         self.rate = rate
         self.calls: list[tuple] = []
+        self.timeouts: list[float] = []
 
     async def health(self):
         if not self.up:
@@ -52,6 +53,7 @@ class FakeSpeechClient:
 
     async def speak(self, text, voice, speed, lang, steps, timeout_s):
         self.calls.append((text, voice, speed, lang, steps))
+        self.timeouts.append(timeout_s)
         if self.raises:
             raise self.raises
         if self.delay:
@@ -175,12 +177,55 @@ async def test_speak_refusals_have_their_codes(tmp_path):
     ready(dl)
     store.set_meta("speech_model", SUPER)
     async with http(app) as c:
-        r = await c.post("/api/voice/speak", json={"text": "x" * 1001, "lang": "en"})
-        assert r.status_code == 413 and r.json() == {"code": "voice_speech_too_long"}
         r = await c.post("/api/voice/speak", json={"text": "hi", "lang": "zh"})
         assert r.status_code == 422 and r.json() == {"code": "voice_speech_lang"}
         r = await c.post("/api/voice/speak", json={"text": "   ", "lang": "en"})
         assert r.status_code == 422 and r.json() == {"code": "voice_speech_empty"}
+
+
+async def test_a_long_text_is_spoken_in_pieces_joined_in_order(tmp_path):
+    from assistant import voice_service
+    dl = FakeSpeechDownloader()
+    ready(dl)
+    speech = FakeSpeechClient()
+    app, *_ = build(tmp_path, downloader=dl, client=speech, meta={"speech_model": SUPER})
+    text = "이것은 문장입니다. " * 600
+    async with http(app) as c:
+        r = await c.post("/api/voice/speak", json={"text": text, "lang": "ko"})
+    assert r.status_code == 200, r.text
+    assert len(speech.calls) >= 2
+    for call in speech.calls:
+        assert len(call[0].encode("utf-8")) <= voice_service.MAX_SPEAK_BYTES
+    spoken_words = " ".join(c[0] for c in speech.calls).split()
+    assert spoken_words == text.strip().split()
+    with wave.open(io.BytesIO(r.content), "rb") as w:
+        assert w.getnframes() == (len(speech.pcm) // 2) * len(speech.calls)
+
+
+async def test_the_speak_time_limit_is_120_seconds(tmp_path):
+    assert vsp.SPEAK_TIMEOUT_S == 120.0
+    dl = FakeSpeechDownloader()
+    ready(dl)
+    speech = FakeSpeechClient()
+    app, *_ = build(tmp_path, downloader=dl, client=speech, meta={"speech_model": SUPER})
+    async with http(app) as c:
+        r = await c.post("/api/voice/speak", json={"text": "hi", "lang": "en"})
+    assert r.status_code == 200
+    assert len(speech.timeouts) == 1
+    assert 0 < speech.timeouts[0] <= 120.0
+    assert speech.timeouts[0] > 30.0
+
+
+async def test_the_time_limit_covers_all_pieces(tmp_path, monkeypatch):
+    monkeypatch.setattr(vsp, "SPEAK_TIMEOUT_S", 0.3)
+    dl = FakeSpeechDownloader()
+    ready(dl)
+    speech = FakeSpeechClient(delay=0.2)
+    app, *_ = build(tmp_path, downloader=dl, client=speech, meta={"speech_model": SUPER})
+    text = "이것은 문장입니다. " * 600
+    async with http(app) as c:
+        r = await c.post("/api/voice/speak", json={"text": text, "lang": "ko"})
+    assert r.status_code == 504 and r.json() == {"code": "voice_timeout"}
 
 
 async def test_six_at_once_gets_a_busy_answer(tmp_path):

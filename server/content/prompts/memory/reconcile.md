@@ -3,7 +3,7 @@ You reconcile one long-term memory file against newly admitted claims and active
 You receive:
 1. The target file name and its numbered snapshot (`  12| text`).
 2. The current local timestamp (`as_of`).
-3. The file's size and character cap (budget posture).
+3. The file's size and cap (budget posture: bytes for MEMORY.md, characters for the others).
 4. Admitted claims from the current pass, each with an identifier and source details.
 5. Active related claims from past passes.
 6. A paired comparison text, if available, shown for reference only.
@@ -29,6 +29,7 @@ Or when nothing should change:
 
 Rules:
 - Edits must not overlap.
+- Each claim shows when the user said it (`said`). When a claim the user said later than a line says something different about the same thing, the claim wins: replace that line with reason `correct`, cite the claim, and keep what the claim does not change. Never keep the old and the new wording side by side.
 - Line numbers must match the numbered snapshot.
 - Guard must match the first words of the line at `start`.
 - Reasons requiring evidence handles: `promote`, `correct`, `reframe_completed`, `mark_unresolved`.

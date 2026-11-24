@@ -121,6 +121,9 @@ struct JobBody: View {
                 ThinProgress(value: p, tone: c.job(w.status))
                 Text(L(R.string.work_job_steps, w.steps, w.maxSteps)).font(KeloFont.label).foregroundStyle(c.muted)
             }
+            if !Timeline.showsStepLimit(w) && w.steps > 0 {
+                Text(L(R.string.work_job_step_count, w.steps)).font(KeloFont.label).foregroundStyle(c.muted)
+            }
             FlowLayout(spacing: 0, lineSpacing: 0) {
                 if let tab = Timeline.tabFor(w) { CardAction(L(R.string.work_live_view), icon: .eye) { onOpenLive(tab) } }
                 if w.running { CardAction(L(R.string.agent_task_stop), icon: .stop, danger: true) { confirmStop = true } }

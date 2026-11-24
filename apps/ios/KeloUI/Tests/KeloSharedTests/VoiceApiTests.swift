@@ -128,6 +128,15 @@ private final class MockTransport: HTTPTransport, @unchecked Sendable {
         }
     }
 
+    @Test func speakWaitsAsLongAsTheServerMayTake() async throws {
+        #expect(VoiceAPI.speakTimeoutSeconds == 120)
+        let pcmData = Data([0x01, 0x02])
+        let t = MockTransport([(200, pcmData)])
+        let api = makeApi(t)
+        _ = try await VoiceAPI.speak(api, text: "테스트", lang: "ko")
+        #expect(t.recordedRequests.last?.timeoutInterval == 120)
+    }
+
     @Test func answeredStartsTurnAndReturnsId() async throws {
         let t = MockTransport(200, #"{"id":"turn_call_123"}"#)
         let api = makeApi(t)

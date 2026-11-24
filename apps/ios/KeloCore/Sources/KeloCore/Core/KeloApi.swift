@@ -309,6 +309,15 @@ public final class KeloApi: Sendable {
         return try KeloApi.readJson(await send(r))
     }
 
+    /// One JSON call whose body goes up as a stream (through KE2E a 0x02 request, sent from a file of ciphertext), so no envelope has to
+    /// hold it whole: a phone snapshot of any size. Errors as for `request`.
+    @discardableResult
+    public func requestStreamed(_ method: String, _ path: String, body: JSON) async throws -> JSON {
+        var r = try makeRequest(path, method: method)
+        r.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        return try KeloApi.readJson(await upload(r, body: .data(Data(body.compactString.utf8))))
+    }
+
     public func get<T: Decodable>(_ path: String, as type: T.Type = T.self) async throws -> T {
         try KeloApi.decode(T.self, try await request("GET", path))
     }

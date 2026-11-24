@@ -756,6 +756,7 @@ public final class CallSession {
         let levels = micLevelMeter.add(chunk)
         for lvl in levels { trail.push(lvl) }
 
+        speechGate.maxMs = stt.view?.maxSeconds.map { $0 * 1000 }
         speechGate.speaking = state.phase == .speaking
         let gateEvents = speechGate.feed(chunk)
         for gev in gateEvents {

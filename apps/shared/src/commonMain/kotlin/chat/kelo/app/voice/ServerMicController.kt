@@ -20,7 +20,7 @@ interface Transcriber {
 
 /**
  * Server voice input for one composer: record in memory, then send the WAV to the server when the owner ends it. The text comes back
- * through [onText] with what the owner asked for: [AfterSpeech.FIELD] (■, a pause, the two-minute cap: the caller puts it in the field
+ * through [onText] with what the owner asked for: [AfterSpeech.FIELD] (■, a pause, an older server's limit: the caller puts it in the field
  * at the caret) or [AfterSpeech.SEND] (↑: the caller sends it). The phase rules are [RecordingSteps]; the controller only runs what
  * they say. A recording that failed because the server could not be reached is kept for [retry] (which then puts the text in the
  * field); [discard] drops it, and so does leaving the chat (the caller drops the controller).
@@ -36,6 +36,8 @@ class ServerMicController(
     private val onBegin: () -> Unit,
     /** The recognised words (already trimmed, never empty) and what the owner asked for. */
     private val onText: (String, AfterSpeech) -> Unit,
+    /** The limit the server states for one recording, in ms (older servers); null = none. */
+    private val maxMs: () -> Long? = { null },
 ) : RecordingBarSource {
     private val _phase = MutableStateFlow(RecordingSteps.Phase.IDLE)
     val phase: StateFlow<RecordingSteps.Phase> = _phase.asStateFlow()
@@ -109,8 +111,8 @@ class ServerMicController(
                 val elapsed = bytes.get() * 1000L / BYTES_PER_SECOND
                 _elapsedMs.value = elapsed
                 publish()
-                val step = RecordingSteps.step(_phase.value, RecordingSteps.Event.Tick(elapsed))
-                if (step.action == RecordingSteps.Action.CLOSE_AND_SEND) {   // the two-minute cap: into the field, never sent
+                val step = RecordingSteps.step(_phase.value, RecordingSteps.Event.Tick(elapsed, maxMs()))
+                if (step.action == RecordingSteps.Action.CLOSE_AND_SEND) {   // an older server's limit: into the field, never sent
                     finish(AfterSpeech.FIELD)
                     break
                 }
@@ -198,7 +200,7 @@ class ServerMicController(
         }
         val elapsed = _elapsedMs.value
         _bar.value = stage?.let {
-            RecordingBarState(stage = it, elapsedMs = elapsed, endsInSeconds = RecordingBarRules.endsIn(elapsed), held = held)
+            RecordingBarState(stage = it, elapsedMs = elapsed, endsInSeconds = RecordingBarRules.endsIn(elapsed, maxMs()), held = held)
         }
     }
 

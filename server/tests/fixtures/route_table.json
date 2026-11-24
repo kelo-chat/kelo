@@ -1521,6 +1521,33 @@
    "methods": [
     "GET"
    ],
+   "name": "server_update_work",
+   "path": "/api/server-update/work",
+   "path_params": [],
+   "query": [
+    {
+     "alias": "within",
+     "default": 0.0,
+     "kind": "Query",
+     "name": "within",
+     "required": false,
+     "type": "float"
+    }
+   ],
+   "response_class": "JSONResponse",
+   "schema": true,
+   "status": null
+  },
+  {
+   "body": [],
+   "deps": [
+    "require_owner"
+   ],
+   "headers": [],
+   "kind": "APIRoute",
+   "methods": [
+    "GET"
+   ],
    "name": "storage_cleanup_list",
    "path": "/api/storage/cleanup",
    "path_params": [],
@@ -13484,6 +13511,33 @@
    "path": "/api/server-update/settings",
    "path_params": [],
    "query": [],
+   "response_class": "JSONResponse",
+   "schema": true,
+   "status": null
+  },
+  {
+   "body": [],
+   "deps": [
+    "require_owner"
+   ],
+   "headers": [],
+   "kind": "APIRoute",
+   "methods": [
+    "GET"
+   ],
+   "name": "server_update_work",
+   "path": "/api/server-update/work",
+   "path_params": [],
+   "query": [
+    {
+     "alias": "within",
+     "default": 0.0,
+     "kind": "Query",
+     "name": "within",
+     "required": false,
+     "type": "float"
+    }
+   ],
    "response_class": "JSONResponse",
    "schema": true,
    "status": null
