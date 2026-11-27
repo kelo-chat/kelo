@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import contextlib
 import importlib
 import json
 import re
@@ -200,6 +201,14 @@ async def warm(provider: str, req: ChatRequest) -> bool:
                                         req.extra.get("reasoning_effort") or req.extra.get("effort")))
 
 
+def _let_go_late(picking: asyncio.Future[Any]) -> None:
+    """The session a given-up reply was waiting for, once it is picked: let go as a cancelled reply's is (nothing said), on the
+    event loop's executor like a reply's end (stream()'s finally), never on the loop: a release waits for the pool's lock."""
+    if picking.cancelled() or picking.exception() is not None:
+        return   # no session was taken
+    picking.get_loop().run_in_executor(None, picking.result().release, False)
+
+
 async def stream(provider: str, req: ChatRequest) -> AsyncIterator[Event]:
     loop = asyncio.get_running_loop()
     q: asyncio.Queue[Any] = asyncio.Queue()
@@ -209,9 +218,16 @@ async def stream(provider: str, req: ChatRequest) -> AsyncIterator[Event]:
     kwargs = _kwargs(provider, req)
     lease = None
     if hasattr(client, "lease"):   # agy: the session that goes on from this conversation, or a fresh one (agy_pool.py)
+        # Picked on a worker thread: it waits for the pool's lock, which a release holds while it waits for a session's lock during
+        # an agy start (seconds). Shielded: a reply given up meanwhile cannot stop the pick, which goes on and marks the session busy;
+        # that session is then let go (_let_go_late), else it stays busy for good.
+        picking = asyncio.ensure_future(asyncio.to_thread(client.lease, req.messages, req.tools, req.model,
+                                                          req.extra.get("reasoning_effort") or req.extra.get("effort"), req.purpose))
         try:
-            lease = await asyncio.to_thread(client.lease, req.messages, req.tools, req.model,
-                                            req.extra.get("reasoning_effort") or req.extra.get("effort"), req.purpose)
+            lease = await asyncio.shield(picking)
+        except asyncio.CancelledError:
+            picking.add_done_callback(_let_go_late)
+            raise
         except Exception as e:
             raise ProviderError(f"{provider}: cannot start ({type(e).__name__}: {e})") from e
         client, kwargs["messages"] = lease.client, lease.messages
@@ -219,6 +235,7 @@ async def stream(provider: str, req: ChatRequest) -> AsyncIterator[Event]:
     stop = threading.Event()
 
     def pump() -> None:
+        s = None
         try:
             s = client.chat.completions.create(**kwargs)
             holder["stream"] = s
@@ -229,6 +246,11 @@ async def stream(provider: str, req: ChatRequest) -> AsyncIterator[Event]:
         except BaseException as e:  # noqa: BLE001 - forwarded to the consumer
             loop.call_soon_threadsafe(q.put_nowait, e)
         finally:
+            # the consumer left before this stream existed (it was still waiting for its agy start): close it here. A stream left
+            # open is closed later by the garbage collector, on any thread, also inside another agy start (2026-11-25 hang).
+            if s is not None and stop.is_set() and holder.pop("stream", None) is s:
+                with contextlib.suppress(Exception):
+                    getattr(s, "close", lambda: None)()
             loop.call_soon_threadsafe(q.put_nowait, _DONE)
 
     t = threading.Thread(target=pump, daemon=True, name=f"{provider}-pump")
@@ -285,15 +307,23 @@ async def stream(provider: str, req: ChatRequest) -> AsyncIterator[Event]:
                 finish = _g(ch, "finish_reason") or finish
     finally:
         stop.set()
-        s = holder.get("stream")
-        if s is not None:  # consumer cancelled or finished: kill the CLI process
-            await asyncio.to_thread(lambda: getattr(s, "close", lambda: None)())
-        else:
-            cancel = getattr(client, "cancel", None)
-            if cancel and t.is_alive():
-                cancel()
-        if lease is not None:
-            lease.release(ok, "".join(said))
+        s = holder.pop("stream", None)   # taken here or by the pump, never by both: the one that takes it closes it
+
+        def settle() -> None:   # not `finish`: that name is the reply's finish_reason above
+            try:
+                if s is not None:  # consumer cancelled or finished: kill the CLI process
+                    getattr(s, "close", lambda: None)()
+                else:
+                    cancel = getattr(client, "cancel", None)
+                    if cancel and t.is_alive():
+                        cancel()
+            finally:
+                if lease is not None:
+                    lease.release(ok, "".join(said))
+        # Off the event loop: closing waits for agy to exit and the lease waits for its client's lock, which an agy start holds for
+        # seconds (2026-11-25: for good, and /healthz stopped answering). Shielded: a cancelled reply is cancelled again at every
+        # await here (the web server's cancel scope), which before skipped the release and left the session busy for good.
+        await asyncio.shield(loop.run_in_executor(None, settle))
 
     yield usage
     out = [ToolCall(c["id"] or f"call_{i + 1}", c["name"], c["arguments"] or "{}") for i, c in sorted(calls.items())]

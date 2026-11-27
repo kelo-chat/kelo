@@ -128,10 +128,34 @@ def test_a_signature_for_another_digest_or_an_older_image_relabelled_is_refused(
         rel.Verifier(d).fetch_and_check(rel.parse(manifest()).images["server"], "0.5.0")
 
 
-def test_compose_level_and_the_shipped_compose_file():
-    assert rel.compose_level("services: {}\n") == 1 and rel.compose_level("x-kelo-compose-level: 3\nservices: {}\n") == 3
+def test_the_shipped_compose_file_reads_level_3():
     from pathlib import Path
-    assert rel.compose_level((Path(__file__).resolve().parents[2] / "compose.yml").read_text()) >= 1
+    text = (Path(__file__).resolve().parents[2] / "compose.yml").read_text()
+    assert "# " in next(line for line in text.splitlines() if line.startswith("x-kelo-compose-level"))   # the comment that hid it
+    assert rel.compose_level(text) == 3
+
+
+def test_a_trailing_comment_or_blanks_do_not_change_the_compose_level():
+    for line in ("x-kelo-compose-level: 3", "x-kelo-compose-level: 3   # raised when a release needs a newer compose.yml",
+                 "x-kelo-compose-level: 3\t# tab", "x-kelo-compose-level:   3   ", "x-kelo-compose-level : 3", "x-kelo-compose-level: 3\r"):
+        assert rel.compose_level(f"# header\n{line}\nservices: {{}}\n") == 3, line
+
+
+def test_a_missing_compose_level_raises_unless_a_default_is_given():
+    with pytest.raises(rel.ReleaseError, match="has no x-kelo-compose-level"):
+        rel.compose_level("services: {}\n")
+    with pytest.raises(rel.ReleaseError, match="has no"):
+        rel.compose_level("services:\n  x-kelo-compose-level: 3\n")          # not top-level
+    assert rel.compose_level("services: {}\n", default=1) == 1 and rel.compose_level("", default=1) == 1
+
+
+@pytest.mark.parametrize("line", ["x-kelo-compose-level: three", "x-kelo-compose-level: 3#x", "x-kelo-compose-level:3",
+                                  "x-kelo-compose-level: 0", "x-kelo-compose-level: 1001", "x-kelo-compose-level:"])
+def test_an_unreadable_compose_level_raises_even_with_a_default(line):
+    with pytest.raises(rel.ReleaseError, match="not one number"):
+        rel.compose_level(f"{line}\nservices: {{}}\n", default=1)
+    with pytest.raises(rel.ReleaseError, match="more than once"):
+        rel.compose_level("x-kelo-compose-level: 2\nx-kelo-compose-level: 3\n", default=1)
 
 
 def test_latest_json_carries_the_server_release_only_when_it_passes(tmp_path):
@@ -162,10 +186,21 @@ def test_the_release_manifest_tool_writes_a_checked_file(tmp_path):
     got = rel.parse(json.loads(out.read_text()))
     assert got.version == "0.6.0" and set(got.images) == {"server", "workroom", "updater"}
     assert got.notes == {"en": "New things", "ko": "새로운 점"} and got.min_app == {"desktop": "1.0.3"}
+    assert got.compose_level == 1 and got.setup_level == 3                    # the gate is 1; the setup level is read from compose.yml
     (dig / "updater").unlink()
     r = subprocess.run([sys.executable, str(root / "tools" / "release_manifest.py"), "--version", "0.6.0", "--digests-dir", str(dig),
                         "--out", str(out)], capture_output=True, text=True, timeout=60)
     assert r.returncode == 1 and "missing images: updater" in r.stderr
+    (dig / "updater").write_text(D["updater"] + "\n")
+    bare = tmp_path / "compose.yml"
+    bare.write_text("services: {}\n")
+    r = subprocess.run([sys.executable, str(root / "tools" / "release_manifest.py"), "--version", "0.6.0", "--digests-dir", str(dig),
+                        "--compose-file", str(bare), "--out", str(out)], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 1 and "compose level could not be read" in r.stderr
+    r = subprocess.run([sys.executable, str(root / "tools" / "release_manifest.py"), "--version", "0.6.0", "--digests-dir", str(dig),
+                        "--compose-file", str(bare), "--setup-level", "2", "--out", str(out)], capture_output=True, text=True, timeout=60)
+    got = rel.parse(json.loads(out.read_text()))
+    assert r.returncode == 0 and got.setup_level == 2 and got.compose_level == 1   # an explicit setup level skips the file; the gate stays 1
 
 
 # ------------------------------------------------------------------------------------------------------------- one exact version
@@ -216,3 +251,42 @@ def test_parse_reads_notes_i18n_before_notes():
     got = rel.parse({**manifest(), "notes": "Plain", "notes_i18n": {"en": "E", "ko": "K"}})
     assert got.notes == {"en": "E", "ko": "K"}
     assert rel.parse({**manifest(), "notes": "Plain"}).notes == {"en": "Plain"}
+
+
+def test_setup_level_is_read_written_and_optional():
+    got = rel.parse(manifest(setup_level=3))
+    assert got.setup_level == 3
+    assert got.to_json()["setup_level"] == 3 and got.to_public_json()["setup_level"] == 3
+    bare = rel.parse(manifest())
+    assert bare.setup_level is None and "setup_level" not in bare.to_json()
+    for bad in (0, 1001, "3", True):
+        with pytest.raises(rel.ReleaseError, match="the release's setup level is not readable"):
+            rel.parse(manifest(setup_level=bad))
+
+
+def test_the_bridge_row_passes_updaters_older_than_0_10_9(tmp_path):
+    import re
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2]
+    text = (root / "compose.yml").read_text(encoding="utf-8")
+    # the shipped pre-0.10.9 reader (git show 23f607ae:server/src/assistant/release.py, compose_level): it stops at the trailing comment
+    legacy = re.compile(r"^x-kelo-compose-level:\s*(\d+)\s*$", re.M)
+
+    def legacy_level(t):
+        m = legacy.search(t)
+        return int(m.group(1)) if m else 1
+
+    assert legacy_level(text) == 1
+    sys.path.insert(0, str(root / "tools"))
+    import release_manifest
+    dig = tmp_path / "digests"
+    dig.mkdir()
+    for c in ("server", "workroom", "updater"):
+        (dig / c).write_text(D[c] + "\n")
+    out = tmp_path / "release.json"
+    assert release_manifest.main(["--version", "0.10.9", "--digests-dir", str(dig), "--out", str(out)]) == 0
+    manifest_row = json.loads(out.read_text())
+    assert manifest_row["compose_level"] == 1
+    assert manifest_row["setup_level"] == rel.compose_level(text) == 3
+    assert not (manifest_row["compose_level"] > legacy_level(text))

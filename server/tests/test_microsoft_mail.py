@@ -83,7 +83,8 @@ async def test_outlook_mail_is_listed_read_and_changed_like_any_mailbox(tmp_path
     # the briefing and the heads-ups: Outlook's own "Other" inbox and the list/bulk headers are left out
     briefing = await boxes.list("outlook", unread=True, skip_bulk=True)
     assert [r["subject"] for r in briefing] == ["내일 회의 시간 바꿀 수 있을까요?"]
-    assert "inferenceClassification eq 'focused'" in unquote(g.calls[-1][1])
+    listing = [call for call in g.calls if "/me/mailFolders" in call[1] or "/me/messages" in call[1]]   # the id fill-in's /me is no listing
+    assert "inferenceClassification eq 'focused'" in unquote(listing[-1][1])
     msg = await boxes.read("outlook", rows[0]["uid"])
     assert msg["text"] == "내일 3시로 바꿔도 될까요?" and msg["from"] == "민지 <minji@example.org>" and msg["to"] == "me@outlook.com"
     got = await boxes.update("outlook", "read", Selection.of(uids=[rows[0]["uid"]]))

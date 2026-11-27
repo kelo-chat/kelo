@@ -254,8 +254,8 @@ owner's chat tabs and the purchase sign-in stay in the main browser.
   weight 1.5 against the browser's 2.0 (owner decision 2026-11-18). `assistant limits` can set `WORK_BROWSER_MEMORY` and `WORK_BROWSER_CPUS`,
   shown next to the browser's own numbers. Under memory pressure the work browser is ended first (`oom_score_adj: 500`), and when both browsers are busy
   it gets half the CPU weight (`cpu_shares: 512`).
-- Setting: `WORK_BROWSER_CDP_HOST` (default `work-browser`; empty = off, every tab in the main browser as before) and
-  `WORK_BROWSER_CDP_PORT` (default 9225).
+- Setting: `WORK_BROWSER_CDP_HOST` (compose.yml sets it to `work-browser` on setups that have the work browser; not set or empty = off,
+  every tab in the main browser as before) and `WORK_BROWSER_CDP_PORT` (default 9225).
 - Known limit: a site that rotates its sign-in token on every use may sign the main browser out after a job used the copied cookie. The
   next chat on that site signs in again (the vault fills it in).
 
@@ -314,7 +314,40 @@ same site: a set of **site units** (cookies and local storage of one site) seale
 ## Looking things up without the browser
 
 `web_search(query, count?)` and `web_fetch(url, start?)` (`tools/web.py`) read the web from the server itself, for every model and
-without a key or a card. Search uses DuckDuckGo's HTML endpoint (a form POST; no key, no JavaScript) and falls back to Bing's RSS
+without a key. Search uses DuckDuckGo's HTML endpoint (a form POST; no key, no JavaScript) and falls back to Bing's RSS
+results when DuckDuckGo answers with its robot check or nothing; requests to one engine are spaced a second apart. `web_fetch` returns
+a page as readable text (title, main content without menus and footers, 12,000 characters per call; `start` reads on). Both follow the
+server's rules for outward reads (`watchers.public_get`, `netguard.py`): public http(s) only, the standard port, no credentials in the
+URL, names that resolve to public addresses only, the connection pinned to the checked address, every redirect (at most 3) checked
+again, 20 s and 2 MB at most, an honest `User-Agent` (`Kelo/1.0`).
+
+**When a read asks.** A search asks no card. A read asks no card until outside text (a page, a mail, search results) has reached the
+run. An address that a search of the same run listed is read with no card when it is read exactly as listed (`data_trail.note_found`,
+`found_link`). The scheme, a default port, a fragment, the letter case of the host and a trailing dot on the host do not matter. Any
+other host is compared as written: straße.de and strasse.de are two sites, so two writings that differ ask. The path and the query must
+match exactly. Any other address read after outside text (a link a page gave, a changed result) asks when its site is one the owner did
+not name (`outside_rule.py`, docs/security/prompt-injection.md). `browser_open` follows the same rule: a search result opened as listed asks
+no card, while signing in and paying there ask as always. For a listed address the privacy guard and the data trail still check the owner's
+values. A run whose outside text the injection watch judged hostile gets no exception.
+
+**Limits.**
+- The injection watch judges outside text in the background (`judge_later`). The step right after a hostile page can still use the
+  exception; it never applies when the judge is off or has not answered.
+- The search query itself is not checked by any rule (unchanged). The exception relies on the search engine returning addresses it
+  indexed. A backend that echoed the query into a result address would put text Kelo wrote into a listed address; then only the checks
+  for the owner's values stand.
+- Redirects are followed as before: each hop is checked for a public address (`netguard.py`, at most 3), and the redirect target gets no
+  card of its own.
+- Unattended runs. A self-started run (`turn.self_started`: its steps are skipped, never carded, turn_engine.py) gets no exception for
+  `browser_open`. A job a self-started run hands over with `delegate` is self-started too (`workers.parent_self_started`). For `web_fetch` the exception applies there as well, as the existing `given` rule already allowed a self-started run to read
+  a link its outside text gave. A scheduled run, and a job it handed off with `delegate` (`parent_source` "schedule:<id>"), gets the
+  exception for `web_fetch` only: `browser_open` of a listed address there still asks, with a card and a push (owner 2026-11-26, item 22). An
+  owner-started background job gets the exception for both, because its cards are shown to the owner.
+- Where `browser_open` opens. A background job's tab (`task:` or `schedule:`) opens in the work browser (a separate browser that
+  copies the main browser's cookies when the tab opens) when `work_cdp_host` is set. Otherwise it opens in a window of the main browser's
+  own context, which is the owner's persistent profile. A chat tab uses the main browser.
+
+Search uses DuckDuckGo's HTML endpoint (a form POST; no key, no JavaScript) and falls back to Bing's RSS
 results when DuckDuckGo answers with its robot check or nothing; requests to one engine are spaced a second apart. `web_fetch` returns
 a page as readable text (title, main content without menus and footers, 12,000 characters per call; `start` reads on). Both follow the
 server's rules for outward reads (`watchers.public_get`, `netguard.py`): public http(s) only, the standard port, no credentials in the
@@ -340,7 +373,8 @@ read-only (`BROWSER_DOWNLOADS_DIR=/browser-downloads`) and copies a file only wh
 they finish; files older than a day are deleted by the browser container. A download has no size limit, but one that would leave the
 disk with less than `DISK_KEEP_FREE_BYTES` free (hosting/capacity.py, the margin uploads keep) is cancelled - only that download, checked
 on every progress event; the browser deletes its partial `<id>.crdownload` file, and the tab's next reading tells the agent, with the
-user's words (`DOWNLOAD_DISK_NOTE`).
+user's words (`DOWNLOAD_DISK_NOTE`). What the downloads that started earlier still have to write (known sizes) counts as taken, so a later
+download stops first and never an earlier one; a cancel the browser did not take is sent again on that download's next progress event.
 
 Pace of input (`tools/humanize.py`): the agent handles pages the way a person at that browser would. The pointer keeps its place per tab
 and moves to a target along a curved, eased path with a little tremor (longer and slower for far or small targets, now and then a slight
@@ -354,7 +388,7 @@ way (an element without a box, a field that is not an input) falls back to the p
 Human checks: Cloudflare (interstitial and Turnstile), reCAPTCHA, hCaptcha, DataDome, PerimeterX/HUMAN, Arkose, GeeTest and AWS WAF are
 recognised from response headers, frames, DOM marks and titles (`tools/challenge.py`), not from words on the page. Invisible widgets do
 not count. The agent may first try a check itself in the page, at most twice (each page reading that still shows it ends a try), with
-its normal browser steps and `browser_human_check` (a picture of the page, a click or keys on the check itself only, or hand it over
+its normal browser steps and `browser_human_check` (a picture of the page, a click, a drag (a slider) or keys on the check itself only, or hand it over
 now). No outside solving services or paid solvers, and nothing that changes the page's or the site's scripts. After the tries, or
 when the agent says it cannot do this kind, the check is handed to the user exactly as before: the step waits on a pending
 `human_check` item (live view, follow-up), or, where no hand-over runs, the chat gets a `browser_check` event and, in an unattended

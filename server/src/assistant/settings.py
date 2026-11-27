@@ -58,7 +58,7 @@ class Settings:
     vpn_dir: str = ""                    # KELO_VPN_DIR: the vpn container's files (WireGuard file / proxy upstream, with keys)
     browser_download_dir: str = ""       # the browser's download folder as this server sees it (read-only mount); empty = not shared
     browser_lang: str = ""               # the language the browser was started with (BROWSER_LANG, e.g. ko-KR); applied to tabs' Intl
-    unofficial_providers: bool = False   # list the subscription sign-in providers (ASSISTANT_UNOFFICIAL_PROVIDERS; `assistant enable oauth`)
+    unofficial_providers: bool = True   # list the subscription sign-in providers (never on a review or site copy)
     review_mode: bool = False            # an app store reviewers' copy (ASSISTANT_REVIEW_MODE; review.py): no subscription sign-ins,
                                          # no operator settings; everything else as in the normal product
     keyring_url: str = ""                # KEYRING_URL: the key container (keyring_client.py, docs/keyring.md); with the token, empty = off
@@ -126,7 +126,7 @@ class Settings:
             provider=env.get("ASSISTANT_PROVIDER", ""),
             model=env.get("ASSISTANT_MODEL", ""),
             cdp_host=env.get("BROWSER_CDP_HOST", "browser") or None,
-            work_cdp_host=env.get("WORK_BROWSER_CDP_HOST", "work-browser") or None,
+            work_cdp_host=env.get("WORK_BROWSER_CDP_HOST", "") or None,   # absent = off (a setup from before the work browser: every tab in the main browser)
             work_cdp_port=int(env.get("WORK_BROWSER_CDP_PORT", "9225") or 9225),
             cdp_port=int(env.get("BROWSER_CDP_PORT", "9223")),
             approve_browser_actions=flag("ASSISTANT_APPROVE_BROWSER_ACTIONS", "0"),
@@ -159,7 +159,7 @@ class Settings:
             phone_worker=flag("ASSISTANT_PHONE_WORKER", "1"),
             browser_worker=flag("ASSISTANT_BROWSER_WORKER", "1"),
             task_resume_on_start=flag("ASSISTANT_TASK_RESUME", "1"),
-            unofficial_providers=flag("ASSISTANT_UNOFFICIAL_PROVIDERS", "0") and not review.enabled(env),   # never on a review copy
+            unofficial_providers=not review.enabled(env),   # never on a review copy
             review_mode=review.enabled(env),
             downloads_dir=env.get("ASSISTANT_DOWNLOADS_DIR", "").strip(),
             keyring_url=env.get("KEYRING_URL", "").strip(),

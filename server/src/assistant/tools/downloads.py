@@ -8,7 +8,9 @@ of the same volume (BROWSER_DOWNLOADS_DIR, /browser-downloads). `Browser.downloa
 Refused, and cancelled in the browser before they finish:
 - programs and scripts, by name (`BLOCKED_SUFFIXES`) and, when saving, by their first bytes (`looks_executable`);
 - a download that would leave the disk with less than `DISK_KEEP_FREE_BYTES` free (the margin uploads keep), checked when it starts
-  and on every progress event; only that download stops, and the browser deletes its partial file when it is cancelled.
+  and on every progress event; what the downloads that started before it still have to write (their known sizes) counts as taken, so a
+  later download never stops an earlier one; only that download stops, and the browser deletes its partial file when it is cancelled.
+  A cancel the browser did not take is sent again on that download's next progress event (`cancel_again`).
 A tab's list holds its last `KEEP_PER_TAB` downloads; nothing here is kept across a server restart (the files age out in the browser).
 """
 
@@ -73,6 +75,7 @@ class Download:
     reason: str = ""      # why it was blocked or cancelled
     context: str = ""     # browser context id (a private tab's own)
     disk_full: bool = False   # stopped because the disk was almost full (reason is then the user's words, DISK_STOP_TEXT)
+    cancel_failed: bool = False   # Kelo's cancel of it failed (browser.py _cancel_download): its next progress event cancels again
 
     def view(self) -> dict[str, Any]:
         host = re.sub(r"^[a-z]+://", "", self.url).split("/")[0][:120] if self.url.startswith(("http://", "https://")) else ""
@@ -90,14 +93,30 @@ class DownloadArea:
         # free bytes on the disk the downloads are written to (the same volume the server reads); None = unknown
         self.free_bytes = free_bytes or (lambda: disk_left(self.local) if self.local is not None else None)
 
+    @staticmethod
+    def _rest(d: Download) -> int:
+        """What a download still has to write, when its size is known (else 0)."""
+        return max(0, d.total - d.received) if d.total else 0
+
+    def _taken_before(self, d: Download) -> int:
+        """What the downloads that started before `d` and still run have to write: that space is theirs. `items` keeps the order the
+        downloads began in, so a later download never counts against an earlier one."""
+        taken = 0
+        for x in self.items.values():
+            if x is d:
+                break
+            if x.state == "in_progress":
+                taken += self._rest(x)
+        return taken
+
     def _no_room(self, d: Download) -> bool:
-        """The rule uploads keep (home.py room_for): what the download still has to write must leave DISK_KEEP_FREE_BYTES free. With no
-        size known, the disk must still have that much free now."""
+        """The rule uploads keep (home.py room_for): what the download still has to write, after what the earlier running downloads
+        still have to write, must leave DISK_KEEP_FREE_BYTES free. With no size known, the disk must still have that much free now
+        (after the earlier ones)."""
         free = self.free_bytes()
         if free is None:
             return False
-        rest = max(0, d.total - d.received) if d.total else 0
-        return free - rest < DISK_KEEP_FREE_BYTES
+        return free - self._taken_before(d) - self._rest(d) < DISK_KEEP_FREE_BYTES
 
     def _stop_for_disk(self, d: Download) -> None:
         d.state, d.reason, d.disk_full = "canceled", t(DISK_STOP_TEXT, name=d.name), True
@@ -143,6 +162,15 @@ class DownloadArea:
             self._stop_for_disk(d)
             return d
         return None
+
+    def cancel_again(self, params: dict[str, Any]) -> Download | None:
+        """A progress event of a download Kelo stopped whose cancel failed (`cancel_failed`) while the browser still writes it: returned
+        to be cancelled again (once per failed cancel; a new failure marks it again), else None."""
+        d = self.items.get(str(params.get("guid") or ""))
+        if d is None or not d.cancel_failed or str(params.get("state") or "") != "inProgress":
+            return None
+        d.cancel_failed = False
+        return d
 
     # ------------------------------------------------------------------ the agent's view
     def list(self, key: str) -> list[dict[str, Any]]:

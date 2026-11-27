@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- uk text for strings_cli_download.xml (generated from values/strings_cli_download.xml by tools/strings_sync.py; edit freely, keep the names) -->
+<resources>
+    <string name="cli_download_title">Завантажити %1$s?</string>
+    <string name="cli_download_body">%1$s буде завантажено на ваш сервер Kelo. Після завантаження увійдіть один раз, щоб користуватися.</string>
+    <string name="cli_download_last_size">Останній розмір на цьому сервері: %1$s</string>
+    <string name="cli_download_last_time">Минулого разу це зайняло %1$s</string>
+    <plurals name="cli_download_minutes">
+        <item quantity="one">%d хв</item>
+        <item quantity="few">%d хв</item>
+        <item quantity="many">%d хв</item>
+        <item quantity="other">%d хв</item>
+    </plurals>
+    <string name="cli_download_yes">Завантажити</string>
+    <string name="cli_download_button">Завантажити</string>
+    <string name="cli_download_step_preparing">Готую…</string>
+    <string name="cli_download_step_building">Завантаження…</string>
+    <string name="cli_download_step_starting">Запуск…</string>
+    <string name="cli_download_elapsed">Вже %1$s</string>
+    <string name="cli_download_cancel">Скасувати завантаження</string>
+    <string name="cli_download_retry">Спробувати ще раз</string>
+    <string name="cli_download_failed">Завантаження не завершилося.</string>
+    <string name="cli_download_cancel_late">Завантаження вже завершилося, тому його не скасовано.</string>
+    <string name="cli_download_delete">Видалити завантаження</string>
+    <string name="cli_download_removing">Видалення…</string>
+    <string name="cli_download_delete_confirm">Видалити %1$s з вашого сервера Kelo?</string>
+    <string name="cli_download_delete_login">Також видалити дані входу</string>
+    <string name="cli_download_delete_login_kept">Дані входу залишаться, тому в разі повторного завантаження все запрацює одразу.</string>
+    <string name="cli_download_delete_login_gone">Після повторного завантаження потрібно буде увійти знову.</string>
+    <string name="cli_download_delete_main">Це ваша основна модель. Спочатку виберіть іншу основну модель.</string>
+    <string name="cli_download_restart_note">Сервер Kelo перезапуститься один раз наприкінці цього завантаження. Чати й дані залишаться.</string>
+    <string name="cli_download_work_title">Зараз виконується, перезапуск перерве:</string>
+    <string name="cli_download_work_after">Фонові завдання й автоматичні запуски потім продовжаться самі, відповідь у чаті отримає кнопку «Продовжити», а відкритий запит на підтвердження буде поставлено знову.</string>
+    <string name="cli_download_work_unknown">Не вдалося дізнатися, що зараз виконується на сервері.</string>
+    <string name="cli_download_work_chat">Відповідь у чаті</string>
+    <string name="cli_download_work_schedule">Автоматичний запуск</string>
+    <string name="cli_download_work_background">Фонове завдання</string>
+    <string name="cli_download_work_job">Фонова робота</string>
+    <string name="cli_download_work_approval">Запит на підтвердження</string>
+    <string name="cli_download_work_payment">Платіж</string>
+    <string name="cli_download_work_running">виконується з %1$s</string>
+    <string name="cli_download_work_waiting">чекає на вас з %1$s</string>
+    <string name="cli_download_work_starts">почнеться о %1$s</string>
+    <string name="cli_download_yes_anyway">Все одно завантажити</string>
+    <string name="cli_download_step_restarting">Перезапуск сервера Kelo…</string>
+</resources>

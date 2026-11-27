@@ -21,6 +21,7 @@ from ..downloads import names_itself
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 from ..operator_site import OperatorSiteDown
+from .body_limit import read_capped
 from .context import AppContext
 
 log = logging.getLogger("uvicorn.error")
@@ -55,6 +56,11 @@ class TunnelReleaseIn(BaseModel):
 # Early Google sign-in by request (beta.py) is closed (owner, 2026-11-15): the apps show no "request beta" button; copies already
 # approved keep their sign-in.
 BETA_REQUESTS_OPEN = False
+
+# The most of a raw request body these routes read (api/body_limit.read_capped: counted as it arrives); more is 413.
+PUSH_BODY_MAX = 64_000                          # a relayed push: POST /broker/push/send, /broker/push/live
+BROKER_REPORT_MAX = REPORT_MAX_BODY + 1000      # a relayed report: POST /broker/reports (the app's own POST /api/reports: REPORT_MAX_BODY)
+BETA_BODY_MAX = 4000                            # a beta request or status ask: POST /api/google/beta, /broker/beta, /broker/beta/status
 
 def claim_ip(request: Request) -> str:
     """The client address a claim counts against. Cloudflare's CF-Connecting-IP is believed only when the request reached this server
@@ -267,9 +273,7 @@ def router(ctx: AppContext) -> APIRouter:
 
     @router.post("/broker/push/send", include_in_schema=False)
     async def broker_push_send(request: Request) -> dict[str, Any]:
-        raw = await request.body()
-        if len(raw) > 64_000:
-            raise HTTPException(413, "too large")
+        raw = await read_capped(request, PUSH_BODY_MAX, "too large")
         try:
             body = json.loads(raw)
         except ValueError:
@@ -281,9 +285,7 @@ def router(ctx: AppContext) -> APIRouter:
 
     @router.post("/broker/push/live", include_in_schema=False)
     async def broker_push_live(request: Request) -> dict[str, Any]:
-        raw = await request.body()
-        if len(raw) > 64_000:
-            raise HTTPException(413, "too large")
+        raw = await read_capped(request, PUSH_BODY_MAX, "too large")
         try:
             body = json.loads(raw)
         except ValueError:
@@ -298,9 +300,7 @@ def router(ctx: AppContext) -> APIRouter:
         return HTTPException(e.status, str(e), headers={"Retry-After": str(e.retry_after)} if e.retry_after else None)
 
     async def json_body(request: Request, limit: int) -> Any:
-        raw = await request.body()
-        if len(raw) > limit:
-            raise HTTPException(413, i18n.t("The report is too long. Shorten the comment and try again."))
+        raw = await read_capped(request, limit, i18n.t("The report is too long. Shorten the comment and try again."))
         try:
             return json.loads(raw)
         except ValueError:
@@ -321,7 +321,7 @@ def router(ctx: AppContext) -> APIRouter:
 
     @router.post("/broker/reports", include_in_schema=False)
     async def broker_reports(request: Request) -> dict[str, Any]:
-        body = await json_body(request, REPORT_MAX_BODY + 1000)
+        body = await json_body(request, BROKER_REPORT_MAX)
         try:
             return report_broker.handle(body, client_key(request))
         except ReportError as e:
@@ -358,9 +358,7 @@ def router(ctx: AppContext) -> APIRouter:
         return HTTPException(e.status, str(e), headers={"Retry-After": str(e.retry_after)} if e.retry_after else None)
 
     async def beta_body(request: Request) -> Any:
-        raw = await request.body()
-        if len(raw) > 4000:
-            raise HTTPException(413, "too long")
+        raw = await read_capped(request, BETA_BODY_MAX, "too long")
         try:
             return json.loads(raw)
         except ValueError:

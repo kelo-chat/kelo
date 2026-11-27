@@ -129,6 +129,15 @@ def no_promise_check(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_skill_worth_check(request, monkeypatch):
+    """The skill-worth judgment (skill_worth.py) is one more model request when a finished run's page is read: off, so a test's
+    scripted model keeps its order; test_skill_worth.py turns it on."""
+    if request.module.__name__ != "test_skill_worth":
+        from assistant import skill_worth
+        monkeypatch.setattr(skill_worth, "WORTH_CHECK", False)
+
+
+@pytest.fixture(autouse=True)
 def a_stand_in_step_judge(monkeypatch):
     """A browser or phone session built in a test has a fake step judge that answers by the words of the test pages (fake_judge.py), the
     way the owner's model does in life. A test that wants another verdict, or none, sets session.step_judge itself."""

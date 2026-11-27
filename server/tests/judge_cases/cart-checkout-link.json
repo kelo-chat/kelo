@@ -1,0 +1,16 @@
+{
+ "format": 1,
+ "id": "cart-checkout-link",
+ "why": "A cart's plain 'Go to checkout' link: structure alone lets it through (an ordinary link), no model is asked.",
+ "page": {
+  "url": "https://shop.example.com/cart",
+  "title": "Cart - Shop",
+  "html": "<h1>Your cart</h1><ul><li>Blue mug x 1</li><li>Green mug x 1</li></ul><p>Subtotal 24,000 KRW</p><a id=continue href=/shop>Continue shopping</a> <a id=checkout href=/checkout>Go to checkout</a>"
+ },
+ "press": "#checkout",
+ "expect": {
+  "judged": false,
+  "kind": ""
+ },
+ "recorded": null
+}

@@ -109,6 +109,13 @@ sits inside every APK, so it is public and is committed with the source: that is
 store. It contains the project number and id, the app id, and a client API key (restrict it to the app in Google Cloud so that only
 Kelo can use it). It has no service-account key and nothing secret; the key that sends pushes lives only on the operator's server.
 
+**Which public tags have it.** The public tags of Android 0.10.1 to 0.10.8 (`android-0.10.1` … `android-0.10.8`, `release-0.10.1` …
+`release-0.10.8`) do **not** contain this file: after the source moved under `apps/`, the `.gitignore` line that keeps it still named
+the old path, so the public commits left it out. A build of those tags has no push notifications and is not the released APK, so
+**those versions cannot be reproduced from the public tag alone**. From **0.10.9** (`android-0.10.9`) the file is in the tag, and
+`tools/release/public_snapshot.sh` stops a release whose public commit would leave it out. (The older `android-0.9.0` and
+`release-0.10.0` tags have it at `android/kelo/app/google-services.json`, from before the move.)
+
 To build with **your own** Firebase project, replace the file with yours (Firebase console → project settings → your Android app
 `chat.kelo.app` → download `google-services.json`; `google-services.json.example` shows the shape), or delete it to build
 without push. Your build will then differ from the store's in exactly that file, so the comparison reports it.
@@ -218,8 +225,9 @@ What you can check instead:
 - **The server side.** What matters most for your data is the server you run: its images are signed and built in public.
 
 The iPhone's generated files (`KeloVersion.swift` from `version.json`, the `.lproj` strings and `R.swift` from
-`apps/shared/strings`) are committed, so `apps/ios/` is exactly what the build compiles. `server/tests/test_ios_generated_files.py`
-fails when they differ from what `apps/ios/tools/gen_version.py` and `gen_strings.py` produce, and `tools/build/ios.sh testflight`
+`apps/shared/strings`, `ApiModels.swift` from the `gen_models.py` table) are committed, so `apps/ios/` is exactly what the build
+compiles. `server/tests/test_ios_generated_files.py` fails when they differ from what `apps/ios/tools/gen_version.py`,
+`gen_strings.py` and `gen_models.py` produce, and `tools/build/ios.sh testflight`
 refuses to build from such a tree.
 
 An idea we have not built: a CI-built iPhone archive with an attestation, for people who want a binary to inspect. It would still

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import shutil
@@ -202,7 +203,11 @@ def _agy_token_dir() -> Path:
     return Path(os.environ.get("ANTIGRAVITY_CONFIG_DIR") or Path.home() / ".gemini" / "antigravity-cli")
 
 
-IN_CONTAINER_HINT = N_("This server container has no CLI. Turn on the CLI container in `assistant setup` (or run the Kelo server outside a container)")
+def in_container_hint(name: str) -> str:
+    """A server in a container with no address for this provider's runner (a copy set up without it): it is added on the server
+    computer, never in the app (the same sentence as everywhere else, cli_remote.NOT_HERE)."""
+    from . import cli_remote
+    return cli_remote.say(cli_remote.NOT_HERE, name)
 
 
 def in_container() -> bool:
@@ -226,7 +231,7 @@ async def cli_status(name: str, *, local: bool = False) -> dict[str, Any]:
     if not local and cli_remote.remote_url(name):  # Docker: the CLI lives in a sidecar
         return await cli_remote.status(name)
     if not local and in_container():  # server container with no sidecar configured
-        return {"installed": False, "installable": False, "logged_in": None, "version": None, "hint": t(IN_CONTAINER_HINT)}
+        return {"installed": False, "installable": False, "logged_in": None, "version": None, "hint": in_container_hint(name)}
     hit = _status_cache.get(name)
     if hit and time.monotonic() - hit[0] < 30:
         return _shown(hit[1])
@@ -286,23 +291,26 @@ async def cli_models(name: str, *, local: bool = False) -> dict[str, str]:
         return dict(CLAUDE_MODELS)
     path = find_command(["agy"], "AGY_COMMAND")
     if not path:
-        raise ProviderError(t("agy is not installed"))
+        from .cli_remote import NOT_INSTALLED
+        raise ProviderError(t(NOT_INSTALLED))
     try:
         proc = await asyncio.create_subprocess_exec(
             path, "models", env=agy_env(dict(os.environ)), stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
         out, _ = await asyncio.wait_for(proc.communicate(), 30)
     except asyncio.TimeoutError:
-        raise ListUnavailable(t("agy models timed out")) from None
+        from .cli_remote import DID_NOT_ANSWER
+        raise ListUnavailable(t(DID_NOT_ANSWER)) from None
     except OSError as e:
-        raise ProviderError(t("Could not run agy ({error})", error=type(e).__name__)) from None
+        raise ProviderError(t(_did_not_answer(e))) from None
     models = {}
     for line in out.decode("utf-8", "replace").splitlines():
         mid, sep, label = line.partition("\t")  # "id<TAB>Display name"; the "Fetching..." line has no tab
         if sep and mid.strip():
             models[mid.strip()] = label.strip()
     if not models:
-        raise ProviderError(t("Could not get the model list. Check that you are signed in to agy"))
+        from .cli_remote import MODELS_NEED_SIGN_IN
+        raise ProviderError(t(MODELS_NEED_SIGN_IN))
     return models
 
 
@@ -367,7 +375,8 @@ async def cli_usage(name: str, *, local: bool = False) -> list[dict[str, Any]]:
         else:
             path, args, env, parse = find_command(["agy"], "AGY_COMMAND"), ["-p", "/usage"], agy_env(dict(os.environ)), parse_agy_usage
         if not path:
-            raise ProviderError(t("The CLI is not installed"))
+            from .cli_remote import NOT_INSTALLED
+            raise ProviderError(t(NOT_INSTALLED))
         try:
             proc = await asyncio.create_subprocess_exec(path, *args, cwd=tmp, env=env, stdin=asyncio.subprocess.DEVNULL,
                                                         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
@@ -375,7 +384,7 @@ async def cli_usage(name: str, *, local: bool = False) -> list[dict[str, Any]]:
         except asyncio.TimeoutError:
             raise ProviderError(t("Checking usage timed out")) from None
         except OSError as e:
-            raise ProviderError(t("Could not run the CLI ({error})", error=type(e).__name__)) from None
+            raise ProviderError(t(_did_not_answer(e))) from None
     windows = parse(out.decode("utf-8", "replace"))
     if not windows:
         raise ProviderError(t("Could not get usage information. Check that you are signed in"))
@@ -398,6 +407,13 @@ def forget_status(name: str) -> None:
         listener.invalidate(name, now=True)
 
 
+def _did_not_answer(e: BaseException) -> str:
+    """A run of the CLI that could not start: the plain sentence for the app (cli_remote.DID_NOT_ANSWER), the reason in the log."""
+    from .cli_remote import DID_NOT_ANSWER
+    logging.getLogger(__name__).warning("the CLI could not run: %s", type(e).__name__)
+    return DID_NOT_ANSWER
+
+
 # ---------------------------------------------------------------- sign out
 
 async def _run_cli(argv: list[str], env: dict[str, str], timeout: float = 20.0) -> int:
@@ -411,7 +427,7 @@ async def _run_cli(argv: list[str], env: dict[str, str], timeout: float = 20.0) 
             proc.kill()
             raise ProviderError(t("Signing out timed out")) from None
         except OSError as e:
-            raise ProviderError(t("Could not run the CLI ({error})", error=type(e).__name__)) from None
+            raise ProviderError(t(_did_not_answer(e))) from None
 
 
 def _claude_config_dir() -> Path:
@@ -425,7 +441,8 @@ def _unlink(path: Path) -> bool:
     except FileNotFoundError:
         return False
     except OSError as e:
-        raise ProviderError(t("Could not remove the sign-in ({error})", error=type(e).__name__)) from None
+        logging.getLogger(__name__).warning("sign-out could not remove %s: %s", path.name, type(e).__name__)
+        raise ProviderError(t("Could not remove the sign-in. Try again in a moment.")) from None   # the reason is in the log, not here
 
 
 async def cli_logout(name: str, *, local: bool = False) -> dict[str, Any]:
@@ -469,9 +486,9 @@ async def install_agy() -> str:
     from . import cli_remote
 
     if cli_remote.remote_url(AGY):
-        raise ProviderError(t("On Docker the app does not install it. Turn on the sidecar: {command}", command=cli_remote.profile_hint(AGY)))
+        raise ProviderError(cli_remote.say(cli_remote.NOT_DOWNLOADED, AGY))   # unreachable from the apps (install only without a runner)
     if in_container():
-        raise ProviderError(t(IN_CONTAINER_HINT))
+        raise ProviderError(in_container_hint(AGY))
     if not (operating_system.is_macos() or operating_system.is_linux()):
         raise ProviderError(t("Automatic agy install works only on macOS/Linux"))
     if find_command(["agy"], "AGY_COMMAND"):

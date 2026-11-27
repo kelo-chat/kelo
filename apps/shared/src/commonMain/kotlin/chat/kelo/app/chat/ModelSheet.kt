@@ -26,6 +26,7 @@ import chat.kelo.app.ui.text.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,17 +66,74 @@ fun ModelSheet(profile: Profile, onSaved: (Profile) -> Unit, onClose: () -> Unit
 
     var signOut by remember { mutableStateOf<Pair<String, SignOutRules.Outcome>?>(null) }   // provider name, answer
     var signOutDetail by remember { mutableStateOf("") }
+    var askDownload by remember { mutableStateOf<ProviderInfo?>(null) }
+    val cliDeleteMainText = string(Res.string.cli_download_delete_main)
 
     suspend fun loadProviders() {
         runCatching { ModelCatalog.fetchProviderInfos(sessions) }.onSuccess { providers = it }
     }
 
-    LaunchedEffect(Unit) { loadProviders() }
+    // the same download flow as the model page (CliDownloadFlow): follow, start, cancel, delete; its clock and error feed the boxes
+    val downloads = remember {
+        CliDownloadFlow({ sessions.requireApi() }, scope,
+            onView = { name, d -> providers = providers.map { if (it.name == name) it.copy(download = d) else it } },
+            onEnded = { loadProviders() })
+    }
+    val pollNow by downloads.now.collectAsState()
+    val downloadProblem by downloads.problem.collectAsState()
+    val work by downloads.work.collectAsState()                 // a restart's running work: the confirm waits for it
+
+    LaunchedEffect(Unit) {
+        loadProviders()
+        downloads.followRunning(providers.associate { it.name to it.download })
+    }
+
+    fun startDownload(p: ProviderInfo) {
+        askDownload = null
+        err = ""
+        downloads.start(p.name) { n ->
+            providers.firstOrNull { it.name == n }?.let { needed -> gate.request(needed.copy(consent = null)) { startDownload(needed) } }
+        }
+    }
+
+    /** The confirm opens for [p]; a restart reads its running work first (the confirm waits for that look). */
+    fun askWith(p: ProviderInfo) {
+        askDownload = p
+        downloads.askFor(p.name, p.download)
+    }
+
+    fun cancelDownload(p: ProviderInfo) {
+        err = ""
+        downloads.cancel(p.name)
+    }
+
+    fun deleteDownload(p: ProviderInfo, withLogin: Boolean = false) {
+        err = ""
+        downloads.delete(p.name, withLogin, cliDeleteMainText) { result ->
+            if (result.fallbackCleared && fb.provider == p.name) {
+                fb = ModelChoice.NONE
+                note = true
+            }
+            runCatching { sessions.requireApi().get<Profile>("/api/profile") }.onSuccess(onSaved)
+        }
+    }
 
     /** The account and 로그아웃 under a picker whose provider is signed in, and the answer after signing out. */
     @Composable
     fun SignInLine(choice: ModelChoice) {
         val p = providers.find { it.name == choice.provider }
+        if (p?.download != null) {
+            CliDownloadBox(
+                download = p.download,
+                displayName = p.displayName,
+                cli = null,
+                now = pollNow,
+                error = CliDownloadFlow.textFor(downloadProblem, p.name),
+                onDownload = { askWith(p) },
+                onCancel = { cancelDownload(p) },
+                onDelete = { withLogin -> deleteDownload(p, withLogin = withLogin) },
+            )
+        }
         if (p != null && SignOutRules.offered(p.signedIn)) {
             SignOutBox(p.name, p.displayName, p.account, profile.provider, quietWhenMain = true) { outcome, result, detail ->
                 signOut = p.name to outcome
@@ -127,10 +185,13 @@ fun ModelSheet(profile: Profile, onSaved: (Profile) -> Unit, onClose: () -> Unit
         ) {
             Text(string(Res.string.model_sheet_title), style = MaterialTheme.typography.titleMedium, color = c.ink)
             ModelPicker(providers, main, noneLabel = string(if (profile.modelReady == false) Res.string.model_picker_choose_provider else Res.string.model_sheet_server_default), gate = gate, onChange = { v ->
+                val before = main.provider
                 main = v
                 val (next, cleared) = ModelRules.afterMainChange(v, fb)
                 fb = next
                 note = cleared
+                val p = providers.find { it.name == v.provider }
+                if (CliDownloadRules.askOnPick(before, v.provider, p) && p != null) askWith(p)
             })
             SignInLine(main)
             Row {
@@ -139,7 +200,10 @@ fun ModelSheet(profile: Profile, onSaved: (Profile) -> Unit, onClose: () -> Unit
             MutedText(string(Res.string.model_sheet_fallback_hint), small = true)
             ModelPicker(providers, fb, noneLabel = string(Res.string.model_sheet_no_fallback), exclude = main.provider, gate = gate, onChange = { v ->
                 note = false
+                val before = fb.provider
                 fb = v
+                val p = providers.find { it.name == v.provider }
+                if (CliDownloadRules.askOnPick(before, v.provider, p) && p != null) askWith(p)
             })
             SignInLine(fb)
             if (note) MutedText(string(Res.string.model_sheet_fallback_cleared), small = true)
@@ -148,12 +212,22 @@ fun ModelSheet(profile: Profile, onSaved: (Profile) -> Unit, onClose: () -> Unit
                 SecondaryButton(string(Res.string.cancel), onClick = onClose, modifier = Modifier.weight(1f))
                 PrimaryButton(
                     string(Res.string.model_sheet_apply), onClick = ::apply, modifier = Modifier.weight(1f),
-                    enabled = !busy && ModelRules.complete(main) && ModelRules.complete(fb),
+                    enabled = !busy && ModelRules.complete(main) && ModelRules.complete(fb),   // a refusal is said under it (err)
                 )
             }
         }
     }
     ConsentDialog(gate)
+    askDownload?.let { p ->
+        if (work?.first == p.name) {
+            CliDownloadDialog(
+                p = p,
+                onYes = { startDownload(p) },
+                onDismiss = { askDownload = null },
+                work = work!!.second,
+            )
+        }
+    }
 }
 
 /**
@@ -219,7 +293,7 @@ fun ModelPicker(
             val p = providers.firstOrNull { it.name == v }
             if (gate == null) onChange(ModelChoice(v, "")) else gate.request(p) { onChange(ModelChoice(v, "")) }
         }
-        if (value.provider.isNotEmpty() && info?.configured == false) ErrorText(string(Res.string.model_picker_not_ready), small = true)
+        if (value.provider.isNotEmpty() && CliDownloadRules.notReadyLine(info)) ErrorText(string(Res.string.model_picker_not_ready), small = true)
         if (value.provider.isNotEmpty()) {
             // nothing kept yet and still loading: the chosen model alone, by name (never the raw id in a text field)
             val l = list ?: if (loading) ModelCatalog.placeholder(value.provider, value.model) else null

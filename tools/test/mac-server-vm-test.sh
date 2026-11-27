@@ -49,10 +49,14 @@ cleanup() {
     fi
   fi
   local left
-  left="$(ps -U "$USER" -o pid=,command= 2>/dev/null | grep -F "$KMT" | grep -v grep || true)"
+  # by uid, not $USER: under set -u an unset USER (env -i, launchd) would end the trap and fake the PASS below
+  left="$(ps -U "$(id -u)" -o pid=,command= 2>/dev/null | grep -F "$KMT" | grep -v grep || true)"
   if [ -n "$left" ]; then bad "processes still use $KMT after the cleanup"; else ok "no process left in $KMT"; fi
   rm -rf "$KMT"
-  if [ "$(colima list 2>/dev/null || true)" = "$COLIMA_BEFORE" ]; then
+  # COLIMA_BEFORE is read after the preconditions: an exit before that has nothing to compare (and must not end on set -u)
+  if [ -z "${COLIMA_BEFORE+set}" ]; then
+    echo "    colima list not compared (the script stopped before reading it)"
+  elif [ "$(colima list 2>/dev/null || true)" = "$COLIMA_BEFORE" ]; then
     ok "colima list is unchanged (read-only comparison of the full listing)"
   else
     bad "colima list changed"
@@ -158,9 +162,8 @@ say "Docker in the VM"
 "$BUNDLE/bin/limactl" shell kelo -- docker compose -p kelo ps --format '{{.Service}} {{.State}} {{.Health}}' > "$KMT/ps.out" 2>&1 || true
 echo "    $(tr '\n' ';' < "$KMT/ps.out" | sed 's/  */ /g')"
 if grep -q running "$KMT/ps.out"; then ok "compose services are running"; else bad "no compose service is running"; fi
-for f in "$HOME/.docker/config.json"; do
-  [ -f "$f" ] && echo "    ~/.docker/config.json sha256 $(shasum -a 256 "$f" | awk '{print $1}')" || echo "    ~/.docker/config.json: absent"
-done
+docker_config="$HOME/.docker/config.json"
+if [ -f "$docker_config" ]; then echo "    ~/.docker/config.json sha256 $(shasum -a 256 "$docker_config" | awk '{print $1}')"; else echo "    ~/.docker/config.json: absent"; fi
 
 # --- 8. update: the instance is kept, the provisioning marker moves, the data stays ------------------------------------------
 say "update to 0.0.0-test+1 with PROVISION_VERSION bumped"

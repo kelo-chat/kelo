@@ -774,14 +774,14 @@ def phone_tools(data: PhoneData, timezone_name: Callable[[], str | None]) -> lis
         Tool("phone_contacts", "Search the contacts on the user's phone.",
              {"type": "object", "properties": {"query": {"type": "string", "description": "part of a name, number, email or company; empty: all"},
                                                "limit": {"type": "integer"}}},
-             phone_contacts, read_only=True, untrusted=True, source="phone", trail="contacts"),
+             phone_contacts, read_only=True, untrusted=True, source="phone", trail="contacts", fetches=True),
         Tool("phone_messages", "Read text messages on the user's phone, newest first (default: the last 30 days). One-time codes appear as "
              "'[verification code #N]': you never see the code; a browser sign-in uses it with find_login_code code_ref N.",
              {"type": "object", "properties": {"query": {"type": "string"},
                                                "with": {"type": "string", "description": "only the conversation with this number or contact"},
                                                "days": {"type": "integer"},
                                                "box": {"type": "string", "enum": ["inbox", "sent"]}, "limit": {"type": "integer"}}},
-             phone_messages, read_only=True, untrusted=True, source="phone", trail="messages"),
+             phone_messages, read_only=True, untrusted=True, source="phone", trail="messages", fetches=True),
         Tool("phone_send_text", "Send a text message from the user's phone; the user approves the recipient and the whole text first.",
              {"type": "object", "properties": {"to": {"type": "string", "description": who_desc},
                                                "text": {"type": "string", "description": "the complete message, in the user's voice"},
@@ -798,16 +798,16 @@ def phone_tools(data: PhoneData, timezone_name: Callable[[], str | None]) -> lis
         Tool("phone_call_log", "Read the call history on the user's phone, newest first (default: the last 7 days, up to 30).",
              {"type": "object", "properties": {"days": {"type": "integer"}, "query": {"type": "string"},
                                                "type": {"type": "string", "enum": list(CALL_TYPES)}, "limit": {"type": "integer"}}},
-             phone_call_log, read_only=True, untrusted=True, source="phone", trail="device"),
+             phone_call_log, read_only=True, untrusted=True, source="phone", trail="device", fetches=True),
         Tool("phone_notifications", "Search the notifications the user's phone received, newest first (default: the last 24 hours, up to 7 "
              "days).",
              {"type": "object", "properties": {"hours": {"type": "integer"}, "app": {"type": "string"}, "query": {"type": "string"},
                                                "limit": {"type": "integer"}}},
-             phone_notifications, read_only=True, untrusted=True, source="phone", trail="device"),
+             phone_notifications, read_only=True, untrusted=True, source="phone", trail="device", fetches=True),
         Tool("phone_health", "Read daily health summaries the user chose to share from their phone (default: the last 7 days).",
              {"type": "object", "properties": {"start": {"type": "string", "description": when}, "end": {"type": "string", "description": when},
                                                "metrics": {"type": "array", "items": {"type": "string", "enum": list(HEALTH_TYPES)}}}},
-             phone_health, read_only=True, untrusted=True, source="phone", trail="device"),
+             phone_health, read_only=True, untrusted=True, source="phone", trail="device", fetches=True),
     ]
 
 
@@ -892,7 +892,7 @@ def phone_calendar_write_tools(data: PhoneData, cals: Any, timezone_name: Callab
             lines.append({"label": t("Place"), "value": str(args["location"]).strip()[:200]})
         if w:
             lines.append({"label": t("Calendar"), "value": f"{w['write_calendar'].get('name') or t('Phone calendar')} · {w['device_name'] or t('this phone')}"})
-        return {"lines": lines[:4]}
+        return {"lines": lines}
 
     async def run(owner: str, kind: str, payload: dict[str, Any], what: str) -> str:
         task_id = data.queue(owner, kind, payload)
@@ -945,7 +945,7 @@ def phone_calendar_write_tools(data: PhoneData, cals: Any, timezone_name: Callab
             lines.append({"label": t("New time"), "value": when_text(ev)})
         if "location" in args:
             lines.append({"label": t("Place"), "value": str(args.get("location") or "").strip()[:200] or t("(none)")})
-        return {"lines": lines[:4]}
+        return {"lines": lines}
 
     async def phone_calendar_update(args: dict[str, Any]) -> str:
         s, e = find(args.get("event_id"))

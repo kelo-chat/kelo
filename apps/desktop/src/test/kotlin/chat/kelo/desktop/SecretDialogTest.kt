@@ -10,7 +10,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
@@ -32,7 +31,7 @@ import org.junit.rules.TemporaryFolder
  * (en and ko, light and dark, a wide and a 412/320 dp window, and German and Japanese at 320 for long and spaceless labels).
  */
 class SecretDialogTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = timedComposeRule()
     @get:Rule val tmp = TemporaryFolder()
     private var mock: MockServer? = null
 

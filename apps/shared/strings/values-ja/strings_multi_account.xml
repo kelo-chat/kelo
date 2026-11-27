@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ja text for strings_multi_account.xml (edit freely, keep the names) -->
+<resources>
+    <string name="device_add_account">別の%1$sアカウントを追加</string>
+    <string name="device_account_problem">このアカウントのサインインが切れました。もう一度サインインしてください。</string>
+    <string name="device_sign_in_again">もう一度サインイン</string>
+    <string name="device_disconnect_account_confirm">%1$s の接続を解除しますか？このアカウントのトークンは消去されます。\n%2$s 側のアクセス権は、%2$s の設定の「承認済みアプリ」で別途削除できます。</string>
+    <string name="device_other_account">別のアカウント（%1$s）でサインインしたため、新しいアカウントとして追加しました。</string>
+    <string name="device_account_renewed">%1$s はすでに接続済みのため、サインインだけを更新しました。</string>
+</resources>

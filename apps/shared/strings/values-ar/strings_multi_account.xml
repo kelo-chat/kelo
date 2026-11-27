@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ar text for strings_multi_account.xml (edit freely, keep the names) -->
+<resources>
+    <string name="device_add_account">إضافة حساب %1$s آخر</string>
+    <string name="device_account_problem">توقف تسجيل الدخول لهذا الحساب عن العمل. سجّل الدخول مجددًا من فضلك.</string>
+    <string name="device_sign_in_again">تسجيل الدخول مجددًا</string>
+    <string name="device_disconnect_account_confirm">فصل %1$s؟ سيُمحى الرمز (token) المحفوظ لهذا الحساب.\nيمكنك إلغاء الوصول من جهة %2$s بشكل منفصل ضمن «التطبيقات المصرّح بها» في إعدادات %2$s.</string>
+    <string name="device_other_account">سجّلت الدخول باسم %1$s، وهو حساب مختلف، لذلك أُضيف كحساب جديد.</string>
+    <string name="device_account_renewed">كان %1$s متصلًا من قبل، لذلك جُدِّد تسجيل الدخول فقط.</string>
+</resources>

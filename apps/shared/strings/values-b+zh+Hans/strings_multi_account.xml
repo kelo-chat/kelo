@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- b+zh+Hans text for strings_multi_account.xml (edit freely, keep the names) -->
+<resources>
+    <string name="device_add_account">添加其他 %1$s 账号</string>
+    <string name="device_account_problem">此账号的登录已失效。请重新登录。</string>
+    <string name="device_sign_in_again">重新登录</string>
+    <string name="device_disconnect_account_confirm">要断开 %1$s 吗？此账号保存的令牌将被删除。\n在 %2$s 一侧的访问权限，可以另外在 %2$s 设置的“已授权的应用”中移除。</string>
+    <string name="device_other_account">你登录的是另一个账号（%1$s），因此已将其添加为新账号。</string>
+    <string name="device_account_renewed">%1$s 已经连接，因此只更新了它的登录。</string>
+</resources>

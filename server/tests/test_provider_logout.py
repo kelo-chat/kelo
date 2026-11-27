@@ -164,5 +164,5 @@ async def test_the_server_asks_the_sidecar_to_sign_out(monkeypatch):
         assert await cli_remote.logout(cli_manage.CLAUDE, client=c) == {"removed": True, "still_signed_in": False}
     assert seen == [(cli_manage.CLAUDE, True)]
     old = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(404, json={"detail": "Not Found"})))
-    with pytest.raises(ProviderError, match="out of date"):
+    with pytest.raises(ProviderError, match="too old"):
         await cli_remote.logout(cli_manage.CLAUDE, client=old)

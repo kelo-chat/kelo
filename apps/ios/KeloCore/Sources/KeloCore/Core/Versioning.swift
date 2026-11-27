@@ -29,6 +29,9 @@ public enum Versioning {
     public static let appHeader = "X-Kelo-App"
     /// Where this build is updated from, sent with every call (docs/version-notices.md): "appstore", "play", "download" or "msstore".
     public static let channelHeader = "X-Kelo-App-Channel"
+    /// Sent with every call as "all": this app draws every approval line the server sends (the server folds the lines for an app that
+    /// does not send it).
+    public static let linesHeader = "X-Kelo-App-Lines"
     /// On /api/about and /api/profile: the newest released app that works with this server (when newer than this one).
     public static let updateHeader = "X-Kelo-App-Update"
     /// On /api/about and /api/profile: a newer server release the caller may install (server_updates.offer); nil when none.

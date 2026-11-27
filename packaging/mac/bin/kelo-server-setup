@@ -79,8 +79,7 @@ wait_running() {
 
 # copy_retry SRC DST: limactl copy runs over ssh (rsync); a transfer can drop, so it is tried three times.
 copy_retry() {
-    local attempt
-    for attempt in 1 2 3; do
+    for _ in 1 2 3; do
         "$LIMACTL" copy "$1" "$2" >>"$LOG" 2>&1 && return 0
         sleep 5
     done
@@ -133,8 +132,8 @@ prepare() {
         shift
     done
     MEMORY="$memory"; CPUS="$cpus"
-    is_number "$MEMORY" && is_number "$CPUS" || die 64 "--memory and --cpus must be numbers"
-    is_port "$PORT_SERVER" && is_port "$PORT_SETUP" || die 64 "the ports must be 1 to 65535"
+    if ! is_number "$MEMORY" || ! is_number "$CPUS"; then die 64 "--memory and --cpus must be numbers"; fi
+    if ! is_port "$PORT_SERVER" || ! is_port "$PORT_SETUP"; then die 64 "the ports must be 1 to 65535"; fi
     mkdir -p "$LIMA_HOME"
     chmod 700 "$LIMA_HOME"
     log "preparing the Kelo server (server port $PORT_SERVER, setup port $PORT_SETUP)"

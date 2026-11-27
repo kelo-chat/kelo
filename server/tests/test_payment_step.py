@@ -37,6 +37,7 @@ from fake_page_judge import FakePageJudge
 from assistant.tools.purchase import purchase_tools
 from assistant.wallet import Wallet
 from assistant.workers import current_turn
+from fixtures.second_reading import second_reading_agrees  # noqa: F401  (the second reading finds the stated total)
 
 pw = pytest.importorskip("playwright.async_api")
 
@@ -540,7 +541,7 @@ async def run_grant(use_pin: bool, unattended: bool = True):
     current_turn.set({"turn_id": "t9", "task_id": 9, "source": "schedule:3", "unattended": unattended})
     ui_sink.set(sink)
     t = tools["confirm_purchase"]
-    assert t.auto_approve(ORDER) is True                    # the task's permission: no approval card
+    assert await t.auto_approve(ORDER) is True              # the task's permission: no approval card
     out = await t.handler(ORDER)
     return out, ui, asked, ledger.paying("owner", "www.mugshop.example"), deliveries
 

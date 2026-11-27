@@ -24,6 +24,7 @@ import chat.kelo.desktop.ui.KeloFrame
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
@@ -38,6 +39,7 @@ import javax.imageio.ImageIO
  */
 @OptIn(ExperimentalTestApi::class)
 class SkillsShotsTest {
+    @get:Rule val timeout = uiTestTimeout()
     private val shots = parityShots().also { it.mkdirs() }
 
     @Test fun reviewKo() = review("ko", listOf("light", "dark"), 1000, 2600)

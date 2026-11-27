@@ -8,6 +8,8 @@ from assistant.buy_ready import LOGIN_PROMPT
 from assistant.tools.browser import BROWSER_LOST_NOTE, LOST_ACT_NOTE, BrowserSession, browser_tools
 from assistant.tools.challenge import signed_out_note
 
+from public_tree import private_file
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -30,7 +32,7 @@ def test_recovery_texts_go_back_through_the_sites_own_links():
 
 
 def test_the_job_start_address_is_the_home_page_or_the_users():
-    text = (ROOT / "prompts" / "tools" / "delegate.md").read_text()
+    text = private_file(ROOT / "prompts" / "tools" / "delegate.md").read_text()
     assert "the site's home page, or the exact address the user gave" in text
 
 

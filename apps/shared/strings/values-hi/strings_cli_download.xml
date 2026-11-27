@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- hi text for strings_cli_download.xml (generated from values/strings_cli_download.xml by tools/strings_sync.py; edit freely, keep the names) -->
+<resources>
+    <string name="cli_download_title">क्या %1$s डाउनलोड करें?</string>
+    <string name="cli_download_body">%1$s आपके Kelo सर्वर पर डाउनलोड किया जाएगा। डाउनलोड के बाद, उपयोग करने के लिए एक बार साइन इन करें।</string>
+    <string name="cli_download_last_size">इस सर्वर पर पिछली बार का आकार: %1$s</string>
+    <string name="cli_download_last_time">पिछली बार इसमें %1$s लगे</string>
+    <plurals name="cli_download_minutes">
+        <item quantity="one">%d मिनट</item>
+        <item quantity="other">%d मिनट</item>
+    </plurals>
+    <string name="cli_download_yes">डाउनलोड</string>
+    <string name="cli_download_button">डाउनलोड</string>
+    <string name="cli_download_step_preparing">तैयार हो रहा है…</string>
+    <string name="cli_download_step_building">डाउनलोड हो रहा है…</string>
+    <string name="cli_download_step_starting">शुरू हो रहा है…</string>
+    <string name="cli_download_elapsed">अब तक %1$s</string>
+    <string name="cli_download_cancel">डाउनलोड रद्द करें</string>
+    <string name="cli_download_retry">फिर कोशिश करें</string>
+    <string name="cli_download_failed">डाउनलोड पूरा नहीं हुआ।</string>
+    <string name="cli_download_cancel_late">डाउनलोड पहले ही पूरा हो चुका था, इसलिए रद्द नहीं हुआ।</string>
+    <string name="cli_download_delete">डाउनलोड किया गया हटाएं</string>
+    <string name="cli_download_removing">हटाया जा रहा है…</string>
+    <string name="cli_download_delete_confirm">क्या अपने Kelo सर्वर से %1$s को हटाएं?</string>
+    <string name="cli_download_delete_login">साइन-इन जानकारी भी हटाएं</string>
+    <string name="cli_download_delete_login_kept">साइन-इन बना रहेगा, इसलिए यदि आप इसे फिर से डाउनलोड करते हैं तो यह तुरंत काम करेगा।</string>
+    <string name="cli_download_delete_login_gone">फिर से डाउनलोड करने के बाद आपको दोबारा साइन इन करना होगा।</string>
+    <string name="cli_download_delete_main">यह आपका मुख्य मॉडल है। पहले कोई दूसरा मुख्य मॉडल चुनें।</string>
+    <string name="cli_download_restart_note">इस डाउनलोड के अंत में Kelo सर्वर एक बार फिर से शुरू होगा। चैट और डेटा सुरक्षित रहेंगे।</string>
+    <string name="cli_download_work_title">अभी चल रहा है, रीस्टार्ट इसे रोक देगा:</string>
+    <string name="cli_download_work_after">उसके बाद बैकग्राउंड कार्य और अपने-आप होने वाले रन खुद चलते रहेंगे, चैट के जवाब पर जारी रखें बटन आएगा, और खुली मंज़ूरी फिर से पूछी जाएगी।</string>
+    <string name="cli_download_work_unknown">अभी सर्वर पर क्या चल रहा है, यह पढ़ा नहीं जा सका।</string>
+    <string name="cli_download_work_chat">चैट जवाब</string>
+    <string name="cli_download_work_schedule">अपने-आप चलने वाला रन</string>
+    <string name="cli_download_work_background">बैकग्राउंड कार्य</string>
+    <string name="cli_download_work_job">बैकग्राउंड जॉब</string>
+    <string name="cli_download_work_approval">मंज़ूरी कार्ड</string>
+    <string name="cli_download_work_payment">भुगतान</string>
+    <string name="cli_download_work_running">%1$s से चल रहा है</string>
+    <string name="cli_download_work_waiting">%1$s से आपका इंतज़ार है</string>
+    <string name="cli_download_work_starts">%1$s पर शुरू होगा</string>
+    <string name="cli_download_yes_anyway">फिर भी डाउनलोड करें</string>
+    <string name="cli_download_step_restarting">Kelo सर्वर फिर से शुरू हो रहा है…</string>
+</resources>

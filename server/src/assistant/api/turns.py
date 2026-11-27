@@ -6,7 +6,8 @@ from __future__ import annotations
 import asyncio
 import json
 from typing import Any
-from fastapi import Depends, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
+from .. import approval_lines
 from ..server import POLL_WAIT_MAX
 from ..turn_engine import Turn
 from fastapi import APIRouter
@@ -29,17 +30,19 @@ def router(ctx: AppContext) -> APIRouter:
         return turn
 
     @router.get("/api/turns/{turn_id}", dependencies=[Depends(require_auth)])
-    async def follow_turn(turn_id: str, after: int = 0, wait: float = 20.0) -> dict[str, Any]:
-        """What is new since event `after`; waits up to `wait` seconds when nothing is. Asking again with the same `after` is always safe."""
+    async def follow_turn(request: Request, turn_id: str, after: int = 0, wait: float = 20.0) -> dict[str, Any]:
+        """What is new since event `after`; waits up to `wait` seconds when nothing is. Asking again with the same `after` is always safe.
+        A card's lines as this app draws them (approval_lines.py)."""
+        every = approval_lines.draws_every_line(request.headers)
         turn = turns.get(turn_id)
         if turn is None:
             got = turn_log.events(turn_id, max(0, after)) if turn_log is not None else None
             if got is None:
                 raise HTTPException(404, "that reply is gone (it was stopped, or finished a while ago)")
-            return {"events": got, "next": max(0, after) + len(got), "done": True}
+            return {"events": [approval_lines.for_app(e, every) for e in got], "next": max(0, after) + len(got), "done": True}
         after = max(0, min(after, len(turn.events)))
         events, done = await turn.wait(after, min(max(wait, 0.0), POLL_WAIT_MAX))
-        return {"events": events, "next": after + len(events), "done": done}
+        return {"events": [approval_lines.for_app(e, every) for e in events], "next": after + len(events), "done": done}
 
     @router.websocket("/api/turns/{turn_id}/ws")
     async def turn_socket(ws: WebSocket, turn_id: str) -> None:
@@ -52,6 +55,7 @@ def router(ctx: AppContext) -> APIRouter:
             await ws.close(4401, "unauthorized")
             return
         await ws.accept()
+        every = approval_lines.draws_every_line(ws.headers)   # a card's lines as this app draws them (approval_lines.py)
         try:
             after = max(0, int(ws.query_params.get("after") or 0))
         except ValueError:
@@ -75,7 +79,7 @@ def router(ctx: AppContext) -> APIRouter:
                     await ws.close(4404, "no such reply")
                     return
                 for i, ev in enumerate(got):
-                    await ws.send_text(json.dumps({"seq": after + i, "event": ev}, ensure_ascii=False))
+                    await ws.send_text(json.dumps({"seq": after + i, "event": approval_lines.for_app(ev, every)}, ensure_ascii=False))
                 await ws.send_text(json.dumps({"done": True, "next": after + len(got)}))
                 await ws.close(1000)
                 return
@@ -83,7 +87,7 @@ def router(ctx: AppContext) -> APIRouter:
             while not closed.is_set():
                 events, done = await turn.wait(after, PING_SECONDS)
                 for ev in events:
-                    await ws.send_text(json.dumps({"seq": after, "event": ev}, ensure_ascii=False))
+                    await ws.send_text(json.dumps({"seq": after, "event": approval_lines.for_app(ev, every)}, ensure_ascii=False))
                     after += 1
                 if done and after >= len(turn.events):
                     await ws.send_text(json.dumps({"done": True, "next": after}))

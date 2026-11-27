@@ -42,6 +42,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import androidx.compose.ui.test.performTextReplacement
+import org.junit.Rule
 import org.junit.Test
 import java.io.File
 import java.net.HttpURLConnection
@@ -62,6 +63,7 @@ import javax.imageio.ImageIO
  */
 @OptIn(ExperimentalTestApi::class)
 class ShippingPagesTest {
+    @get:Rule val timeout = uiTestTimeout()
     private val shots = parityShots().also { it.mkdirs() }
 
     private fun run(lang: String, w: Int, h: Int, page: @Composable (AppContainer) -> Unit, steps: Steps.(AppContainer, MockServer) -> Unit) {

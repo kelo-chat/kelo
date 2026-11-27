@@ -110,6 +110,24 @@ class ConnectViewModelsTest {
         vm.lookUp()
         until("found") { vm.state.value.looked != null }
         assertEquals("B", vm.state.value.looked?.name)
+        assertFalse(vm.state.value.missing)
+    }
+
+    @Test fun aPanelForAnIdTheServerDoesNotListSaysSoInsteadOfWaiting() {
+        val s = fake { m, p, _ -> if ("$m $p" == "GET /api/connectors") ok("""[{"id":"outlook_mail","name":"Outlook Mail"}]""") else null }
+        val vm = ConnectPanelViewModel(s.sessions(), "outlook").tracked()
+        vm.lookUp()
+        until("missing") { vm.state.value.missing }
+        assertNull(vm.state.value.looked)
+        assertFalse(vm.state.value.failed)
+    }
+
+    @Test fun aPanelWhoseListCannotBeReadSaysSo() {
+        val s = fake { _, _, _ -> fail(503, "down") }
+        val vm = ConnectPanelViewModel(s.sessions(), "b").tracked()
+        vm.lookUp()
+        until("failed") { vm.state.value.failed }
+        assertFalse(vm.state.value.missing)
     }
 
     // ---- hosted MCP services
@@ -435,6 +453,68 @@ class ConnectViewModelsTest {
         assertNull(vm.state.value.flow)
     }
 
+    private val microsoftProviders = """[{"id":"microsoft","item":"microsoft-api","name":"Microsoft","has_client_id":true,"connected":true,
+        "multi":true,"scopes":[{"id":"all","label":"All"},{"id":"read","label":"Read only"}],"granted_scope":"all","accounts":[
+          {"item":"microsoft-api","name":"outlook","address":"a@x.test","granted_scope":"all"},
+          {"item":"microsoft-api-2","name":"outlook-2","address":"b@x.test","granted_scope":"read","problem":true}]}]"""
+
+    @Test fun addingAnotherAccountNamesNoneAndSigningOneInAgainNamesItWithItsPermission() = runBlocking {
+        val bodies = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val s = fake { m, p, body ->
+            when ("$m $p") {
+                "GET /api/oauth/providers" -> ok(microsoftProviders)
+                "POST /api/oauth/microsoft/start" -> { bodies += body; ok("""{"id":"f1","provider":"microsoft","status":"pending","user_code":"AB-12","expires_in":600}""") }
+                "GET /api/oauth/flows/f1" -> ok("""{"id":"f1","status":"pending"}""")
+                else -> null
+            }
+        }
+        val vm = DeviceConnectViewModel(s.sessions(), FakeBrowser(), "microsoft", tickMs = 10).tracked()
+        vm.load()
+        until("provider") { vm.state.value.provider != null }
+        vm.startCode()
+        until("first code") { bodies.size == 1 && vm.state.value.flow != null }
+        val first = kotlinx.serialization.json.Json.parseToJsonElement(bodies[0]) as kotlinx.serialization.json.JsonObject
+        assertEquals("\"all\"", first["scope"].toString())
+        assertNull("adding an account names none", first["item"])
+        assertEquals("", vm.state.value.wanted)
+        vm.clearFlow()
+        assertNull(vm.state.value.flow)
+        vm.reconnect(vm.state.value.provider!!.accounts[1])
+        until("second code") { bodies.size == 2 && vm.state.value.wanted == "microsoft-api-2" }
+        val again = kotlinx.serialization.json.Json.parseToJsonElement(bodies[1]) as kotlinx.serialization.json.JsonObject
+        assertEquals("\"microsoft-api-2\"", again["item"].toString())
+        assertEquals("its own permission", "\"read\"", again["scope"].toString())
+    }
+
+    @Test fun disconnectingOneOfTwoAccountsAsksNothingAndTheLastAsksByTheServiceName() = runBlocking {
+        val deletes = AtomicInteger()
+        val s = fake { m, p, _ ->
+            when ("$m $p") {
+                "GET /api/oauth/providers" -> ok(microsoftProviders)
+                "DELETE /api/credentials/microsoft-api-2" -> ok(
+                    if (deletes.incrementAndGet() == 1) """{"ok":true,"data":{"files":0,"notes":0,"items":0}}"""
+                    else """{"ok":true,"data":{"files":1,"notes":0,"items":2}}""")
+                "GET /api/connectors" -> ok("""[{"id":"outlook_mail","name":"Outlook Mail","item":"microsoft-api"}]""")
+                else -> null
+            }
+        }
+        val sessions = s.sessions()
+        val vm = DeviceConnectViewModel(sessions, FakeBrowser(), "microsoft").tracked()
+        vm.load()
+        until("provider") { vm.state.value.provider != null }
+        val second = vm.state.value.provider!!.accounts[1]
+        val done = AtomicInteger()
+        vm.disconnect(second) { done.incrementAndGet() }
+        until("removed") { done.get() == 1 }
+        assertNull("another account is still connected: nothing to ask", sessions.forgetOffer.value)
+        vm.disconnect(second) { done.incrementAndGet() }   // the server now answers as for the last account
+        until("asked") { sessions.forgetOffer.value != null }
+        val offer = sessions.forgetOffer.value!!
+        assertEquals("microsoft-api-2", offer.id)
+        assertEquals("the service's name, never the vault item", "Microsoft", offer.name)
+        assertEquals(ConnectorData(files = 1, items = 2), offer.data)
+    }
+
     // ---- the operator's OAuth app
 
     @Test fun anOwnerSeesTheOAuthAppAndSavesIt() {
@@ -518,5 +598,99 @@ class ConnectViewModelsTest {
         vm.disconnect("github") { changed.incrementAndGet() }
         until("disconnected") { changed.get() == 1 }
         assertNotNull(s.saw("DELETE /api/credentials/github"))
+    }
+
+    private fun msProviders(n: Int) = """[{"id":"microsoft","item":"microsoft-api","name":"Microsoft","has_client_id":true,"connected":true,
+        "multi":true,"scopes":[{"id":"all","label":"All"},{"id":"read","label":"Read only"}],"granted_scope":"all","accounts":[""" +
+        (1..n).joinToString(",") { i -> """{"item":"${if (i == 1) "microsoft-api" else "microsoft-api-$i"}","address":"u$i@x.test","granted_scope":"${if (i == 2) "read" else "all"}","problem":${i == 2}}""" } + "]}]"
+
+    @Test fun afterAddingAnAccountADisconnectShowsTheListAgain() = runBlocking {
+        val n = AtomicInteger(1)
+        val s = fake { m, p, _ ->
+            when ("$m $p") {
+                "GET /api/oauth/providers" -> ok(msProviders(n.get()))
+                "POST /api/oauth/microsoft/start" -> ok("""{"id":"f1","provider":"microsoft","status":"pending","user_code":"AB-12","expires_in":600}""")
+                "GET /api/oauth/flows/f1" -> { n.set(2); ok("""{"id":"f1","status":"connected","account":"u2@x.test","item":"microsoft-api-2","added":true}""") }
+                "DELETE /api/credentials/microsoft-api-2" -> { n.set(1); ok("""{"ok":true,"data":{"files":0,"notes":0,"items":0}}""") }
+                else -> null
+            }
+        }
+        val vm = DeviceConnectViewModel(s.sessions(), FakeBrowser(), "microsoft", tickMs = 10).tracked()
+        vm.load()
+        until("provider") { vm.state.value.provider != null }
+        val look = launch(Dispatchers.Default) { vm.state.collect { } }
+        vm.beginAdd()
+        assertTrue(vm.state.value.adding)
+        assertEquals(DeviceStep.START_CODE, DeviceAccountRules.step(vm.state.value.provider!!, vm.state.value.flow, false, false, vm.state.value.adding))
+        vm.startCode()
+        until("added") { vm.state.value.flow?.status == "connected" && vm.state.value.provider?.accounts?.size == 2 }
+        assertFalse("adding ends with the sign-in", vm.state.value.adding)
+        vm.disconnect(vm.state.value.provider!!.accounts[1]) {}
+        until("one account again") { vm.state.value.provider?.accounts?.size == 1 && vm.state.value.flow == null }
+        val st = vm.state.value
+        assertEquals("the list, not the code form", DeviceStep.CONNECTED, DeviceAccountRules.step(st.provider!!, st.flow, false, false, st.adding))
+        look.cancelAndJoin()
+    }
+
+    @Test fun aFailedSignInAgainIsRetriedForThatAccountAndAddingStartsWithTheFirstPermission() = runBlocking {
+        val bodies = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val s = fake { m, p, body ->
+            when ("$m $p") {
+                "GET /api/oauth/providers" -> ok(msProviders(2))
+                "POST /api/oauth/microsoft/start" -> { bodies += body; ok("""{"id":"f${bodies.size}","provider":"microsoft","status":"pending","user_code":"AB-12","expires_in":600}""") }
+                "GET /api/oauth/flows/f1" -> ok("""{"id":"f1","status":"expired","message":"The code has expired. Please start over."}""")
+                "GET /api/oauth/flows/f2" -> ok("""{"id":"f2","status":"pending"}""")
+                else -> null
+            }
+        }
+        val vm = DeviceConnectViewModel(s.sessions(), FakeBrowser(), "microsoft", tickMs = 10).tracked()
+        vm.load()
+        until("provider") { vm.state.value.provider != null }
+        val look = launch(Dispatchers.Default) { vm.state.collect { } }
+        vm.reconnect(vm.state.value.provider!!.accounts[1])
+        until("expired") { vm.state.value.flow?.status == "expired" }
+        assertEquals("microsoft-api-2", vm.state.value.wanted)
+        vm.startCode()   // the form's button after the failure
+        until("retried") { bodies.size == 2 }
+        val again = kotlinx.serialization.json.Json.parseToJsonElement(bodies[1]) as kotlinx.serialization.json.JsonObject
+        assertEquals("the same account again", "\"microsoft-api-2\"", again["item"].toString())
+        assertEquals("\"read\"", again["scope"].toString())
+        vm.cancelCode()
+        until("cancelled") { vm.state.value.flow == null }
+        assertFalse(vm.state.value.adding)
+        assertEquals("", vm.state.value.wanted)
+        vm.beginAdd()
+        assertEquals("adding starts with the first permission", "all", vm.state.value.scopeId)
+        assertEquals("", vm.state.value.wanted)
+        vm.clearFlow()   // Cancel on the form
+        assertFalse(vm.state.value.adding)
+        look.cancelAndJoin()
+    }
+
+    @Test fun theDetailPageReadsTheProviderSoItCanLeaveOutItsOwnDisconnect() = runBlocking {
+        val s = fake { m, p, _ -> if ("$m $p" == "GET /api/oauth/providers") ok(msProviders(2)) else null }
+        val vm = ConnectorDetailViewModel(s.sessions()).tracked()
+        vm.loadGranted("microsoft")
+        until("read") { vm.state.value.device != null }
+        assertFalse(DeviceAccountRules.headerDisconnect("device", "microsoft", vm.state.value.device))
+        assertNull(vm.state.value.granted)
+    }
+
+    @Test fun theOneAccountPanelAsksByTheProvidersName() = runBlocking {
+        val s = fake { m, p, _ ->
+            when ("$m $p") {
+                "GET /api/oauth/providers" -> ok("""[{"id":"microsoft","item":"microsoft-api","name":"Microsoft","has_client_id":true,"connected":true,"account":"Microsoft · a@x.test"}]""")
+                "DELETE /api/credentials/microsoft-api" -> ok("""{"ok":true,"data":{"files":1,"notes":0,"items":0}}""")
+                "GET /api/connectors" -> ok("""[{"id":"outlook_mail","name":"Outlook Mail","item":"microsoft-api"}]""")
+                else -> null
+            }
+        }
+        val sessions = s.sessions()
+        val vm = DeviceConnectViewModel(sessions, FakeBrowser(), "microsoft").tracked()
+        vm.load()
+        until("provider") { vm.state.value.provider != null }
+        vm.disconnect {}
+        until("asked") { sessions.forgetOffer.value != null }
+        assertEquals("the provider's name, as on the iPhone", "Microsoft", sessions.forgetOffer.value!!.name)
     }
 }

@@ -75,13 +75,15 @@ write_plist() {
 prune_versions() {
     current_name="$(basename "$(readlink "$CURRENT")")"
     keep=0
+    # newest first needs ls -t (a glob has no time order); the folder names are this bundle's own version names
+    # shellcheck disable=SC2045
     for name in $(ls -1t "$VERSIONS" 2>/dev/null); do
         case "$name" in
             .*) continue ;;
         esac
         keep=$((keep + 1))
         if [ "$keep" -gt 2 ] && [ "$name" != "$current_name" ]; then
-            rm -rf -- "$VERSIONS/$name"
+            rm -rf -- "${VERSIONS:?}/$name"
         fi
     done
 }

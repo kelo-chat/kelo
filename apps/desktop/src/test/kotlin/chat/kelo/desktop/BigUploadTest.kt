@@ -3,7 +3,6 @@ package chat.kelo.desktop
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import chat.kelo.app.chat.AttachState
 import chat.kelo.app.res.*
@@ -25,7 +24,7 @@ import java.io.RandomAccessFile
  * (MOCK_UPLOAD_SINGLE_MAX = 5 MB, parts of 4 MB), so a 12 MB file is refused in one request (413) and goes as three parts; the chip finishes.
  */
 class BigUploadTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = timedComposeRule()
     @get:Rule val tmp = TemporaryFolder()
     private var mock: MockServer? = null
     private val en = Words.of("en")

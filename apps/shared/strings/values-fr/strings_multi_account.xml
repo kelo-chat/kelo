@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- fr text for strings_multi_account.xml (edit freely, keep the names) -->
+<resources>
+    <string name="device_add_account">Ajouter un autre compte %1$s</string>
+    <string name="device_account_problem">La connexion de ce compte ne fonctionne plus. Reconnectez-vous.</string>
+    <string name="device_sign_in_again">Se reconnecter</string>
+    <string name="device_disconnect_account_confirm">Déconnecter %1$s ? Le jeton enregistré pour ce compte sera effacé.\nVous pouvez retirer l’accès côté %2$s séparément, sous « Applications autorisées » dans vos paramètres %2$s.</string>
+    <string name="device_other_account">Vous vous êtes connecté avec %1$s, un autre compte : il a été ajouté comme nouveau compte.</string>
+    <string name="device_account_renewed">%1$s était déjà connecté : seule sa connexion a été renouvelée.</string>
+</resources>

@@ -60,6 +60,7 @@ class Screen:
     items: list[Item] = field(default_factory=list)
     more: int = 0                     # items left out beyond MAX_ITEMS
     package_seen: str = ""            # the package of the root node, for when `app` is empty
+    scroll_areas: list[tuple[int, int, int, int]] = field(default_factory=list)   # bounds of the visible nodes that scroll (lists, pages)
 
     @property
     def package(self) -> str:
@@ -75,6 +76,10 @@ class Screen:
     def item(self, ref: str) -> Item | None:
         ref = (ref or "").strip().lower()
         return next((i for i in self.items if i.ref == ref), None)
+
+    def scrolls_at(self, x: int, y: int) -> bool:
+        """The point is inside a node that scrolls (scrollable="true" in the dump): a swipe starting there moves its content."""
+        return any(l <= x < r and t <= y < b for l, t, r, b in self.scroll_areas)
 
     def at(self, x: int, y: int) -> Item | None:
         """The smallest item that holds the point (a button before text on it), None when there is none."""
@@ -141,6 +146,7 @@ class ScreenReader:
         screen = Screen(app=app, size=(max(w, 0), max(h, 0)), package_seen=nodes[0].get("package") or "")
         found: list[Item] = []
         self._walk(root, screen.size, found, set())
+        screen.scroll_areas = [b for n in nodes if _bool(n.get("scrollable")) and (b := _bounds(n)) is not None and self._visible(b, screen.size)]
         found.sort(key=lambda i: (i.bounds[1], i.bounds[0]))
         screen.more = max(0, len(found) - MAX_ITEMS)
         screen.items = [_with_ref(i, f"a{start + n}") for n, i in enumerate(found[:MAX_ITEMS])]

@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- zh-Hant text for strings_cli_download.xml (generated from values/strings_cli_download.xml by tools/strings_sync.py; edit freely, keep the names) -->
+<resources>
+    <string name="cli_download_title">下載 %1$s？</string>
+    <string name="cli_download_body">%1$s 將下載至您的 Kelo 伺服器。下載完成後，登入一次即可使用。</string>
+    <string name="cli_download_last_size">此伺服器上次大小：%1$s</string>
+    <string name="cli_download_last_time">上次耗時：%1$s</string>
+    <plurals name="cli_download_minutes">
+        <item quantity="other">%d 分鐘</item>
+    </plurals>
+    <string name="cli_download_yes">下載</string>
+    <string name="cli_download_button">下載</string>
+    <string name="cli_download_step_preparing">準備中…</string>
+    <string name="cli_download_step_building">正在下載…</string>
+    <string name="cli_download_step_starting">正在啟動…</string>
+    <string name="cli_download_elapsed">目前已 %1$s</string>
+    <string name="cli_download_cancel">取消下載</string>
+    <string name="cli_download_retry">再試一次</string>
+    <string name="cli_download_failed">下載沒有完成。</string>
+    <string name="cli_download_cancel_late">下載已經完成，所以沒有取消。</string>
+    <string name="cli_download_delete">刪除下載內容</string>
+    <string name="cli_download_removing">刪除中…</string>
+    <string name="cli_download_delete_confirm">要從您的 Kelo 伺服器刪除 %1$s 嗎？</string>
+    <string name="cli_download_delete_login">同時刪除登入資訊</string>
+    <string name="cli_download_delete_login_kept">登入資訊會保留，再次下載即可直接使用。</string>
+    <string name="cli_download_delete_login_gone">再次下載後，您需要重新登入。</string>
+    <string name="cli_download_delete_main">這是您的主要模型。請先選擇其他主要模型。</string>
+    <string name="cli_download_restart_note">這次下載結束時，Kelo 伺服器會重新啟動一次。聊天和資料都會保留。</string>
+    <string name="cli_download_work_title">現在正在執行，重新啟動會中斷它：</string>
+    <string name="cli_download_work_after">之後，背景工作和自動執行會自行接續，聊天回覆會出現「繼續」按鈕，未完成的核准請求會重新詢問。</string>
+    <string name="cli_download_work_unknown">無法讀取伺服器上目前正在執行的內容。</string>
+    <string name="cli_download_work_chat">聊天回覆</string>
+    <string name="cli_download_work_schedule">自動執行</string>
+    <string name="cli_download_work_background">背景工作</string>
+    <string name="cli_download_work_job">背景作業</string>
+    <string name="cli_download_work_approval">核准請求</string>
+    <string name="cli_download_work_payment">付款</string>
+    <string name="cli_download_work_running">自 %1$s 起執行中</string>
+    <string name="cli_download_work_waiting">自 %1$s 起等待你確認</string>
+    <string name="cli_download_work_starts">%1$s 開始</string>
+    <string name="cli_download_yes_anyway">仍然下載</string>
+    <string name="cli_download_step_restarting">正在重新啟動 Kelo 伺服器…</string>
+</resources>

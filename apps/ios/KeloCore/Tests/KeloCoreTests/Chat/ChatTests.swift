@@ -53,9 +53,9 @@ import Testing
         #expect(a.canRememberSchedule)
         #expect(a.payment == PaymentInfo(site: "shop.example", summary: "책 1권", amount: 15000, currency: "KRW", amountText: "₩15,000"))
         #expect(a.card?.needsCard == true && a.card?.card.last4 == "4242")
-        // blank values and non-string fields are left out, at most four
+        // blank values and non-string fields are left out; every other pair the server sent is kept
         #expect(a.lines == [ApprovalLine(label: "Site", value: "shop.example"), ApprovalLine(label: "", value: "y"),
-                            ApprovalLine(label: "", value: "a"), ApprovalLine(label: "", value: "b")])
+                            ApprovalLine(label: "", value: "a"), ApprovalLine(label: "", value: "b"), ApprovalLine(label: "", value: "c")])
     }
 
     @Test func browserEventsAndOthers() throws {
@@ -230,5 +230,10 @@ struct Odd: Error {}
         #expect(ApprovalLine(label: "Task", value: String(repeating: "x", count: 200)).block)
         #expect(ApprovalLine(label: "Task", value: "a\nb").block)
         #expect(ApprovalLine(label: "Text", value: "hi", full: true).block)
+    }
+
+    @Test func everyLineTheServerSendsReachesTheCard() throws {
+        let lines = ApprovalLine.parseList(try JSON.parse(#"[{"label":"From","value":"b@x.test"},{"label":"To","value":"c@y.test"},{"label":"Also to","value":"Cc: d@y.test"},{"label":"Subject","value":"Hi"},{"label":"Message","value":"Hello","full":true}]"#))
+        #expect(lines.map(\.label) == ["From", "To", "Also to", "Subject", "Message"])
     }
 }

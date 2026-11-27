@@ -32,6 +32,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
@@ -45,6 +46,7 @@ import java.util.Locale
  */
 @OptIn(ExperimentalTestApi::class)
 class ShippingTest {
+    @get:Rule val timeout = uiTestTimeout()
     private val json = Json { ignoreUnknownKeys = true }
     private fun sample(name: String): String = File("tools/mock_parts/shipping_data/$name").readText()
     private fun obj(name: String): JsonObject = json.parseToJsonElement(sample(name)) as JsonObject

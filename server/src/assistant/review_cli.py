@@ -29,7 +29,6 @@ from .cli import read_env, write_env
 from .instances import Instance, InstanceError, Instances
 from .review import ENV_KEY, STORES
 
-OAUTH_KEY = "ASSISTANT_UNOFFICIAL_PROVIDERS"
 NOTES_FILE = "review-notes.txt"
 KEY_ENV = "KELO_REVIEW_API_KEY"          # `review model` reads the API key from here when set (else asks, hidden)
 VOLUMES_RESET = ("browser-data", "browser-downloads", "workroom-scratch")   # the browser's logins, cookies and downloads
@@ -133,7 +132,7 @@ def _create(m: Instances, args: Any) -> None:
     set_, clear, warn = limits.prepare(m, limits.wanted_for("recommended", draft))   # checked first: a bad value leaves nothing made
     inst = m.create(name, browser=True)
     limits.save(inst, set_, clear)
-    write_env(inst.env, {ENV_KEY: "1", OAUTH_KEY: "0"})
+    write_env(inst.env, {ENV_KEY: "1"})
     for w in warn:
         m.out(f"warning: {w}")
     m.out(f"Created {name} for {STORES[args.store]} reviewers (port {inst.server_port}, recommended size, review mode on).")

@@ -110,6 +110,14 @@ final class FakeE2EServer: HTTPTransport, @unchecked Sendable {
         #expect(versions.value == ["0.9.0+1"])
     }
 
+    @Test func theLinesHeaderGoesInsideTheSealedCall() async throws {
+        let s = FakeE2EServer()
+        let api = s.api(pin: KE2EPin(key: s.key, verified: true))
+        _ = try await api.request("GET", "/api/approvals/pending")
+        let inner = try #require(s.inner.first)
+        #expect(inner.head.headers["x-kelo-app-lines"] == "all")
+    }
+
     @Test func innerErrorsAreTheServersErrors() async throws {
         let s = FakeE2EServer()
         s.route = { _ in (426, ["content-type": "application/json"], [Data(#"{"code": "app_too_old", "detail": "Update Kelo", "min_app": "0.9.1"}"#.utf8)]) }
@@ -350,6 +358,15 @@ final class FakeE2EServer: HTTPTransport, @unchecked Sendable {
         let api = KeloApi(baseUrl: "https://k.example", token: "x", transport: t, appHeader: "ios/0.9.0+57")
         _ = try await api.request("GET", "/api/profile")
         #expect(t.last.value(forHTTPHeaderField: "X-Kelo-App") == "ios/0.9.0+57")
+    }
+
+    @Test func everyRequestSaysThisAppDrawsEveryApprovalLine() async throws {
+        let t = FakeTransport(.ok(200, "{}"))
+        let api = KeloApi(baseUrl: "https://k.example", token: "x", transport: t, appHeader: "ios/0.9.0+57")
+        let r = try api.makeRequest("/api/turns/t1/ws?after=0")
+        #expect(r.value(forHTTPHeaderField: "X-Kelo-App-Lines") == "all")
+        _ = try await api.request("GET", "/api/approvals/pending")
+        #expect(t.last.value(forHTTPHeaderField: "X-Kelo-App-Lines") == "all")
     }
 
     @Test func theCompiledVersionMatchesVersionJson() throws {

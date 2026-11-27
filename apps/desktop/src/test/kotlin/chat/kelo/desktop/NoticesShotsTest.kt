@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
@@ -22,7 +21,7 @@ import org.junit.rules.TemporaryFolder
  * narrow window (320 dp) in English. Saved as notices-*.png in build/parity ($KELO_SHOTS).
  */
 class NoticesShotsTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = timedComposeRule()
     @get:Rule val tmp = TemporaryFolder()
     private val mocks = mutableListOf<MockServer>()
     private val start = mutableStateOf<String?>(null)

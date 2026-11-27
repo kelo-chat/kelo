@@ -46,6 +46,7 @@ MAX_FILE_LABELS = 8           # labels one file carries
 SELF_KINDS = ("mail", "file", "memory", "contacts", "calendar", "photos", "messages", "notes", "vault", "profile", "web", "channel",
               "device", "connector")   # the kinds a Tool.trail may start with ("connector:<id>" for a connected service)
 PRIVATE_KINDS = frozenset(SELF_KINDS) - {"web"}
+FOUND_KIND = "found"   # the label of a search's result addresses (label_found): neither outside text nor the owner's data
 OWNER_VALUE_KINDS = ("memory", "profile")   # where the owner's own values (address, phone) are saved: a form field made for them may take them
 
 USES_PARAM: dict[str, Any] = {
@@ -226,9 +227,11 @@ class TrailItem:
 
 
 class Collector:
-    """The items a running tool call reports; the loop makes the call's labels from them."""
+    """The items a running tool call reports; the loop makes the call's labels from them. `found`: the result addresses a search tool
+    listed (note_found)."""
     def __init__(self) -> None:
         self.items: list[TrailItem] = []
+        self.found: list[str] = []
 
 
 from contextvars import ContextVar  # noqa: E402
@@ -240,6 +243,31 @@ def note_item(source_id: str, *, party: str = "", title: str = "", text: str = "
     c = collector.get()
     if c is not None and source_id:
         c.items.append(TrailItem(str(source_id)[:300], str(party or "")[:300], " ".join(str(title or "").split())[:200], str(text or ""), kind))
+
+
+def note_found(url: str) -> None:
+    """Called by a tool that lists search results: this result lists the page at `url` (no effect outside a run). A web_fetch or browser_open
+    of exactly that address later in the run is not checked by the outside-text rule (DataTrail.found_link, outside_rule.OutsideReview)."""
+    c = collector.get()
+    if c is not None and url:
+        c.found.append(str(url))
+
+
+def found_key(url: str) -> str:
+    """An address in the one form two writings of it share: the host in lower case (no trailing dot, no IDNA mapping: a host with a
+    sharp s and its "ss" spelling are two sites, so two writings that differ simply ask), a port only when it is not the scheme's own, "/" for an empty path, the path and the query exactly as written. The scheme and the fragment are left out (neither
+    reaches the site as data). "" for anything that is not a plain http(s) address."""
+    try:
+        parts = urlsplit(str(url or "").strip())
+        host, port = (parts.hostname or "").rstrip("."), parts.port
+    except ValueError:
+        return ""
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https") or not host or parts.username is not None or parts.password is not None:
+        return ""
+    if port is not None and port != {"http": 80, "https": 443}[scheme]:
+        host += f":{port}"
+    return host.lower() + (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
 
 
 active: ContextVar[Any] = ContextVar("trail_active", default=None)   # the DataTrail of the running turn (set by the loop), for the file tools
@@ -477,6 +505,30 @@ class DataTrail:
             log.exception("could not label given text")
             self.outside_broken.add(run)
 
+    def label_found(self, call_id: str, urls: list[str]) -> None:
+        """The result addresses a search call listed (note_found), as one label of the run: its tokens are their found_key forms. Never
+        raises: a failure only means the addresses are not found later (their reads are checked as before)."""
+        run = self.run_id()
+        try:
+            keys = frozenset(k for k in (found_key(u) for u in urls) if k)
+            if not keys:
+                return
+            lid = hashlib.blake2b(("found\0" + run + "\0" + call_id + "\0" + "\n".join(sorted(keys))).encode("utf-8", "replace"),
+                                  digest_size=16).hexdigest()
+            self.store.add(run, TrailLabel(lid, FOUND_KIND, call_id, "", "", False, False, self.clock()), Fingerprint(frozenset(), keys))
+        except Exception:  # noqa: BLE001 - not kept: a read of these addresses asks as before
+            log.exception("could not keep a search's result addresses")
+
+    def found_link(self, url: str) -> bool:
+        """`url` is, in found_key form, an address a search of this run listed. False when unsure."""
+        key = found_key(url)
+        if not key:
+            return False
+        try:
+            return any(key in fp.tokens for lb, fp in self.store.labels(self.run_id()) if lb.kind == FOUND_KIND)
+        except Exception:  # noqa: BLE001 - unsure: not found
+            return False
+
     def outside_sources(self) -> set[str]:
         """The kinds (outside_rule.SOURCE_WORDS keys) of the outside text this run has read; empty when unsure."""
         try:
@@ -540,7 +592,7 @@ class DataTrail:
         run = self.run_id()
         try:
             out = outgoing_fingerprint(text) if text.strip() else Fingerprint()
-            rows = [lb for lb, fp in self.store.labels(run) if out and is_in(fp, out)] if out else []
+            rows = [lb for lb, fp in self.store.labels(run) if lb.kind != FOUND_KIND and is_in(fp, out)] if out else []
             rows = rows[:MAX_FILE_LABELS]
             data = {"v": 1, "labels": [{"id": lb.id, "kind": lb.kind, "source_id": lb.source_id, "party": lb.party, "title": lb.title,
                                         "outside": lb.outside} for lb in rows]} if rows else None

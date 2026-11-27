@@ -10,7 +10,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performClick
@@ -42,7 +41,7 @@ import org.junit.rules.TemporaryFolder
  * one too. Screenshots in Korean, light and dark (parityShots()).
  */
 class ModelPageTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = timedComposeRule()
     @get:Rule val tmp = TemporaryFolder()
     private var mock: MockServer? = null
     private val ko = Words.of("ko")
@@ -58,6 +57,8 @@ class ModelPageTest {
             val api = app.sessions.requireApi()
             api.put<JsonElement>("/api/providers/openai/key", buildJsonObject { put("api_key", "sk-mock-0000-1234") })
             api.put<JsonElement>("/api/providers/$claude/consent", buildJsonObject { put("accepted", true); put("version", 1) })
+            // the mock refuses a changed choice that is not downloaded (PUT /api/profile 409): the fallback is downloaded first
+            api.put<JsonElement>("/api/_mock/download/$claude", buildJsonObject { put("state", "ready"); put("can_manage", true); put("product", "Claude Code") })
             val s = api.post<JsonObject>("/api/providers/$claude/login/start", buildJsonObject {})
             api.post<JsonElement>("/api/providers/$claude/login/finish", buildJsonObject {
                 put("session", s["session"]!!.jsonPrimitive.content); put("code", "MOCK-CODE")

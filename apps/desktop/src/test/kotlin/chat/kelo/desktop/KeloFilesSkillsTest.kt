@@ -6,7 +6,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performSemanticsAction
@@ -26,7 +25,7 @@ import org.junit.rules.TemporaryFolder
  * (the confirm dialog) goes back to Kelo's files and the row is gone because it was the last one.
  */
 class KeloFilesSkillsTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = timedComposeRule()
     @get:Rule val tmp = TemporaryFolder()
     private var mock: MockServer? = null
 

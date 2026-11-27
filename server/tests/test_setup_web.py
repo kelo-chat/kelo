@@ -369,7 +369,7 @@ def test_run_web_prints_the_link_opens_it_and_returns_the_wizard_code(tmp_path, 
         opened.append(uri)
         drive_url(link_in(uri.removeprefix("file://")))
 
-    code = setup_web.run_web(tmp_path / ".env", start=False, clis=["claude"], open_browser=True,
+    code = setup_web.run_web(tmp_path / ".env", start=False, open_browser=True,
                              out=printed.append, opener=opener)
     assert code == 0
     assert printed and printed[0].startswith("http://127.0.0.1:") and "#t=" in printed[0]

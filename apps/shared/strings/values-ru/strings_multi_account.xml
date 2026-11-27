@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ru text for strings_multi_account.xml (edit freely, keep the names) -->
+<resources>
+    <string name="device_add_account">Добавить другой аккаунт %1$s</string>
+    <string name="device_account_problem">Вход в этот аккаунт перестал работать. Войдите снова.</string>
+    <string name="device_sign_in_again">Войти снова</string>
+    <string name="device_disconnect_account_confirm">Отключить %1$s? Токен, сохранённый для этого аккаунта, будет стёрт.\nДоступ со стороны %2$s можно отдельно отозвать в настройках %2$s в разделе «Авторизованные приложения».</string>
+    <string name="device_other_account">Вы вошли как %1$s — это другой аккаунт, поэтому он добавлен как новый.</string>
+    <string name="device_account_renewed">%1$s уже был подключён, поэтому обновлён только вход.</string>
+</resources>

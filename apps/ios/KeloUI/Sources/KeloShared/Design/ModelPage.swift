@@ -22,6 +22,7 @@ public struct ModelPage: View {
     @State private var editingName = false
     @State private var renameInput = ""
     @State private var confirmDeleteEndpoint = false
+    @State private var deletingDownload: ModelProvider?
 
     public init(api: KeloApi, cache: ScreenCache, prefs: Prefs, host: any ProfileHost, cliProvider: String? = nil) {
         self.cliProvider = cliProvider
@@ -90,7 +91,7 @@ public struct ModelPage: View {
                 }
                 ChatsGoLine(provider: provider, company: current?.company)
                 if let cur = current {
-                    if let cli = cur.cli { cliBox(cli, cur) }
+                    if let d = cur.download { downloadBox(d, cur, cli: cur.cli) } else if let cli = cur.cli { cliBox(cli, cur) }
                     if SignInRules.offered(signin: cur.signin, signedIn: cur.signedIn) {
                         KeyBox(first: cur.cli == nil) {
                             SignInBox(provider: cur, api: vm.api, gate: gate) { vm.signedIn() }
@@ -132,6 +133,10 @@ public struct ModelPage: View {
                             groupLabel: L(R.string.model_picker_unofficial)) { picked in
                     vm.pickFallback(picked)
                 }
+                if let fp = providers.first(where: { $0.name == fb.provider }), let d = fp.download,
+                   CliDownloadRules.pickedBoxShown(shownBefore: [provider], picked: fb.provider) {
+                    downloadBox(d, fp, cli: nil)
+                }
                 if !fb.provider.isEmpty {
                     modelPicker(provider: fb.provider, list: vm.fbModels, loading: vm.fbLoading, value: Binding(get: { vm.fb.model }, set: { vm.setFbModel($0) }),
                                 custom: Binding(get: { vm.fbCustom }, set: { vm.setFbCustom($0) }))
@@ -143,6 +148,10 @@ public struct ModelPage: View {
                 SelectField(title: L(R.string.model_background_title), options: backgroundOptions(), selected: bg.provider,
                             groupLabel: L(R.string.model_picker_unofficial)) { picked in
                     vm.pickBackground(picked)
+                }
+                if let bp = providers.first(where: { $0.name == bg.provider }), let d = bp.download,
+                   CliDownloadRules.pickedBoxShown(shownBefore: [provider, fb.provider], picked: bg.provider) {
+                    downloadBox(d, bp, cli: nil)
                 }
                 if !bg.provider.isEmpty {
                     modelPicker(provider: bg.provider, list: vm.bgModels, loading: vm.bgLoading, value: Binding(get: { vm.bg.model }, set: { vm.setBgModel($0) }),
@@ -157,6 +166,7 @@ public struct ModelPage: View {
             }
         }
         .task { await vm.start() }
+        .onDisappear { vm.leave() }   // the page is gone: its download follow stops (review fix 1)
         .onChange(of: vm.savedTick) { _, _ in dismiss() }   // saved: back to 마이
         .onChange(of: vm.provider) { _, _ in urlInput = ""; editingUrl = false; editingName = false; confirmDeleteEndpoint = false }   // another service: its own address field starts empty
         .keloSheet(isPresented: Binding(get: { gate.asking != nil }, set: { if !$0 && gate.asking != nil { gate.decline() } })) {
@@ -166,6 +176,28 @@ public struct ModelPage: View {
                isPresented: Binding(get: { vm.askInstall != nil }, set: { if !$0 { vm.clearAskInstall() } })) {
             Button(L(R.string.model_cli_install)) { if let p = vm.askInstall { vm.install(p) } }
             Button(L(R.string.cancel), role: .cancel) {}
+        }
+        .background {
+            // the download confirm: its own alert host, so it does not replace the install alert above
+            Color.clear.alert(vm.askDownload.map { L(R.string.cli_download_title, $0.displayName) } ?? "",
+                              isPresented: Binding(get: { vm.downloadConfirmReady }, set: { if !$0 { vm.clearAskDownload() } })) {
+                Button(L(CliRestartRules.anyway(vm.downloads.work?.look ?? .notAsked) ? R.string.cli_download_yes_anyway : R.string.cli_download_yes)) {
+                    if let p = vm.askDownload { vm.startDownload(p) }
+                }
+                Button(L(R.string.cancel), role: .cancel) {}
+            } message: {
+                Text(downloadConfirmText(vm.askDownload, vm.downloads.work?.look ?? .notAsked))
+            }
+        }
+        .keloSheet(isPresented: Binding(get: { deletingDownload != nil }, set: { if !$0 { deletingDownload = nil } })) {
+            if let p = deletingDownload {
+                CliDeleteSheet(name: p.displayName) { withLogin in
+                    vm.deleteDownload(p, withLogin: withLogin)
+                    deletingDownload = nil
+                } onCancel: {
+                    deletingDownload = nil
+                }
+            }
         }
         .keloConfirm(L(R.string.model_key_delete_confirm), isPresented: $confirmRemoveKey, yes: L(R.string.delete)) { vm.removeKey() }
         .keloConfirm(L(R.string.endpoint_delete_confirm, current?.displayName ?? ""), isPresented: $confirmDeleteEndpoint, yes: L(R.string.delete)) {
@@ -250,18 +282,29 @@ public struct ModelPage: View {
     }
 
     @ViewBuilder private func cliBox(_ cli: CliStatus, _ p: ModelProvider, signInHere: Bool = true) -> some View {
-        KeyBox {
-            let state: String = {
-                if vm.installing { return L(R.string.model_cli_installing) }
-                if !cli.installed { return L(cli.remote ? R.string.model_cli_unreachable : R.string.model_cli_not_installed) }
-                if cli.loggedIn == false { return L(R.string.model_cli_login_needed) }
-                if cli.loggedIn == true { return L(cli.remote ? R.string.model_cli_ok_remote : R.string.model_cli_ok_local) }
-                return L(R.string.model_cli_ok_unknown)
-            }()
-            MutedText(state, small: true)
-            if !cli.installed && cli.installable && !vm.installing { SecondaryButton(L(R.string.model_cli_install)) { vm.install(p) } }
+        KeyBox { cliContents(cli, p, signInHere: signInHere) }
+    }
+
+    /// `install`: the install button is offered (the download box's ready state does not offer it, as Kotlin).
+    @ViewBuilder private func cliContents(_ cli: CliStatus, _ p: ModelProvider, signInHere: Bool = true, install: Bool = true) -> some View {
+        // a sidecar that does not answer: its one hint alone (the hint says why), not with the "not answering" line too
+        let hintOnly = !vm.installing && CliDownloadRules.hintOnly(cli)
+        Group {
+            if hintOnly {
+                MutedText(cli.hint, small: true)
+            } else {
+                let state: String = {
+                    if vm.installing { return L(R.string.model_cli_installing) }
+                    if !cli.installed { return L(cli.remote ? R.string.model_cli_unreachable : R.string.model_cli_not_installed) }
+                    if cli.loggedIn == false { return L(R.string.model_cli_login_needed) }
+                    if cli.loggedIn == true { return L(cli.remote ? R.string.model_cli_ok_remote : R.string.model_cli_ok_local) }
+                    return L(R.string.model_cli_ok_unknown)
+                }()
+                MutedText(state, small: true)
+            }
+            if install && !hintOnly && !cli.installed && cli.installable && !vm.installing { SecondaryButton(L(R.string.model_cli_install)) { vm.install(p) } }
             let signInBelow = signInHere && p.signin && cli.installed && cli.loggedIn != true
-            if (!cli.installed || cli.loggedIn != true) && !vm.installing && !cli.hint.isEmpty && !signInBelow { MutedText(cli.hint, small: true) }
+            if !hintOnly && (!cli.installed || cli.loggedIn != true) && !vm.installing && !cli.hint.isEmpty && !signInBelow { MutedText(cli.hint, small: true) }
             if cli.installed {
                 let parts = [cli.version.flatMap { $0.isEmpty ? nil : L(R.string.model_cli_version, $0) },
                              cli.latestVersion.flatMap { cli.updateAvailable && !$0.isEmpty ? L(R.string.model_cli_update_available, $0) : nil },
@@ -280,6 +323,53 @@ public struct ModelPage: View {
             }
             if !vm.installMsg.isEmpty { MutedText(vm.installMsg, small: true) }
         }
+    }
+
+    /// Claude / Antigravity on the server: the CLI's own lines (main only, when it has one) and the download box, in one box.
+    @ViewBuilder private func downloadBox(_ d: CliDownload, _ p: ModelProvider, cli: CliStatus?) -> some View {
+        KeyBox {
+            if let cli, d.state == "ready" || d.state == "local" { cliContents(cli, p, install: d.state == "local") }
+            CliDownloadBox(download: d, displayName: p.displayName, now: vm.downloads.now, error: vm.downloads.text(for: p.name)) {
+                vm.askToDownload(p)
+            } onCancel: {
+                vm.cancelDownload(p)
+            } onDelete: {
+                deletingDownload = p
+            }
+        }
+    }
+
+    /// The confirm's words: the title, what happens, the last measured size and time when this server has them, then the restart
+    /// notice with the running work (or that it could not be read) when this download restarts the server.
+    private func downloadConfirmText(_ p: ModelProvider?, _ look: WorkLook) -> String {
+        guard let p else { return "" }
+        var lines = [L(R.string.cli_download_body, p.displayName)]
+        for line in p.download.map(CliDownloadRules.confirmLines) ?? [] {
+            switch line {
+            case .size(let bytes): lines.append(L(R.string.cli_download_last_size, ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)))
+            case .time(let seconds):
+                let m = CliDownloadRules.confirmMinutes(seconds)
+                lines.append(L(R.string.cli_download_last_time, P(R.plurals.cli_download_minutes, m, m)))
+            }
+        }
+        switch look {
+        case .notAsked: break
+        case .unknown:
+            lines.append(L(R.string.cli_download_restart_note))
+            lines.append(L(R.string.cli_download_work_unknown))
+        case .loaded(let items):
+            lines.append(L(R.string.cli_download_restart_note))
+            if !items.isEmpty {
+                let rows = items.map { item -> String in
+                    let kind = CliRestartRules.kindKey(item.kind).map { L($0) }
+                    let state = CliRestartRules.stateKey(item.state).map { L($0, MyFormat.monthDayTime(item.at ?? 0)) }
+                    return CliRestartRules.line(kind: kind, item: item, state: state)
+                }
+                lines.append(([L(R.string.cli_download_work_title)] + rows).joined(separator: "\n"))
+                lines.append(L(R.string.cli_download_work_after))
+            }
+        }
+        return lines.joined(separator: "\n\n")
     }
 
     @ViewBuilder private func urlBox(_ cur: ModelProvider) -> some View {

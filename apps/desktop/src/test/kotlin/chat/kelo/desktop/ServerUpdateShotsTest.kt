@@ -4,12 +4,10 @@ import chat.kelo.app.res.*
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import chat.kelo.desktop.ui.KeloFrame
 import org.junit.After
@@ -26,7 +24,7 @@ import java.net.URI
  * Also checks that an older server (404) and another device (403) show no row and no card.
  */
 class ServerUpdateShotsTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = timedComposeRule()
     @get:Rule val tmp = TemporaryFolder()
     private val mocks = mutableListOf<MockServer>()
     private val start = androidx.compose.runtime.mutableStateOf<String?>(null)
@@ -126,7 +124,7 @@ class ServerUpdateShotsTest {
                 scenario(server, "rolled_back")
                 ui.waitText(s.get(Res.string.server_update_rolled_back, "0.9.0"), timeout = 20_000)
                 ui.waitText(s.get(Res.string.server_update_data_restored))
-                compose.onAllNodesWithText(s.get(Res.string.server_update_data_restored)).onFirst().performScrollTo()
+                ui.scrollTo(compose.onAllNodesWithText(s.get(Res.string.server_update_data_restored)).onFirst())
                 ui.shot("server-update-result-$tag$lang-$theme")
                 back()
                 ui.waitText(s.get(Res.string.server_update_card_rolled_back), timeout = 15_000)

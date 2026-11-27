@@ -13,7 +13,6 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.performSemanticsAction
 import chat.kelo.desktop.core.AppContainer
 import chat.kelo.app.my.OperatorPage
@@ -35,7 +34,7 @@ import org.junit.rules.TemporaryFolder
  * animation would never end).
  */
 class OpsPagesTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = timedComposeRule()
     @get:Rule val tmp = TemporaryFolder()
     private var mock: MockServer? = null
     private val ko = Words.of("ko")

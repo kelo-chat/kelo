@@ -31,7 +31,8 @@ from ..providers import refused as refused_fields
 from ..api.provider_policy import CONSENT_VERSION, UNOFFICIAL
 from ..server import CLI_UPDATE_NOTE_DAYS
 from ..keyring_client import PLACEHOLDER, KeyringError, KeyringTransport, host_entry
-from .. import balances
+from ..cli_downloads import SIDECARS
+from .. import balances, review
 from fastapi import APIRouter
 from .context import AppContext
 
@@ -145,8 +146,23 @@ def router(ctx: AppContext) -> APIRouter:
                 cli = {**cli, **cli_release(p.name, cli)}
                 # the app's 업데이트 button: an owner sign-in and a sidecar that can update itself (POST .../cli/update)
                 cli["updatable"] = bool(owner and cli.get("remote") and cli.get("self_update") and cli.get("installed"))
+                if cli.get("remote"):   # the hint is said only when it is true for this device: not updatable from the app here
+                    cli["update_hint"] = (cli_remote.say(cli_remote.NO_APP_UPDATE, p.name)
+                                          if cli.get("installed") and not cli["updatable"] else "")
+
+            dl_view = None
+            if p.name in SIDECARS:
+                cd = getattr(ctx, "cli_downloads", None) or getattr(request.app.state, "cli_downloads", None)
+                if cd is not None:
+                    dl_view = await cd.view(p.name, owner=owner, cli=cli)
+                    # the released apps show cli.hint under their status line: the download state's own sentence (one set)
+                    why = await cd.unready_text(p.name, cli=cli, view=dl_view)
+                    if why and cli is not None:
+                        cli["hint"] = why
+
             out.append({
                 "cli": cli,
+                **({"download": dl_view} if dl_view is not None else {}),
                 "name": f.name, "display_name": disp_name, "supported": True,
                 "user_endpoint": is_user,
                 "oauth": p.name in logins, "logged_in": logins.get(p.name, {}).get("logged_in"),
@@ -209,12 +225,15 @@ def router(ctx: AppContext) -> APIRouter:
                 rec = {"version": latest, "since": now, "noted": False}
                 store.set_meta(key, json.dumps(rec))
             if not rec.get("noted") and now - float(rec.get("since") or now) >= CLI_UPDATE_NOTE_DAYS * 86400:
-                product = cli_product[name]
-                activity.notify("cli_update", i18n.t("A newer {cli} is out", cli=product),
-                                i18n.t("{cli} {installed} is installed and {latest} is out. To update: {how}", cli=product,
-                                       installed=releases.version_of(st.get("version")) or "?", latest=latest,
-                                       how=i18n.t("My → Model → Update") if st.get("self_update")
-                                       else st.get("update_hint") or "assistant update"), provider=name)
+                display = cli_remote.display_name(name)
+                cd = getattr(ctx, "cli_downloads", None)
+                again = bool(st.get("remote")) and cd is not None and await cd.downloadable_here()
+                body = (cli_remote.NEWER_IN_APP if st.get("self_update")   # the runner updates itself: My -> Model -> Update
+                        else cli_remote.NEWER_DOWNLOAD_AGAIN if again         # a runner built before that: download it again in the app
+                        else cli_remote.NEWER_ON_COMPUTER)  # a native server, or a copy the app cannot download on: on its computer
+                activity.notify("cli_update", i18n.t("A newer {cli} is out", cli=display),
+                                i18n.t(body, name=display, installed=releases.version_of(st.get("version")) or "?", latest=latest),
+                                provider=name)
                 store.set_meta(key, json.dumps({**rec, "noted": True}))
                 sent.append(name)
         return sent
@@ -597,6 +616,13 @@ def router(ctx: AppContext) -> APIRouter:
     def signin_error(e: ProviderError) -> HTTPException:
         return HTTPException(e.status if isinstance(e.status, int) and 400 <= e.status < 600 else 502, str(e))
 
+    async def unreachable_error(e: cli_remote.SidecarUnreachable) -> HTTPException:
+        """Claude / Antigravity did not answer a sign-in call: the download state's sentence (not on the server yet, not addable
+        here, or not answering), the same as the list and the chat say."""
+        cd = getattr(ctx, "cli_downloads", None)
+        why = await cd.unready_text(e.provider) if cd is not None else None
+        return HTTPException(e.status if isinstance(e.status, int) else 503, why or str(e))
+
     async def after_signin(name: str, res: dict[str, Any]) -> dict[str, Any]:
         if res.get("state") == "done":
             forget(name)
@@ -612,7 +638,7 @@ def router(ctx: AppContext) -> APIRouter:
     async def start_login(name: str, body: LoginStartIn | None = None) -> dict[str, Any]:
         prov = signin_provider(name)
         if not unofficial_shown(prov.name):
-            raise HTTPException(403, "Subscription sign-ins are off on this server. The owner can turn it on with `assistant enable oauth`.")
+            raise HTTPException(403, review.UNOFFICIAL_OFF if settings.review_mode else "Subscription models are not offered on this server")
         if consent_of(prov.name) is None:
             raise HTTPException(428, f"consent_required:{prov.name}")
         if prov.name in (cli_manage.CLAUDE, cli_manage.AGY):
@@ -624,6 +650,8 @@ def router(ctx: AppContext) -> APIRouter:
             raise HTTPException(409, "already_signed_in: " + i18n.t("Already signed in. Sign out first to use another account"))
         try:
             return await signins.start(prov.name, region=(body.region if body else "global"))
+        except cli_remote.SidecarUnreachable as e:
+            raise await unreachable_error(e) from None
         except ProviderError as e:
             raise signin_error(e) from None
 

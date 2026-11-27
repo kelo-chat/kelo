@@ -263,6 +263,9 @@ internal class ChatCardActions(private val host: ChatHost, private val sync: Cha
     /** The user finished or closed a secure / connect card in the chat: it folds into one line. */
     fun settleCard(key: String, state: CardState) = host.state.update { it.copy(items = ChatReducer.settleCard(it.items, key, state)) }
 
+    /** The connect card [key]'s own sign-in added an account: its "tell the agent" step stays (kept with the card). */
+    fun connectSignedIn(key: String) = host.state.update { it.copy(items = ChatReducer.connectSignedIn(it.items, key)) }
+
     /** The in-chat address form [formId] was answered, cancelled or found gone here: its card folds into one line. */
     fun shippingAnswered(formId: String, outcome: ShippingOutcome) {
         host.state.update {

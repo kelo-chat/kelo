@@ -87,9 +87,16 @@ def _disk_free(path: Path) -> int | None:
         return None
 
 
+def say(line: str) -> None:
+    """How the commands print their own lines (the default Instances.out): flushed at once. When stdout is a file or a pipe
+    (`assistant update > update.log`) Python holds printed lines in a buffer, while the docker commands they run write straight to
+    the same file, so without the flush every line of ours landed after all of docker's output."""
+    print(line, flush=True)
+
+
 class Instances:
     def __init__(self, root: str | Path, *, run: Callable[..., Any] = subprocess.run,
-                 port_free: Callable[[int], bool] = _port_free, out: Callable[[str], None] = print, main_env: Path | None = None,
+                 port_free: Callable[[int], bool] = _port_free, out: Callable[[str], None] = say, main_env: Path | None = None,
                  disk_free: Callable[[Path], int | None] = _disk_free):
         self.root = Path(root).resolve()
         self.main_env = main_env
@@ -199,7 +206,7 @@ class Instances:
                 self.out(f"Building the image {image} once (all copies share it)...")
                 self.run(["docker", "compose", "-f", str(self.root / "compose.yml"), "build", service], cwd=self.root, check=True)
 
-    def start(self, name: str | None = None, *, build_if_missing: bool = True) -> Instance:
+    def start(self, name: str | None = None, *, build_if_missing: bool = True, remove_orphans: bool = False) -> Instance:
         inst = self.load(name)
         if build_if_missing:
             self.ensure_image()
@@ -221,7 +228,8 @@ class Instances:
             only = [s for s in (r.stdout or "").split() if s not in self.skip_services]
             if r.returncode != 0 or not only:
                 raise InstanceError(f"could not list the services of {inst.name} (docker compose config failed)")
-        self.run(self.compose(inst, "up", "-d", "--no-build", *only), cwd=self.root, check=True, env=self.compose_env(inst))
+        orphans = ["--remove-orphans"] if remove_orphans else []     # rollback paths only: a service the restored file does not define goes
+        self.run(self.compose(inst, "up", "-d", "--no-build", *orphans, *only), cwd=self.root, check=True, env=self.compose_env(inst))
         return inst
 
     def set_site_only(self, name: str, on: bool) -> Instance:

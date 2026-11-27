@@ -7,7 +7,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -27,7 +26,7 @@ import java.net.URI
  * clicking 공손 / Polite saves it back (PUT /api/profile). Screenshots tone-<lang>-narrow-<state>.png go to $KELO_SHOTS or build/parity.
  */
 class ToneShotsTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = timedComposeRule()
     @get:Rule val tmp = TemporaryFolder()
     private var mock: MockServer? = null
     private val start = androidx.compose.runtime.mutableStateOf<String?>(null)

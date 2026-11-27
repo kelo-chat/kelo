@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Several accounts of one code-connected service (Microsoft): connectors/DeviceConnect.kt, iOS DeviceConnectPanel.swift.
+         %1$s in device_add_account = the service name; in device_disconnect_account_confirm %1$s = the account's address,
+         %2$s = the service name; in device_other_account / device_account_renewed %1$s = the address signed in with. -->
+    <string name="device_add_account">Add another %1$s account</string>
+    <string name="device_account_problem">This account\'s sign-in has stopped working. Please sign in again.</string>
+    <string name="device_sign_in_again">Sign in again</string>
+    <string name="device_disconnect_account_confirm">Disconnect %1$s? The token saved for this account will be erased.\nYou can remove access on the %2$s side separately under “Authorized apps” in your %2$s settings.</string>
+    <string name="device_other_account">You signed in as %1$s, a different account, so it was added as a new account.</string>
+    <string name="device_account_renewed">%1$s was already connected, so only its sign-in was renewed.</string>
+</resources>

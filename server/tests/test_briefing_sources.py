@@ -62,7 +62,12 @@ class FakeOutlook:
     def connected(self) -> bool:
         return self.rows is not None
 
-    async def between(self, start: datetime, end: datetime, *, all_day: bool = False, tool: str = "", **_: Any) -> list[dict[str, Any]]:
+    def accounts(self) -> list[dict[str, str]]:   # one Outlook calendar, the first Microsoft account (microsoft_calendar.accounts)
+        return [{"item": "microsoft-api", "address": "work@corp.test"}] if self.rows is not None else []
+
+    async def between(self, start: datetime, end: datetime, *, item: str, all_day: bool = False, tool: str = "", **_: Any) -> list[dict[str, Any]]:
+        if item not in {a["item"] for a in self.accounts()}:   # an account that is not connected has no events
+            return []
         return [{"id": "outlook:" + r["title"], "title": r["title"], "start": r["at"], "where": "", "all_day": bool(r.get("all_day")),
                  "notes": r.get("notes", ""), **({"day": r["day"]} if r.get("day") else {})}
                 for r in self.rows or [] if (all_day or not r.get("all_day")) and start.timestamp() <= r["at"] < end.timestamp()]
@@ -439,7 +444,7 @@ async def test_the_chat_tool_reads_every_chosen_calendar_with_all_day_events_and
         # the same setting as the briefing: a calendar left out is not read, and is named as left out
         src.set_group("calendar", accounts={"google:google-calendar": False})
         out = await read(tool, {"start": "2026-11-10", "end": "2026-11-10"})
-        assert "Google thing" not in out and "Left out by the user's choice: Google Calendar." in out
+        assert "Google thing" not in out and "Left out by the user's choice: Google Calendar (me@gmail.test)." in out
         assert "Dentist" in (await read(tool, {"start": "2026-11-10", "end": "2026-11-11", "query": "dent"})) and \
             "Board" not in (await read(tool, {"start": "2026-11-10", "end": "2026-11-11", "query": "dent"}))
         assert (await read(tool, {"start": "2026-11-12", "end": "2026-11-10"})).startswith("error:")
@@ -506,10 +511,11 @@ async def test_google_and_outlook_follow_next_pages_only_when_asked(tmp_path):
     mc.open_token, keep = no_renew, mc.open_token
     try:
         start, end = datetime(2026, 11, 9, tzinfo=SEOUL), datetime(2028, 1, 1, tzinfo=SEOUL)
-        assert [e["title"] for e in await ms.between(start, end)] == ["First page"] and len(urls) == 1
+        calendar = lambda: [u for u in urls if "calendarView" in u]  # noqa: E731 - the id fill-in's /me call is not a calendar page
+        assert [e["title"] for e in await ms.between(start, end, item="microsoft-api")] == ["First page"] and len(calendar()) == 1
         urls.clear()
-        assert [e["title"] for e in await ms.between(start, end, pages=8)] == ["First page", "Second page"] and len(urls) == 2
-        assert "%24top=250" in urls[0]
+        assert [e["title"] for e in await ms.between(start, end, item="microsoft-api", pages=8)] == ["First page", "Second page"] and len(calendar()) == 2
+        assert "%24top=250" in calendar()[0]
     finally:
         mc.open_token = keep
 

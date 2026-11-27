@@ -4,12 +4,10 @@ import chat.kelo.app.res.*
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import chat.kelo.app.my.UsageLogic
 import chat.kelo.desktop.ui.KeloFrame
@@ -23,7 +21,7 @@ import org.junit.rules.TemporaryFolder
  * background work model row, against tools/mock_server.py.
  */
 class UsageJobsShotsTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = timedComposeRule()
     @get:Rule val tmp = TemporaryFolder()
     private val mocks = mutableListOf<MockServer>()
     private val start = androidx.compose.runtime.mutableStateOf<String?>(null)
@@ -63,7 +61,7 @@ class UsageJobsShotsTest {
                 ui.waitText(bigNumber, timeout = 15_000)
                 ui.waitText(caption)
                 ui.waitText(legendModel)
-                compose.onAllNodesWithText(bigNumber).onFirst().performScrollTo()
+                ui.scrollTo(compose.onAllNodesWithText(bigNumber).onFirst())
                 ui.shot("usage-by-model-$tag$lang-$theme")
                 compose.onAllNodesWithContentDescription(s.get(Res.string.back))[0].performClick()
                 ui.waitText(s.get(Res.string.my_section_account))
@@ -71,7 +69,7 @@ class UsageJobsShotsTest {
                 ui.settle()
                 ui.waitText(s.get(Res.string.model_background_title), timeout = 15_000)
                 ui.waitText(s.get(Res.string.model_background_same))
-                compose.onAllNodesWithText(s.get(Res.string.model_background_title)).onFirst().performScrollTo()
+                ui.scrollTo(compose.onAllNodesWithText(s.get(Res.string.model_background_title)).onFirst())
                 ui.shot("model-background-$tag$lang-$theme")
                 compose.onAllNodesWithContentDescription(s.get(Res.string.back))[0].performClick()
                 ui.waitText(s.get(Res.string.my_section_account))

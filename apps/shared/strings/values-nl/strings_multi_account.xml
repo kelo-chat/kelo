@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- nl text for strings_multi_account.xml (edit freely, keep the names) -->
+<resources>
+    <string name="device_add_account">Ander %1$s-account toevoegen</string>
+    <string name="device_account_problem">De aanmelding van dit account werkt niet meer. Meld je opnieuw aan.</string>
+    <string name="device_sign_in_again">Opnieuw aanmelden</string>
+    <string name="device_disconnect_account_confirm">%1$s ontkoppelen? De token die voor dit account is opgeslagen wordt gewist.\nToegang aan de kant van %2$s kun je apart intrekken onder “Geautoriseerde apps” in je instellingen van %2$s.</string>
+    <string name="device_other_account">Je hebt je aangemeld als %1$s, een ander account, dus het is als nieuw account toegevoegd.</string>
+    <string name="device_account_renewed">%1$s was al gekoppeld, dus alleen de aanmelding is vernieuwd.</string>
+</resources>

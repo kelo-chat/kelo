@@ -109,7 +109,7 @@ Refs live until the next `android_look`; a tap on a stale ref is refused with "l
 | `android_look` | `image?` | the screen as above (+ the screenshot for a model that sees images) |
 | `android_tap` | `ref` or `x, y` | taps the item's centre |
 | `android_type` | `ref?`, `text`, `submit?` | taps the field first when `ref` is given, then types |
-| `android_swipe` | `direction` up/down/left/right or coordinates | scrolls |
+| `android_swipe` | `direction` up/down/left/right or coordinates | scrolls; a few pixels is a tap (judged as one); a swipe from a tappable control outside a scrolling node is judged as that control's tap (docs/click-judge.md 4b) |
 | `android_key` | `key` | back, home, enter, recent |
 | `android_open` | `app` (package or label) | opens an app |
 | `android_apps` | | lists launchable apps |

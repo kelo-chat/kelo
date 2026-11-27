@@ -390,4 +390,7 @@ async def test_cli_status_says_when_a_newer_cli_is_out_and_the_owner_hears_once_
         notes = (await c.get("/api/notifications")).json()["items"]
         assert [n["type"] for n in notes] == ["cli_update"]
         assert notes[0]["provider"] == cli_manage.CLAUDE       # the apps open My → Model at this CLI's box
-        assert "2.1.319" in notes[0]["body"] and "assistant update" in notes[0]["body"] and "Claude Code" in notes[0]["title"]
+        # a native server (no runner): it says where it is updated, never a command (card 2 review 4)
+        assert notes[0]["title"] == "A newer Claude is out"
+        assert notes[0]["body"] == ("Claude 2.1.300 is on your Kelo server and 2.1.319 is out. It is updated on the computer the Kelo "
+                                    "server is installed on.")

@@ -229,6 +229,22 @@ private func cred(_ name: String, hasSecret: Bool = true, kind: String = "", las
         #expect(DevicePanelStep.of(provider: connected, flow: flow("connected"), byCode: false, editingClientId: false) == .connected)
         #expect(DevicePanelStep.of(provider: connected, flow: flow("pending"), byCode: false, editingClientId: false) == .waitingForCode)
     }
+
+    @Test func addingAnotherAccountOpensTheCodeFormAlthoughOneIsConnected() {
+        let ms = OAuthProvider(id: "microsoft", hasClientId: true, connected: true, multi: true,
+                               accounts: [OAuthAccount(item: "microsoft-api", address: "a@x.test")])
+        #expect(DevicePanelStep.of(provider: ms, flow: nil, byCode: false, editingClientId: false) == .connected)
+        #expect(DevicePanelStep.of(provider: ms, flow: nil, byCode: false, editingClientId: false, adding: true) == .startCode)
+        #expect(DevicePanelStep.startCode.canGoBack(ms))
+        #expect(DevicePanelStep.of(provider: ms, flow: flow("pending"), byCode: false, editingClientId: false, adding: true) == .waitingForCode)
+        #expect(!DevicePanelStep.waitingForCode.canGoBack(ms))
+        #expect(DevicePanelStep.of(provider: ms, flow: flow("connected"), byCode: false, editingClientId: false, adding: true) == .connected)
+        #expect(DevicePanelStep.of(provider: ms, flow: flow("error"), byCode: false, editingClientId: false) == .startCode)
+        // a server from before several accounts: adding means nothing, no way back is offered
+        let old = OAuthProvider(id: "microsoft", hasClientId: true, connected: true)
+        #expect(DevicePanelStep.of(provider: old, flow: nil, byCode: false, editingClientId: false, adding: true) == .connected)
+        #expect(!DevicePanelStep.startCode.canGoBack(old))
+    }
 }
 
 @Suite struct GoogleAndMailPanelTests {

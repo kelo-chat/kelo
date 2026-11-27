@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- id text for strings_cli_download.xml (generated from values/strings_cli_download.xml by tools/strings_sync.py; edit freely, keep the names) -->
+<resources>
+    <string name="cli_download_title">Unduh %1$s?</string>
+    <string name="cli_download_body">%1$s akan diunduh ke server Kelo Anda. Setelah unduhan selesai, masuk sekali untuk menggunakannya.</string>
+    <string name="cli_download_last_size">Ukuran terakhir di server ini: %1$s</string>
+    <string name="cli_download_last_time">Terakhir kali butuh %1$s</string>
+    <plurals name="cli_download_minutes">
+        <item quantity="other">%d menit</item>
+    </plurals>
+    <string name="cli_download_yes">Unduh</string>
+    <string name="cli_download_button">Unduh</string>
+    <string name="cli_download_step_preparing">Menyiapkan…</string>
+    <string name="cli_download_step_building">Mengunduh…</string>
+    <string name="cli_download_step_starting">Memulai…</string>
+    <string name="cli_download_elapsed">Sejauh ini %1$s</string>
+    <string name="cli_download_cancel">Batalkan unduhan</string>
+    <string name="cli_download_retry">Coba lagi</string>
+    <string name="cli_download_failed">Unduhan tidak selesai.</string>
+    <string name="cli_download_cancel_late">Unduhan sudah selesai, jadi tidak dibatalkan.</string>
+    <string name="cli_download_delete">Hapus unduhan</string>
+    <string name="cli_download_removing">Menghapus…</string>
+    <string name="cli_download_delete_confirm">Hapus %1$s dari server Kelo Anda?</string>
+    <string name="cli_download_delete_login">Hapus info masuk juga</string>
+    <string name="cli_download_delete_login_kept">Info masuk Anda tetap tersimpan, sehingga langsung bisa digunakan jika diunduh lagi.</string>
+    <string name="cli_download_delete_login_gone">Anda perlu masuk lagi setelah mengunduhnya kembali.</string>
+    <string name="cli_download_delete_main">Ini model utama Anda. Pilih model utama lain terlebih dahulu.</string>
+    <string name="cli_download_restart_note">Server Kelo Anda dimulai ulang sekali di akhir unduhan ini. Chat dan data tetap ada.</string>
+    <string name="cli_download_work_title">Sedang berjalan, mulai ulang akan menghentikannya:</string>
+    <string name="cli_download_work_after">Tugas latar belakang dan jalannya otomatis akan lanjut sendiri setelahnya, balasan chat mendapat tombol Lanjutkan, dan persetujuan yang terbuka akan ditanyakan lagi.</string>
+    <string name="cli_download_work_unknown">Tidak dapat membaca apa yang sedang berjalan di server sekarang.</string>
+    <string name="cli_download_work_chat">Balasan chat</string>
+    <string name="cli_download_work_schedule">Jalan otomatis</string>
+    <string name="cli_download_work_background">Tugas latar belakang</string>
+    <string name="cli_download_work_job">Pekerjaan latar belakang</string>
+    <string name="cli_download_work_approval">Kartu persetujuan</string>
+    <string name="cli_download_work_payment">Pembayaran</string>
+    <string name="cli_download_work_running">berjalan sejak %1$s</string>
+    <string name="cli_download_work_waiting">menunggu Anda sejak %1$s</string>
+    <string name="cli_download_work_starts">mulai pukul %1$s</string>
+    <string name="cli_download_yes_anyway">Tetap unduh</string>
+    <string name="cli_download_step_restarting">Memulai ulang server Kelo…</string>
+</resources>

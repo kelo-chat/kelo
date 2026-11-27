@@ -294,10 +294,33 @@ data class ProviderDetail(
     /** Where chats go with this provider (the company), or null for the owner's own network ([chat.kelo.app.chat.AiConsent]) */
     val company: String? = null,
     @SerialName("user_endpoint") val userEndpoint: Boolean = false,
+    val download: CliDownload? = null,
 ) {
     /** The shorter form the chat's ModelPicker takes. */
-    fun asInfo() = ProviderInfo(name, displayName, configured, effortLevels, effortNote, unofficial, vendor, consent, consentVersion, signedIn, account, signin, company, userEndpoint)
+    fun asInfo() = ProviderInfo(name, displayName, configured, effortLevels, effortNote, unofficial, vendor, consent, consentVersion, signedIn, account, signin, company, userEndpoint, download = download)
 }
+
+/** Subscription models in-app download and delete (Claude, Antigravity). */
+@Serializable
+data class CliDownload(
+    val state: String = "absent",
+    val step: String? = null,
+    @SerialName("can_manage") val canManage: Boolean = false,
+    val message: String = "",
+    val error: String? = null,
+    val size: Long? = null,
+    val took: Double? = null,
+    @SerialName("started_at") val startedAt: Double? = null,
+    val product: String = "",
+    /** what a finished delete left behind, already in the server's sentence ("Deleted, but something was left behind (...)") */
+    val warning: String? = null,
+    /** the first download will restart the Kelo server once (the follow-up card p-subscription-models-in-app-restart shows it) */
+    val restart: Boolean = false,
+    /** a Cancel came after the download had finished: it stays downloaded (shown as one muted line while `ready`) */
+    @SerialName("cancel_late") val cancelLate: Boolean = false,
+    /** the last delete also removed the sign-in (read here: the server keeps it in the view, not at the top of the DELETE answer) */
+    @SerialName("login_removed") val loginRemoved: Boolean = false,
+)
 
 @Serializable
 data class CliStatus(

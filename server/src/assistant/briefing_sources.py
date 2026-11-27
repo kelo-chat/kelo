@@ -6,7 +6,7 @@ Microsoft 365 by Graph; a Nest connector that provides mail: mailboxes.py) is re
 Each account has one switch; an account connected later starts on.
 
     config  {"calendar": {"off": [...]}, "mail": {"off": [...]}}      (meta "briefing:sources")
-Account ids: calendars "phone", "google:<item>", "outlook:microsoft-api", "caldav:<item>", "nest:<package>"; mail "mail:<name>"
+Account ids: calendars "phone", "google:<item>", "outlook:<item>" (one per Microsoft account), "caldav:<item>", "nest:<package>"; mail "mail:<name>"
 (mail:mail-gmail, mail:outlook, mail:nest-<package>).
 Older servers stored {"mode": "all"|"only", "ids": [...]} per group; it is read once and saved in the new shape: an account that was
 left out ("all": in ids; "only": connected but not in ids) stays off, everything else is on.
@@ -99,6 +99,12 @@ def _default() -> dict[str, Any]:
     return {k: {"off": []} for k in KINDS}
 
 
+def _named(a: Any) -> str:
+    """A calendar as the words name it: its provider's name and its address ("Outlook Calendar (two@outlook.test)"), the address is what
+    tells two Outlook calendars apart."""
+    return t(a.name) + (f" ({a.address})" if a.address else "")
+
+
 class Sources:
     def __init__(self, store: Any, calendars: Calendars, mail: Any, clock: Callable[[], float] = time.time):
         self.store, self.calendars, self.mail, self.clock = store, calendars, mail, clock
@@ -128,7 +134,7 @@ class Sources:
             g = raw.get(k) if isinstance(raw, dict) else None
             if not isinstance(g, dict):
                 continue
-            ids = [str(i) for i in (g.get("off") if "off" in g else g.get("ids")) or [] if isinstance(i, str)][:100]
+            ids = [str(i) for i in (g.get("off") if "off" in g else g.get("ids")) or [] if isinstance(i, str)]   # no limit on the number of accounts
             if "off" in g:
                 out[k] = {"off": ids}
             elif g.get("mode") == "only":   # an older server's "only these": every account connected now and not chosen stays off
@@ -322,11 +328,11 @@ class Sources:
             if not read and not failed:
                 return ("No calendar is read: " + ("the user left every calendar out of what Kelo reads (they can change it with "
                         "briefing_sources)." if left else "none is connected. They can share the phone's calendar or connect one with connect_service."))
-            lines = ["Calendars read: " + ", ".join(f"{t(a.name)}" + (f" ({a.address})" if a.address else "") for a in read) + "."]
+            lines = ["Calendars read: " + ", ".join(_named(a) for a in read) + "."]
             if failed:
-                lines.append("Could not read now: " + ", ".join(t(a.name) for a in failed) + " (the user sees why under the briefing settings).")
+                lines.append("Could not read now: " + ", ".join(_named(a) for a in failed) + " (the user sees why under the briefing settings).")
             if left:
-                lines.append("Left out by the user's choice: " + ", ".join(t(a.name) for a in left) + ".")
+                lines.append("Left out by the user's choice: " + ", ".join(_named(a) for a in left) + ".")
             zone = getattr(tz, "key", "UTC")
             span = f"between {start.strftime('%Y-%m-%d %H:%M')} and {end.strftime('%Y-%m-%d %H:%M')} ({zone})"
             if not evs:
@@ -366,7 +372,7 @@ class Sources:
                                                       "query": {"type": "array", "items": {"type": "string"},
                                                                 "description": "words to look for; an event whose title, place or notes contains "
                                                                                "any one of them is shown (any case)"}}},
-                    calendar_events, read_only=True, untrusted=True, source="calendar", trail="calendar")
+                    calendar_events, read_only=True, untrusted=True, source="calendar", trail="calendar", fetches=True)
 
     # ------------------------------------------------------------------ the agent's tool
     def _match(self, ref: str, kind: str | None) -> list[Acct]:

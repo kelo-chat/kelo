@@ -867,7 +867,7 @@ async def test_find_login_code_split_boxes_decline_and_nothing_found():
     out, _, _ = await run_code_tool(t, {"site": "example.com"}, approve=False)
     assert "did not want" in out and page.filled == []
     out, card, _ = await run_code_tool(t, {"site": "github.com"})
-    assert out.startswith("No code found") and card is None
+    assert out.startswith("No code found") and "1 message(s) arrived" in out and "(mail-gmail)" in out and card is None
     nobox = BrowserExtras(session_for(FormPage()), mail=FakeMail([], accounts=False)).tools()
     out, _, _ = await run_code_tool({x.name: x for x in nobox}["find_login_code"], {"site": "example.com"})
     assert "No mailbox is connected" in out and "Never ask for the code in chat" in out

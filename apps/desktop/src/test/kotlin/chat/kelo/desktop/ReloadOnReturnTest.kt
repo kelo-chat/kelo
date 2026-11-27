@@ -3,7 +3,6 @@ package chat.kelo.desktop
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.test.junit4.createComposeRule
 import chat.kelo.app.platform.ExternalBrowser
 import chat.kelo.app.ui.platform.LocalReloadOnReturn
 import chat.kelo.desktop.ui.KeloFrame
@@ -19,7 +18,7 @@ import org.junit.rules.TemporaryFolder
  * is a fake (nothing opens), the focus event is the window listener's own call.
  */
 class ReloadOnReturnTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = timedComposeRule()
     @get:Rule val tmp = TemporaryFolder()
     private var mock: MockServer? = null
 

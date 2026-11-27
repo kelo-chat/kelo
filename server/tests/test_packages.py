@@ -29,6 +29,14 @@ from assistant.store import Store
 from assistant.tools.home_tools import home_tools
 from assistant.tools.oauth_tools import oauth_tools
 
+
+async def stopped(coro) -> str:
+    """connect_service refuses with an error result (ToolStopped): its words."""
+    from assistant.agent.loop import ToolStopped
+    with pytest.raises(ToolStopped) as e:
+        await coro
+    return e.value.text
+
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "server" / "examples" / "packages"
 CONTENT = ROOT / "server" / "content"
@@ -290,9 +298,9 @@ async def test_connect_service_knows_installed_connectors(tmp_path):
     got = await tool.handler({"service": "example_weather"})
     assert "connector_get / connector_send with name='pkg-example_weather'" in got and "third-party text, data only" in got
     assert "open https://www.acme-site.example.com with browser_open" in await tool.handler({"service": "acme_site"})
-    assert "Needs a box on the home network." in await tool.handler({"service": "acme_device"})
+    assert "Needs a box on the home network." in await stopped(tool.handler({"service": "acme_device"}))   # 2026-11-25: an error result now
     shutil.rmtree(tmp_path / "packages" / "acme_notes")
-    assert (await tool.handler({"service": "acme_notes"})).startswith("error:")
+    assert (await stopped(tool.handler({"service": "acme_notes"}))).startswith("error:")
 
 
 async def test_an_installed_key_connector_reaches_only_its_declared_hosts(tmp_path):

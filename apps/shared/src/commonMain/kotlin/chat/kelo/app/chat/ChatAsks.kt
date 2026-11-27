@@ -89,6 +89,9 @@ object ChatAsks {
         else -> AskEnd.DENIED
     }
 
+    /** The site a question was about, for the folded line; null when the server sent none (an older server, a grouped card). */
+    fun endedSite(a: PendingApproval): String? = a.site.trim().ifEmpty { null }
+
     /** The server's whole question for an approval card's title, or null (an older server: build it from the label). */
     fun question(ask: String): String? = ask.trim().ifEmpty { null }
 

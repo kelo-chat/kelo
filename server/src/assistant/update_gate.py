@@ -70,8 +70,9 @@ class UpdateTimes:
 
 
 class WorkGate:
-    def __init__(self, u: Any, *, yes: bool, ask: Callable[[str], str] | None, times: UpdateTimes | None = None):
+    def __init__(self, u: Any, *, yes: bool, ask: Callable[[str], str] | None, times: UpdateTimes | None = None, what: str = "update"):
         self.u, self.yes, self.ask, self.times = u, yes, ask, times
+        self.what = what                          # the word in the texts: "update" (default) or "download" (a CLI's first restart)
         self.seen: dict[str, set[str]] = {}       # copy name -> refs already shown (and answered)
 
     def read(self, inst: Instance, within: float) -> tuple[list[dict[str, Any]], str | None]:
@@ -97,6 +98,10 @@ class WorkGate:
     def first(self, insts: list[Instance], kind: str) -> bool:
         """Before anything is tagged, backed up or built. True = go on."""
         within = self.times.expected(kind) if self.times is not None else 0.0     # O1 = a: the measured time until the restart
+        return self._decide(insts, within, again=False)
+
+    def ask_once(self, insts: list[Instance], within: float) -> bool:
+        """One question before a restart the caller starts itself (the terminal download): True = go on."""
         return self._decide(insts, within, again=False)
 
     def again(self, insts: list[Instance]) -> bool:
@@ -127,8 +132,8 @@ class WorkGate:
             if lines:
                 who = self.u._who(inst)
                 who = who[:1].upper() + who[1:]
-                head = (f"Since the update began, work started on {who}:" if again
-                        else f"{who} has work that the update's restart would cut:")
+                head = (f"Since the {self.what} began, work started on {who}:" if again
+                        else f"{who} has work that the {self.what}'s restart would cut:")
                 self.u.out(head)
                 for line in lines:
                     self.u.out(line)
@@ -140,17 +145,17 @@ class WorkGate:
             self.u.out("Going on (--yes).")
             return True
         if self.ask is None:
-            self.u.out("No terminal to ask on, so the update goes on.")
+            self.u.out(f"No terminal to ask on, so the {self.what} goes on.")
             return True
         try:
-            answer = self.ask("Update anyway? [y/N]: ")
+            answer = self.ask(f"{self.what.capitalize()} anyway? [y/N]: ")
         except (EOFError, KeyboardInterrupt):      # an interrupt or a closed input at the question is a "no" (review fix 1)
             self.u.out("")
             answer = ""
         if answer.strip().lower() in ("y", "yes"):
             return True
         if not again:
-            self.u.out("Nothing was changed. Run the update again when the work is done, or add --yes to update anyway.")
+            self.u.out(f"Nothing was changed. Run the {self.what} again when the work is done, or add --yes to {self.what} anyway.")
         return False
 
     def names_shown(self, inst: Instance) -> bool:

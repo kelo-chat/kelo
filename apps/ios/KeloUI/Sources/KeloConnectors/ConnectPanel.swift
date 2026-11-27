@@ -8,10 +8,15 @@ struct ConnectPanel: View {
     let connector: ConnectorInfo
     let api: KeloApi
     let onChanged: () -> Void
+    /// The chat asked to add another account of a connected service (device panels only).
+    var addAccount = false
+    /// The device panel's own sign-in ended connected.
+    var onSignedIn: () -> Void = {}
 
     var body: some View {
         switch PanelKind.of(connector) {
-        case .device(let provider): DeviceConnectPanel(provider: provider, api: api, onChanged: onChanged)
+        case .device(let provider):
+            DeviceConnectPanel(provider: provider, api: api, onChanged: onChanged, addAccount: addAccount, onSignedIn: onSignedIn)
         case .key: KeyConnectPanel(c: connector, api: api, onChanged: onChanged)
         case .browser: BrowserConnectPanel(c: connector, api: api)
         case .mcp: McpConnectPanel(c: connector, api: api, onChanged: onChanged)

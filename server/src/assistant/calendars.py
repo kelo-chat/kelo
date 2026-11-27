@@ -285,7 +285,7 @@ def expand(texts: list[str], start: datetime, end: datetime, tz: Any) -> list[di
 # ---------------------------------------------------------------------------------------------------------------- accounts
 @dataclass(frozen=True)
 class CalAccount:
-    id: str                 # phone | google:<item> | outlook:<item> | caldav:<item>
+    id: str                 # phone | google:<item> | outlook:<item> (one per Microsoft account) | caldav:<item>
     provider: str           # phone | google | outlook | icloud | yahoo | naver | caldav
     name: str               # N_: the provider's calendar name
     address: str = ""
@@ -327,10 +327,8 @@ class Calendars:
             out.append(CalAccount("phone", "phone", PHONE_NAME))
         for a in self.google.accounts():
             out.append(CalAccount(f"google:{a['name']}", "google", GOOGLE_NAME, a.get("address", ""), a["name"]))
-        if self.outlook.connected():
-            item = self.store.credential("microsoft-api") or {}
-            label = str(item.get("label") or "")
-            out.append(CalAccount("outlook:microsoft-api", "outlook", OUTLOOK_NAME, label.split(" · ")[-1] if " · " in label else "", "microsoft-api"))
+        for a in self.outlook.accounts():   # one calendar per connected Microsoft account
+            out.append(CalAccount(f"outlook:{a['item']}", "outlook", OUTLOOK_NAME, a["address"], a["item"]))
         for a in self.mail.accounts():
             p = CALDAV.get(a["provider"])
             if p is not None and not self._is_oauth(a["name"]):
@@ -375,7 +373,7 @@ class Calendars:
                             **({"day": ev["start"].date().isoformat()} if ev["all_day"] else {}),
                             "notes": ev.get("notes", ""), "account": acct.address, "own": bool(ev.get("own"))})
         elif acct.provider == "outlook":
-            evs = await self.outlook.between(start, end, all_day=all_day, tool=tool, **({"pages": pages} if pages > 1 else {}))
+            evs = await self.outlook.between(start, end, item=acct.item, all_day=all_day, tool=tool, **({"pages": pages} if pages > 1 else {}))
         elif acct.provider == "nest":
             evs = await self.nest.events(acct.item, start, end, all_day=all_day, tz=self.tz())
         else:

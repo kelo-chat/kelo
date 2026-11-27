@@ -122,7 +122,7 @@ def route(h, method: str, path: str, q: dict, s) -> bool:
                            "## Report outline\n\n- Last quarter in short\n- Key numbers\n- Next quarter's plan\n\nSaved to `uploads/quarterly-draft.docx`.")}
         h.send_json(dict(t, answer=answer.get(tid, ""), error="", approvals=[
             {"id": "a1", "task_id": tid, "tool": "browser_click", "label": _w(s, "검색 양식 제출", "Submit a search form"), "site": "flights.example.com",
-             "decision": "allowed_once", "asked_at": NOW - 550}] if tid == 2 else []))
+             "decision": "allowed_once", "asked_at": NOW - 550}] if tid == 2 else [], reusable=(tid in (1, 4)), reusable_pending=False))
         return True
     if path == "/api/workers" and method == "GET":
         h.send_json({"items": _workers(s), "running": 1, "limit": 3})
@@ -139,7 +139,7 @@ def route(h, method: str, path: str, q: dict, s) -> bool:
             h.send_json({"detail": "not found"}, 404)
             return True
         h.send_json(dict(w, task=_w(s, "세 항공사에서 12월 20일 김포-제주 왕복 가격을 비교해 줘", "Compare round trips to Lisbon on Dec 20 on three airlines"),
-                         url="https://flights.example.com", files=[], report=None, error=None,
+                         url="https://flights.example.com", files=[], report=None, error=None, reusable=False, reusable_pending=False,
                          lines=[{"at": NOW - 480, "text": _w(s, "첫 번째 사이트 열기", "Opened the first site")},
                                 {"at": NOW - 300, "text": _w(s, "가장 싼 왕복 98,000원 확인", "Cheapest round trip $412")},
                                 {"at": NOW - 60, "text": _w(s, "두 번째 사이트에서 날짜 고르는 중", "Picking dates on the second site")}]))

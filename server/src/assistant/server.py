@@ -155,6 +155,7 @@ from .server_updates import routes as server_update_routes
 from .server_updates import run_tick as run_server_update_tick
 from .update_work import UpdateWork
 from .update_work import routes as update_work_routes
+from .cli_downloads import CliDownloads, routes as cli_download_routes
 from .notices import NoticesFeed, REFRESH_SECONDS as NOTICES_REFRESH_SECONDS, netguard_notices_fetcher
 from .compaction import (
     MIN_KEEP, NEXT_TURN_MARGIN, NO_REPLY, Compactor, ContextOverflow, est_tokens, message_tokens,
@@ -258,10 +259,11 @@ from .testers import TesterDesk
 from .packages import Registry
 from .nest import Nest
 from .custom_skills import SkillProposals, skill_tools
+from .skill_worth import RunReader, SkillWorth
 from .skill_lessons import LessonExtractor, append_note, run_steps
 from . import ai_consent, secret_guard
 from . import usage as usage_meter
-from .providers import cli_manage, releases
+from .providers import cli_manage, cli_remote, releases
 from .providers.types import TURN_NOTE as _TURN_NOTE, TURN_NOTE_END
 from .earlier_messages import earlier_messages_tool
 from .help_docs import HelpDocs
@@ -477,6 +479,9 @@ def chat_error_text(e: BaseException) -> str:
         return i18n.t(LOCKED_LINE)
     if isinstance(e, ProviderStalled):
         return i18n.t(STALLED_LINE, minutes=max(1, round(e.seconds / 60)))
+    from .providers.cli_remote import SidecarUnreachable
+    if isinstance(e, SidecarUnreachable):   # Claude / Antigravity on this server: its own plain sentence (turn_engine says more when it can)
+        return str(e)
     return i18n.t(MODEL_FAILED_LINE if isinstance(e, (ProviderError, ContextOverflow, TimeoutError)) else FAILED_LINE)
 
 
@@ -583,8 +588,11 @@ from .turn_log import INTERRUPTED, TurnLog  # noqa: E402
 #        `ask`: the card's title as a whole question in the user's language ("Sign in?" -> "로그인할까요?", tool_labels.ASKS); "" for a
 #        tool without one (build it from `label`, as before).
 #        "mail" (only a designed email_send: {"designed": true, "preview": "/api/approvals/<id>/mail-preview", "pictures", "links"}) and
-#        "lines" (To, Also to, Subject, Message: the whole plain text): the HTML itself is never in the event; the apps fetch its preview
+#        "lines" (From, To, Also to, Subject, Message: the whole plain text): the HTML itself is never in the event; the apps fetch its preview
 #        from that route (api/approvals.py). "notice_body" is never in the event (the notification's text only).
+#        "lines" of any card: every line, never cut. An app that sends `X-Kelo-App-Lines: all` gets them as they are; any other caller
+#        (the released apps keep the first four) gets the first three and the rest folded into a fourth (approval_lines.py). The same
+#        holds for GET /api/turns/{id}, its WebSocket and GET /api/approvals/pending.
 #        Also "schedule_id" (the scheduled job this run belongs to, else null) and "can_remember_schedule": the card may offer
 #        "keep allowing in this scheduled job" (remember "schedule": the same step on the same site in that job's runs; never for payments,
 #        card filling, the wallet, schedule changes or the final pay click).
@@ -694,7 +702,10 @@ from .turn_log import INTERRUPTED, TurnLog  # noqa: E402
 #   on by itself once a light check passes (resume.py). A chat turn cut off ends with a message carrying a "Continue" quick reply
 #   (replies with one question, one option): sending that option as the next message resumes the turn.
 # GET  /api/tasks?limit=50&before=<id>&source=   {"items": [Task] newest first, "unseen": n, "next_before": id|null}
-# GET  /api/tasks/{id}                           Task + {"answer", "error", "input_tokens", "output_tokens", "approvals": [Approval]}
+# GET  /api/tasks/{id}                           Task + {"answer", "error", "input_tokens", "output_tokens", "approvals": [Approval],
+#        "reusable": bool|null (Kelo judged the finished run worth keeping as a skill: the apps show "Save as skill" unless it is false;
+#        null = Kelo does not know: not judged, no model, or the one try of this server start failed; skill_worth.py),
+#        "reusable_pending": bool (that judgment is being made now: read again; false once it ended, also when it failed)}
 # POST /api/tasks/seen {"up_to": id}             {"ok", "marked", "unseen"}          POST /api/tasks/{id}/stop  {"ok"} (404 = not running)
 # GET  /api/agent/status   poll every few seconds: {"busy", "status": live line|null, "task_id", "turn_id", "title", "source",
 #        "controller": "user"|"agent", "controlled_by": device|null, "running": [{"task_id", "turn_id", "title", "status", "source",
@@ -999,6 +1010,7 @@ from .turn_log import INTERRUPTED, TurnLog  # noqa: E402
 # POST   /api/tasks/{id}/skill-draft | /api/workers/{id}/skill-draft  "save as skill" from a finished run -> 202 {"status":
 #          "drafting"}; 409 still running or already drafting; 404 unknown; 503 no model. The draft lands in the proposals; a draft
 #          that could not be written is listed for an hour in the proposals' "failed": [{"task_id"?, "worker_id"?, "reason", "at"}].
+#          Both routes work for any finished run whatever its "reusable" says (old apps show the button on every finished run).
 #   The agent's `remember` tool (memory_inbox.py) appends dated lines to memory/inbox.md; each pass files them and removes only the
 #   lines it read, after its writes. Each turn's note (after the cached prefix) carries the newest inbox lines and up to 3 matching
 #   sections of the people/memory pages and the journal (recall.py, SQLite FTS5); a section sent recently is named by path only.
@@ -1077,7 +1089,7 @@ from .turn_log import INTERRUPTED, TurnLog  # noqa: E402
 # GET  /api/workers?limit=50&status=&parent_task_id=   {"items": [Worker] newest first, "running": n, "limit": 0 (no cap on jobs at once)}
 # GET  /api/workers/{id}       Worker + {"task", "url", "files", "report": {"status", "summary", "details", "keep_tab", "at"}|null,
 #        "lines": [{"at", "text": "Opening a site · example.com"}] (last 40 steps), "segments", "input_tokens", "output_tokens", "error",
-#        "keep_tab"}   404 = no such job
+#        "keep_tab", "reusable": bool|null, "reusable_pending": bool (as on GET /api/tasks/{id}; skill_worth.py)}   404 = no such job
 # POST /api/workers/{id}/resume {"note"?}   {"ok", "worker"}: goes on from where it stopped (same transcript; same tab, or a new one told
 #        to go on from the history), with a fresh budget. 409 running, 429 too many running, 404.
 # POST /api/workers/{id}/stop               {"ok", "worker"}  (404)
@@ -1212,7 +1224,8 @@ def _short(v: Any) -> str:
 
 
 def arg_lines(args: Any) -> list[dict[str, str]]:
-    """A tool call's arguments as a few readable label/value pairs for an approval card (never raw JSON; unknown keys left out)."""
+    """A tool call's arguments as readable label/value pairs for an approval card, every labelled one (never raw JSON; unknown keys
+    left out)."""
     out: list[dict[str, str]] = []
     if not isinstance(args, dict):
         return out
@@ -1225,8 +1238,6 @@ def arg_lines(args: Any) -> list[dict[str, str]]:
             continue
         seen.add(label)
         out.append({"label": label, "value": val})
-        if len(out) >= 4:
-            break
     return out
 
 
@@ -2033,6 +2044,8 @@ def create_app(
         tools = [*tools, *journal_tools(journal)]
     if session is None:
         session = browser if browser is not None else None
+    if session is not None:
+        session.ordered_purchase = schedule_grants.ordered_purchase   # the purchase a schedule ordered pays through the payment path, no card
     hub = LiveHub(session) if session is not None else None   # live view of a tab, and the user taking it over
     if hub is not None and vnc is None and getattr(session, "cdp_host", None):
         main_screen = VncScreen(session, XScreen(session.cdp_host, VNC_PORT))   # the browser container's own X screen (a native server has none: "unavailable")
@@ -2137,7 +2150,7 @@ def create_app(
     if prompts is not None:
         prompts.marker = leak_marker.line
     privacy = PrivacyGuard(home=home, store=store, wallet=wallet, shipping=shipping,
-                           own_addresses=lambda: [a.get("address") for a in mailboxes.accounts()],   # the check before anything leaves (privacy_guard.py)
+                           own_addresses=mailboxes.own_addresses,   # the check before anything leaves (privacy_guard.py)
                            marker=leak_marker, on_leak=injection_watch.leak, owner=owner_copies, ask=judge_model.ask)
     nest.privacy_guard = privacy
 
@@ -2159,7 +2172,8 @@ def create_app(
         seen=outside_now, turn=lambda: current_turn.get() or {}, ordered_site=lambda: (o.site if (o := orders.current()) else ""),
         derive=lambda targets, text: data_trail_guard.derive(targets, text),
         given=lambda url: data_trail_guard.given_link(url),   # the precise rule: what of a step comes from outside text (data_trail.py)
-        sources=lambda: data_trail_guard.outside_sources())   # what kinds of outside text this run read: the card says so
+        sources=lambda: data_trail_guard.outside_sources(),   # what kinds of outside text this run read: the card says so
+        found=lambda url: data_trail_guard.found_link(url))   # an address a search of this run listed: reading it asks no card
 
     async def browser_step(tool: str, args: dict[str, Any]) -> tuple[str, str]:
         """(commit kind, site) of a browser click or typing step, for the privacy guard; ("", "") without a browser. A phone app's
@@ -3093,9 +3107,23 @@ def create_app(
         s = schedules.get(int(sid)) if sid.isdigit() else None
         return {"name": s["name"], "prompt": s["prompt"]} if s else None
 
+    def open_checkout_notice(row: dict[str, Any], name: str) -> None:
+        """A run nobody watches could not start its purchase because an older checkout job of the shop is open: one urgent notice per
+        job and run (once_key), naming the job, on the existing urgent path (a failed task's notice), whatever the run's summary says."""
+        from .workers import OPEN_CHECKOUT_NOTICE
+        turn = current_turn.get() or {}
+        src = str(turn.get("source") or "")
+        sid = int(src[9:]) if src.startswith("schedule:") and src[9:].isdigit() else None
+        title = f"{i18n.t('It did not work out')}: {name}" if name else i18n.t("It did not work out")
+        activity.notify("task_failed", title[:120], i18n.t(OPEN_CHECKOUT_NOTICE, job=row["id"], site=host_of(str(row.get("url") or "")))[:400],
+                        task_id=turn.get("task_id"), schedule_id=sid, urgent=True, once_key=f"checkout-open:{row['id']}:{turn.get('task_id') or ''}")
+
     workers = Workers(store, WorkerHost(
         start_turn=start_worker_turn, cancel_turn=cancel_turn, handoff=worker_handoff, emit=worker_emit, tools=lambda: tools,
         browser=session is not None, pay_split=settings.payment_specialist, phone_split=settings.phone_worker, browser_split=settings.browser_worker, tab_open=lambda k: session is not None and session.has_tab(k),
+        ordered_site=lambda url: schedule_grants.purchase_cover(host_of(url)) if schedule_grants.ordered_purchase(host_of(url)) else "",   # a schedule's ordered purchase is a checkout job from the start
+        pay_settled=lambda tab: payment_pay_ledger.attempts.settled_unpaid(tab),   # a waiting job of the same schedule that never paid is closed
+        open_checkout_notice=lambda row, name: open_checkout_notice(row, name),
         has_picture=lambda k: session is not None and (session.has_tab(k) or k in ended_tabs),
         controlled=lambda k: held_by(k) is not None, retire_tab=lambda k: retire_tab(k),
         login_saved=lambda n: transient.has(n) or bool((c := store.credential(n)) and c.get("secret")), window=worker_window,
@@ -3114,6 +3142,12 @@ def create_app(
         on_state=lambda wid: job_state_changed(wid), started_by=started_by),
         WorkerLimits(settings.worker_steps), resume_on_start=settings.worker_resume_on_start, enabled=settings.workers_on)
     workers.chat_views = chat_views   # a job's hand-off says whether its tab is shown in the chat (chat_views.py)
+    run_reader = RunReader(store, activity, turns, workers)   # what a finished run's skill draft and its worth are read from (skill_worth.py)
+    skill_worth = SkillWorth(run_reader, activity, workers, job_stream("skill_worth"), journal_model, lambda p: key_args(p),
+                             patterns=lambda: (skill_proposals.key_patterns() or ()) if skill_proposals is not None else (),
+                             enabled=lambda: skill_proposals is not None)   # "Save as skill" only on a run worth keeping (owner 2026-11-25)
+    appctx.add(run_reader=run_reader, skill_worth=skill_worth)
+    app.state.skill_worth = skill_worth   # the judgment's pending set is read by the tests (like app.state.skill_proposals)
 
     def handed_run_finished(out: dict[str, Any]) -> None:
         if out.get("planned"):
@@ -3163,13 +3197,14 @@ def create_app(
     if settings.payment_specialist and session is not None:   # a run that reaches a final checkout step hands it over by itself (tools/checkout_handover.py)
         handover_check = CheckoutHandover(
             session, workers.delegate, workers.open_checkout, order=orders.current, request=lambda: str((current_turn.get() or {}).get("request") or ""),
-            active=lambda: not ((w := current_worker.get()) and tool_roles.is_checkout(workers.job_kind(w))))
+            active=lambda: not ((w := current_worker.get()) and tool_roles.is_checkout(workers.job_kind(w))),
+            cover=schedule_grants.purchase_cover)   # the schedule permission's item in the owner's words, for the specialist
         tools = checkout_handover.wrapped(tools, handover_check)
     if session is not None:
         session.handback_listeners.append(workers.handed_back)   # the user handing a paused job's tab back lets it go on (and a chat turn that ended hears of it)
     if android_live is not None:
         android_live.handback_listeners.append(workers.handed_back)   # the same for the phone
-    app.include_router(module_router(worker_routes, workers, require_auth))
+    app.include_router(module_router(worker_routes, workers, require_auth, worth=skill_worth.for_job))
     app.state.workers = workers
 
     async def worker_limit_tick(*args: Any, **kw: Any) -> Any:
@@ -3512,6 +3547,13 @@ def create_app(
         scheduler.add_every("server_update", 300, lambda: run_server_update_tick(server_updates), needs_secrets=False)
     app.include_router(module_router(server_update_routes, server_updates, require_owner))
     app.include_router(module_router(update_work_routes, update_work, require_owner))
+    cli_downloads = CliDownloads(
+        UpdaterClient(settings.updater_url, settings.updater_token, transport=updater_transport),
+        settings, store, lambda: getattr(app.state, "cli_statuses", None), provider_key)
+    app.state.cli_downloads = cli_downloads
+    cli_remote.set_copy_check(cli_downloads.can_download_now)   # review 6: a runner too old to sign in says where it is updated on this copy
+    appctx.add(cli_downloads=cli_downloads)
+    app.include_router(module_router(cli_download_routes, cli_downloads, require_auth, require_owner))
     if notices_feed.enabled:
         scheduler.add_every("notices", NOTICES_REFRESH_SECONDS, notices_feed.refresh, needs_secrets=False)
 
@@ -4129,7 +4171,7 @@ def create_app(
     cli_statuses, cli_update_watch, prime_cli_statuses = appctx.cli_statuses, appctx.cli_update_watch, appctx.prime_cli_statuses
     device_provider = appctx.device_provider
     retire_tab, tab_sweeper = appctx.retire_tab, appctx.tab_sweeper
-    appctx.add(TurnContext=TurnContext, activity=activity, approval_site=approval_site, broker=broker, chat_images=chat_images,
+    appctx.add(TurnContext=TurnContext, activity=activity, approval_site=approval_site, android_session=android_session, broker=broker, chat_images=chat_images,
                compactor=compactor, covered_calls=covered_calls, run_progress=run_progress, deliveries=deliveries, entries=entries,
                fallback_model=fallback_model, followups=followups, goal_book=goal_book, goal_task_ids=goal_task_ids,
                goals_of_turn=goals_of_turn, grant_done_note=grant_done_note, handover_seen=handover_seen, key_args=key_args,

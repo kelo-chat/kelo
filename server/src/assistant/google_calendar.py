@@ -531,7 +531,7 @@ def calendar_tools(cal: GoogleCalendar) -> list[Tool]:
                                                                         "any one of them is shown (any case)"},
                                                "calendar": {"type": "string", "description": "only this calendar id"},
                                                "account": account}},
-             gcal_events, read_only=True, untrusted=True, source="calendar", trail="calendar"),
+             gcal_events, read_only=True, untrusted=True, source="calendar", trail="calendar", fetches=True),
         Tool("gcal_create_event", "Add an event to the user's Google Calendar. When the user asked for it in the chat it runs at once; otherwise "
              "the user approves it on a card. A date-only start is all-day; a timed event without end lasts an hour. For several changes of "
              "one request, call them together in one step: the user then sees one card.",

@@ -16,6 +16,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import chat.kelo.app.LocalAppServices
 import chat.kelo.app.res.*
+import chat.kelo.app.ui.components.ErrorText
 import chat.kelo.app.ui.components.MutedText
 import chat.kelo.app.ui.components.SkeletonLines
 import chat.kelo.app.ui.components.rememberSkeletonShown
@@ -26,30 +27,40 @@ import chat.kelo.app.ui.theme.Kelo
 
 /**
  * The right way to connect this service, whichever it is. Without [connector] it looks the service up by [id]
- * (for a card in the chat). [onNotify], when given, offers "에이전트에게 알리기" once connected. The forms' view models live as long as
- * the panel is shown.
+ * (for a card in the chat). [onNotify], when given, offers "에이전트에게 알리기" once connected. [addAccount]: the chat asked to add another
+ * account of a connected service (device panels only). The forms' view models live as long as the panel is shown.
  */
 @Composable
 fun ConnectPanel(
     id: String, connector: Connector? = null, onChanged: () -> Unit = {}, onNotify: ((String) -> Unit)? = null,
-    onPhoneCalendar: (() -> Unit)? = null, header: Boolean = false,
+    onPhoneCalendar: (() -> Unit)? = null, header: Boolean = false, addAccount: Boolean = false, signedIn: Boolean = false,
+    onSignedIn: () -> Unit = {},
 ) {
     val owner = rememberPageViewModelStoreOwner("connect-panel:$id")
     CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
-        PanelContent(id, connector, onChanged, onNotify, onPhoneCalendar, header)
+        PanelContent(id, connector, onChanged, onNotify, onPhoneCalendar, header, addAccount, signedIn, onSignedIn)
     }
 }
 
 @Composable
 private fun PanelContent(
     id: String, connector: Connector?, onChanged: () -> Unit, onNotify: ((String) -> Unit)?, onPhoneCalendar: (() -> Unit)?, header: Boolean,
+    addAccount: Boolean, signedIn: Boolean, onSignedIn: () -> Unit,
 ) {
     val sessions = LocalAppServices.current.sessions
     val lookup = viewModel(key = "lookup-$id") { ConnectPanelViewModel(sessions, id) }
     val looked by lookup.state.collectAsStateWithLifecycle()
     if (connector == null) LocalReloadOnReturn.current(id) { lookup.lookUp() }
     val c = connector ?: looked.looked
-    val placeholder = rememberSkeletonShown(c == null)
+    val placeholder = rememberSkeletonShown(c == null && !looked.missing && !looked.failed)
+    if (c == null && looked.missing) {   // an id this server does not list (a wrong id from an older server): one line, never endless lines
+        MutedText(string(Res.string.connector_unsupported_note), small = true)
+        return
+    }
+    if (c == null && looked.failed) {
+        ErrorText(string(Res.string.connect_failed), small = true)
+        return
+    }
     if (c == null || placeholder) {
         SkeletonLines(2)
         return
@@ -66,7 +77,7 @@ private fun PanelContent(
         }
     }
     when (c.connect) {
-        "device" -> DeviceConnect(c.via.ifBlank { c.id }, changed, onNotify)
+        "device" -> DeviceConnect(c.via.ifBlank { c.id }, changed, onNotify, addAccount, signedIn, onSignedIn)
         "key" -> KeyConnect(c, changed, onNotify)
         "browser" -> BrowserConnect(c, onNotify)
         "mcp" -> McpConnect(c, changed, onNotify)

@@ -66,6 +66,10 @@ data class TaskDetail(
     val answer: String = "",
     val error: String = "",
     val approvals: List<ApprovalRecord> = emptyList(),
+    /** Kelo judged this finished run worth keeping as a skill (server skill_worth.py); null = Kelo does not know (an older server, or no verdict). */
+    val reusable: Boolean? = null,
+    /** That judgment is being made now: read the page again. */
+    @SerialName("reusable_pending") val reusablePending: Boolean = false,
 ) {
     val running: Boolean get() = status == AgentTask.STATUS_RUNNING || status == AgentTask.STATUS_WAITING
 }
@@ -392,6 +396,10 @@ data class WorkerDetail(
     val report: WorkerReport? = null,
     val lines: List<WorkerLine> = emptyList(),
     val error: String? = null,
+    /** Kelo judged this finished job worth keeping as a skill (server skill_worth.py); null = Kelo does not know (an older server, or no verdict). */
+    val reusable: Boolean? = null,
+    /** That judgment is being made now: read the page again. */
+    @SerialName("reusable_pending") val reusablePending: Boolean = false,
 ) {
     fun brief() = Worker(
         id, kind, title, status, parentTaskId, taskId, null, tab, startedAt, 0.0, finishedAt, steps, maxSteps, waitingFor, login,

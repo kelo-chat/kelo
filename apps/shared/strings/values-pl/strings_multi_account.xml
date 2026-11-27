@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- pl text for strings_multi_account.xml (edit freely, keep the names) -->
+<resources>
+    <string name="device_add_account">Dodaj kolejne konto %1$s</string>
+    <string name="device_account_problem">Logowanie tego konta przestało działać. Zaloguj się ponownie.</string>
+    <string name="device_sign_in_again">Zaloguj się ponownie</string>
+    <string name="device_disconnect_account_confirm">Odłączyć %1$s? Token zapisany dla tego konta zostanie usunięty.\nDostęp po stronie %2$s możesz cofnąć osobno w sekcji „Autoryzowane aplikacje” w ustawieniach %2$s.</string>
+    <string name="device_other_account">Zalogowano się jako %1$s, czyli na inne konto, więc dodano je jako nowe konto.</string>
+    <string name="device_account_renewed">%1$s było już połączone, więc odnowiono tylko logowanie.</string>
+</resources>

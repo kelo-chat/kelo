@@ -18,8 +18,6 @@ from typing import Any
 from .activity import same_site
 from .i18n import t
 
-MAX_LINES = 4
-
 
 class RunAsks:
     def __init__(self) -> None:
@@ -49,10 +47,10 @@ def said_key(worker_id: str, task_id: int) -> str:
 
 
 def purpose_lines(why: str, lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The card's detail lines with the run's reason first."""
+    """The card's detail lines with the run's reason first (every line: approval_lines.py)."""
     if not why:
         return lines
-    return [{"label": t("Why"), "value": why}, *lines][:MAX_LINES]
+    return [{"label": t("Why"), "value": why}, *lines]
 
 
 def purpose_body(why: str, title: str, what: str) -> str:

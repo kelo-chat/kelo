@@ -9,7 +9,6 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasParent
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
@@ -38,7 +37,7 @@ import org.junit.rules.TemporaryFolder
  * schedules asks nothing. Against tools/mock_server.py (goal 1 has two schedules on). Screenshots: v18-goal-delete-ko-*.png.
  */
 class GoalDeleteTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = timedComposeRule()
     @get:Rule val tmp = TemporaryFolder()
     private var mock: MockServer? = null
     private val ko = Words.of("ko")

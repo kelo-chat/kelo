@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import chat.kelo.app.agent.FrameHeader
 import chat.kelo.app.agent.LiveCanvas
@@ -35,7 +34,7 @@ import java.io.File
  * Saved as build/parity/live-*.png or under $KELO_SHOTS.
  */
 class LiveShotsTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = timedComposeRule()
     @get:Rule val tmp = TemporaryFolder()
 
     private class FakeSource : LiveSource {

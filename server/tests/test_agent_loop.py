@@ -654,3 +654,75 @@ async def test_a_run_without_a_budget_stops_after_a_window_without_progress():
     limit = next(e for e in events if isinstance(e, StepLimit))
     assert limit.progress == 0 and isinstance(events[-1], AgentDone)
     assert any(isinstance(e, AssistantText) and "안 눌려요" in e.text for e in events)
+
+
+def held_note(fn, call_id):
+    """What the model was told for a held closing call (it reaches only the model: the app gets no event for it)."""
+    return next((m["content"] for req in fn.seen for m in req.messages if m.get("role") == "tool" and m.get("tool_call_id") == call_id), None)
+
+
+def look_tool(answer="looked", **flags):
+    async def look(args):
+        return answer
+    return Tool("look", "look", {"type": "object"}, look, read_only=True, **flags)
+
+
+async def test_a_closing_call_right_after_an_unreported_look_up_is_held_once():
+    from assistant.agent.loop import CLOSER_HELD_NOTE
+
+    fn = scripted([TextDelta("I'll check."), ToolCall("c1", "look", "{}"), Done("tool_calls")],
+                  [ToolCall("c2", "echo", '{"x":"A"}'), Done("tool_calls")],
+                  [ToolCall("c3", "echo", '{"x":"B"}'), Done("tool_calls")])
+    events = await run([echo_tool(closes_reply=True), look_tool(fetches=True)], fn)
+    results = {e.id: e for e in events if isinstance(e, ToolResult)}
+    assert held_note(fn, "c2") == CLOSER_HELD_NOTE.format(name="echo")
+    assert not any(isinstance(e, (ToolStarted, ToolResult)) and e.id == "c2" for e in events)   # the held call reaches no app
+    assert not results["c3"].is_error
+    assert len(fn.seen) == 3 and isinstance(events[-1], AgentDone)
+
+
+async def test_a_closing_call_after_words_about_the_look_up_ends_the_reply_as_before():
+    fn = scripted([TextDelta("I'll check."), ToolCall("c1", "look", "{}"), Done("tool_calls")],
+                  [TextDelta("Found it."), ToolCall("c2", "echo", '{"x":"A"}'), Done("tool_calls")])
+    events = await run([echo_tool(closes_reply=True), look_tool(fetches=True)], fn)
+    results = [e for e in events if isinstance(e, ToolResult) and e.id == "c2"]
+    assert not results[0].is_error and len(fn.seen) == 2
+
+
+async def test_a_call_that_does_not_fetch_or_no_words_yet_does_not_hold_the_closing_call():
+    fn = scripted([TextDelta("I'll check."), ToolCall("c1", "look", "{}"), Done("tool_calls")],
+                  [ToolCall("c2", "echo", '{"x":"A"}'), Done("tool_calls")])
+    events = await run([echo_tool(closes_reply=True), look_tool()], fn)     # no fetches declared
+    results = [e for e in events if isinstance(e, ToolResult) and e.id == "c2"]
+    assert not results[0].is_error and len(fn.seen) == 2
+
+    fn = scripted([ToolCall("c1", "look", "{}"), Done("tool_calls")], [ToolCall("c2", "echo", '{"x":"A"}'), Done("tool_calls")],
+                  [TextDelta("Q?"), Done("stop")])
+    events = await run([echo_tool(closes_reply=True), look_tool(fetches=True)], fn)   # fetches, but no words written yet
+    results = [e for e in events if isinstance(e, ToolResult) and e.id == "c2"]
+    assert not results[0].is_error
+
+
+async def test_a_look_up_that_failed_does_not_hold_the_closing_call():
+    async def raises(args):
+        raise RuntimeError("the service is down")
+
+    for failing in (Tool("look", "look", {"type": "object"}, raises, read_only=True, fetches=True),
+                    look_tool("error: the service is down", fetches=True)):
+        fn = scripted([TextDelta("I'll check."), ToolCall("c1", "look", "{}"), Done("tool_calls")],
+                      [ToolCall("c2", "echo", '{"x":"A"}'), Done("tool_calls")])
+        events = await run([echo_tool(closes_reply=True), failing], fn)
+        results = [e for e in events if isinstance(e, ToolResult) and e.id == "c2"]
+        assert results and not results[0].is_error and len(fn.seen) == 2
+
+
+async def test_words_then_a_new_look_up_then_a_closing_call_in_one_step_is_held():
+    from assistant.agent.loop import CLOSER_HELD_NOTE
+
+    fn = scripted([TextDelta("I'll check."), ToolCall("c1", "look", "{}"), ToolCall("c2", "echo", '{"x":"A"}'), Done("tool_calls")],
+                  [TextDelta("Found it."), ToolCall("c3", "echo", '{"x":"B"}'), Done("tool_calls")])
+    events = await run([echo_tool(closes_reply=True), look_tool(fetches=True)], fn)
+    assert held_note(fn, "c2") == CLOSER_HELD_NOTE.format(name="echo")
+    assert not any(isinstance(e, (ToolStarted, ToolResult)) and e.id == "c2" for e in events)
+    assert [e.id for e in events if isinstance(e, ToolResult)] == ["c1", "c3"]
+    assert len(fn.seen) == 2 and isinstance(events[-1], AgentDone)

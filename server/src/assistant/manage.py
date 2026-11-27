@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import socket
 import subprocess
 import sys
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -11,9 +13,6 @@ from typing import Any
 from . import connect, limits
 from .cli import CLIS, ensure_runner_token, read_env, remove_env, write_env
 from .instances import MAIN, Instance, InstanceError, Instances
-
-OAUTH_KEY = "ASSISTANT_UNOFFICIAL_PROVIDERS"   # Settings.unofficial_providers: list the subscription sign-in providers in the app
-OAUTH_WHAT = "signing in with a subscription account (Claude, Antigravity, ChatGPT/Codex, Qwen, MiniMax) instead of an API key"
 
 
 def kelo_cmd() -> str:
@@ -68,8 +67,6 @@ def run_command(args: Any, manager: Instances | None = None, ask: Callable[[str]
             _connect(m, args)
         elif args.cmd == "limits":
             _limits(m, args, ask if interactive else None)
-        elif args.cmd in ("enable", "disable"):
-            _oauth(m, args.instance, on=args.cmd == "enable", restart=not args.no_restart)
         elif args.cmd == "status":
             _status(m, args.instance)
         elif args.cmd == "phone" and getattr(args, "pcmd", "add") == "fingerprint":
@@ -196,6 +193,8 @@ def _instance(m: Instances, args: Any, ask: Callable[[str], str] | None, ui: Any
             m.out(f"{inst.name} restarted.")
         elif running:
             m.out(f"Restart it to apply: {kelo_cmd()} instance start {args.name}")
+    elif c == "cli":
+        _instance_cli(m, args, ask)
     elif c == "list":
         rows = [m.load(MAIN)] if m.env_path(MAIN).is_file() else []
         rows += [m.load(n) for n in m.names()]
@@ -212,6 +211,109 @@ def _instance(m: Instances, args: Any, ask: Callable[[str], str] | None, ui: Any
             raise InstanceError("the update did not finish; see the messages above")
     elif c == "routes":
         m.out(m.routes(args.domain, args.format).rstrip())
+
+
+def _cli_last_seconds(m: Instances, cli: str) -> float:
+    """The last measured build time of this CLI (instances/.updater/state.json, written by the updater); 0.0 when there is none."""
+    import json
+    try:
+        seconds = json.loads((m.dir / ".updater" / "state.json").read_text()).get("cli_measured", {}).get(cli, {}).get("seconds")
+    except (OSError, ValueError, AttributeError):
+        return 0.0
+    return float(seconds) if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) else 0.0
+
+
+def _instance_cli(m: Instances, args: Any, ask: Callable[[str], str] | None) -> None:
+    from .cli_images import CliImages, clear_cli_record
+    from .updater_service import HEARTBEAT
+    from .updates import UpdateError, UpdateLock, Updater, _size
+
+    inst = m.load(args.name)
+    u = Updater(m)
+    images = CliImages(m, u, wait_limit=HEARTBEAT)
+
+    reason = images.refuse(inst)
+    if reason:
+        raise InstanceError(f"cannot manage subscription CLIs for {inst.name} ({reason})")
+
+    lock = UpdateLock(m, host=socket.gethostname())
+    lock.acquire()
+    try:
+        if args.action == "download":
+            # every lookup raises LookupFailed when docker cannot answer: nothing is changed then
+            cur_state = images.state(inst, args.cli)
+            is_running = "server" in images.services_running(inst)   # the copy runs when its server runs
+            if cur_state["profile"] and cur_state["image"]:
+                if is_running and cur_state["running"]:
+                    m.out(f"{args.cli} is already downloaded and running for {inst.name}.")
+                    _clear_record(m, inst, args.cli)
+                    return
+                elif not is_running:
+                    m.out(f"{args.cli} is already downloaded for {inst.name}.")
+                    _clear_record(m, inst, args.cli)
+                    return
+
+            if is_running and images.restart_needed(inst):
+                # the first start restarts this copy's server: its work is listed and asked about, as an update's restart is
+                from .update_gate import WorkGate
+                gate = WorkGate(u, yes=args.yes, ask=ask, what="download")
+                if not gate.ask_once([inst], _cli_last_seconds(m, args.cli)):
+                    raise InstanceError("not downloaded; nothing was changed")
+
+            if not cur_state["image"]:
+                need, free = images.need(inst, args.cli)
+                if free is not None and free < need:
+                    raise InstanceError(f"not enough free disk: {_size(need)} needed, {_size(free)} free")
+                m.out(f"Building {args.cli} sidecar image...")
+                images.build(args.cli, log=m.out, cancelled=threading.Event(), inst=inst)
+
+            if is_running:
+                m.out(f"Starting {args.cli} sidecar for {inst.name}...")
+                images.turn_on(inst, args.cli, log=m.out)
+                m.out(f"{args.cli} sidecar started for {inst.name}.")
+            else:
+                ensure_runner_token(inst.env)       # the server and the sidecar both read it when the copy starts
+                existing = [p.strip() for p in read_env(inst.env, "COMPOSE_PROFILES").split(",") if p.strip()]
+                if args.cli not in existing:
+                    existing.append(args.cli)
+                write_env(inst.env, {"COMPOSE_PROFILES": ",".join(existing)})
+                m.out(f"It starts with the copy: {kelo_cmd()} instance start {inst.name}")
+            _clear_record(m, inst, args.cli)
+
+        elif args.action == "remove":
+            with_login = bool(getattr(args, "with_login", False))
+            if not getattr(args, "yes", False):
+                if ask is None:
+                    raise InstanceError("removing asks for confirmation, so it needs a terminal. Add --yes to remove without asking.")
+                m.out("A chat that is using it stops; if it is the copy's main model, choose another model in the app.")
+                prompt = (
+                    f"Delete {args.cli} from {args.name}? Its sign-in is deleted too. [y/N]: "
+                    if with_login
+                    else f"Delete {args.cli} from {args.name}? Its sign-in stays. [y/N]: "
+                )
+                ans = ask(prompt).strip().lower()
+                if ans not in ("y", "yes"):
+                    m.out("Cancelled.")
+                    return
+            else:
+                m.out("A chat that is using it stops; if it is the copy's main model, choose another model in the app.")
+
+            res = images.remove(inst, args.cli, login=with_login)
+            if res.get("warning"):
+                m.out(f"Warning: {res['warning']}")
+            m.out(f"{args.cli} removed from {args.name}.")
+            _clear_record(m, inst, args.cli)
+    except UpdateError as e:          # a failed step or a docker lookup that could not be read (LookupFailed): said, not a traceback
+        raise InstanceError(str(e)) from e
+    finally:
+        lock.release()
+
+
+def _clear_record(m: Instances, inst: Instance, cli: str) -> None:
+    """A successful terminal download or remove of the main copy: the updater's record of this CLI goes (only the main copy has one)."""
+    from .cli_images import clear_cli_record
+    if inst.name == MAIN:
+        clear_cli_record(m.dir, cli)
 
 
 def _status_lines(m: Instances, inst: Any, check: bool) -> list[str]:
@@ -333,29 +435,6 @@ def _limits(m: Instances, args: Any, ask: Callable[[str], str] | None) -> None:
         m.out("Applied (containers that changed were restarted; the data is kept).")
 
 
-def oauth_on(inst: Any) -> bool:
-    return read_env(inst.env, OAUTH_KEY).lower() not in ("", "0", "false", "no")
-
-
-def _cli_profiles_on(m: Instances, inst: Any, restart: bool) -> None:
-    """`enable oauth` also turns on the Claude and Antigravity containers (COMPOSE_PROFILES claude,agy) and starts them, because the
-    phone signs those two in through their containers and the server container cannot start containers itself. Their logins live in
-    their own volumes, so starting them changes no sign-in."""
-    profiles = [p for p in read_env(inst.env, "COMPOSE_PROFILES").split(",") if p]
-    added = [c for c in CLIS if c not in profiles]
-    created_token = ensure_runner_token(inst.env)
-    if added:
-        write_env(inst.env, {"COMPOSE_PROFILES": ",".join([*profiles, *added])})
-        m.out(f"Turned on the {' and '.join('Claude' if c == 'claude' else 'Antigravity' for c in added)} container"
-              f"{'s' if len(added) > 1 else ''} (COMPOSE_PROFILES in {inst.env}).")
-    if (added or created_token) and restart and m.running(inst.name):
-        flags = [a for c in CLIS for a in ("--profile", c)]
-        # a token made just now must reach the server too, or it cannot talk to the containers (HTTP 502 on sign-in)
-        services = [*(f"{c}-cli" for c in CLIS), *(["server"] if created_token else [])]
-        m.run(m.compose(inst, *flags, "up", "-d", "--no-deps", *services), cwd=m.root, check=True)
-        m.out("Started them (the first start builds their images; this can take a few minutes).")
-
-
 KEYGUARD_PHONE_STEP = ("Now turn it on from your phone: open Kelo on your phone, My -> Security -> Keyguard. The phone keeps the key "
                        "of your passwords, keys and cards; write down the recovery code it shows.")
 
@@ -388,40 +467,6 @@ def _keyguard_enable(m: Instances, inst: Any, *, restart: bool = True) -> None:
     m.out(KEYGUARD_PHONE_STEP)
 
 
-def _oauth(m: Instances, name: str | None, *, on: bool, restart: bool = True) -> None:
-    """`assistant enable|disable oauth`: one line in the copy's env file, then the server container is recreated to read it.
-    Enabling also turns on and starts the Claude / agy containers (the app signs them in through them); disabling leaves them as
-    they are (a sign-in in use keeps working)."""
-    inst = m.load(name)
-    who = _who(inst)
-    flag = "" if inst.is_main else f" --instance {inst.name}"
-    if on and read_env(inst.env, "ASSISTANT_REVIEW_MODE").lower() not in ("", "0", "false", "no"):
-        raise InstanceError(f"{who} is an app store review copy: subscription sign-ins stay off there (review mode). Nothing was changed.")
-    if oauth_on(inst) == on:
-        m.out(f"{OAUTH_WHAT[0].upper() + OAUTH_WHAT[1:]} is already {'on' if on else 'off'} for {who}.")
-    else:
-        if on:
-            ensure_runner_token(inst.env)   # before the server restarts, so the server and the Claude/agy containers share it
-        write_env(inst.env, {OAUTH_KEY: "1" if on else "0"})
-        m.out(f"Saved {OAUTH_KEY}={'1' if on else '0'} in {inst.env}.")
-        if not restart or not m.running(inst.name):
-            m.out("It applies the next time this copy is started.")
-        else:
-            m.run(m.compose(inst, "up", "-d", "--no-deps", "--no-build", "server"), cwd=m.root, check=True)
-            m.out("Restarted the server container to apply it (chats and data are kept).")
-    if on:
-        _cli_profiles_on(m, inst, restart)
-        m.out(f"On for {who}: the app now lists {OAUTH_WHAT}, under an \"unofficial\" divider. These vendors have not confirmed that "
-              "their subscriptions may be used from other apps, so the app asks once before each one is used.")
-        m.out("Sign in from the app: My → Model → choose one → Sign in. No terminal is needed.")
-        m.out(f"Turn it off again: assistant disable oauth{flag}")
-    else:
-        m.out(f"Off for {who}: the app no longer lists {OAUTH_WHAT}, and they cannot be newly chosen.")
-        m.out("A sign-in this copy already uses as its main or fallback model keeps working and stays listed until another model is "
-              "chosen. Existing sign-ins are not deleted.")
-        m.out(f"Turn it on again: assistant enable oauth{flag}")
-
-
 def _status(m: Instances, name: str | None) -> None:
     """`assistant status`: each copy, whether it runs, its address, and its optional settings."""
     if name:
@@ -436,6 +481,5 @@ def _status(m: Instances, name: str | None) -> None:
             m.out(f"operator site: {read_env(inst.env, 'KELO_OPERATOR_SITE_URL')} linked")
         m.out(f"{inst.name}: {state}  {inst.address}" + (f"  (via {inst.connect_mode})" if inst.connect_mode else "")
               + ("  (site only: kelo.chat and the operator's services)" if inst.site_only else ""))
-        flag = "" if inst.is_main else f" --instance {inst.name}"
-        m.out(f"  subscription sign-ins (unofficial providers): {'on' if oauth_on(inst) else 'off'}"
-              f"  [assistant {'disable' if oauth_on(inst) else 'enable'} oauth{flag}]")
+        downloaded = ", ".join(c for c in CLIS if c in read_env(inst.env, "COMPOSE_PROFILES").split(",")) or "none"
+        m.out(f"  Claude / agy downloaded: {downloaded}")

@@ -103,6 +103,13 @@ gh attestation verify kelo-0.1.N-play-release-unsigned.aab -R kelo-chat/kelo
 프로젝트 번호와 ID, 앱 ID, 클라이언트 API 키가 있어요(Google Cloud에서 이 앱만 쓸 수 있게 제한해 두세요). 서비스 계정 키나 비밀은 없고,
 푸시를 보내는 키는 운영자의 서버에만 있어요.
 
+**어느 공개 태그에 들어 있나요.** Android 0.10.1~0.10.8의 공개 태그(`android-0.10.1` … `android-0.10.8`, `release-0.10.1` …
+`release-0.10.8`)에는 이 파일이 **없어요**. 소스를 `apps/` 아래로 옮긴 뒤에도 이 파일을 남기는 `.gitignore` 줄이 옛 경로를 가리키고
+있어서, 공개 커밋에서 빠졌어요. 그래서 이 태그들을 빌드하면 푸시 알림이 없고 배포된 APK와 같지 않아요. 즉 **이 버전들은 공개 태그만으로는
+재현할 수 없어요**. **0.10.9**(`android-0.10.9`)부터는 태그에 이 파일이 들어 있고, `tools/release/public_snapshot.sh`는 공개 커밋에서
+이 파일이 빠지면 릴리스를 멈춰요. (그보다 오래된 `android-0.9.0`, `release-0.10.0` 태그에는 옮기기 전 경로
+`android/kelo/app/google-services.json`으로 들어 있어요.)
+
 **내 Firebase 프로젝트**로 빌드하려면 이 파일을 내 것으로 바꾸세요(Firebase 콘솔 → 프로젝트 설정 → Android 앱 `chat.kelo.app` →
 `google-services.json` 다운로드. 모양은 `google-services.json.example`에 있어요). 푸시 없이 빌드하려면 파일을 지우면 돼요.
 이 경우 내 빌드는 스토어 빌드와 바로 이 파일만큼 다르고, 비교에서도 그렇게 나와요.

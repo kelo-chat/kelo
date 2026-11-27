@@ -148,7 +148,11 @@ sealed interface ChatItem {
      */
     data class Secret(override val key: String, val request: chat.kelo.app.chat.vault.SecretRequest) : ChatItem
     data class Vault(override val key: String, val name: String, val state: CardState = CardState.OPEN) : ChatItem
-    data class Connect(override val key: String, val service: String, val state: CardState = CardState.OPEN) : ChatItem
+    /** [signedIn]: this card's own sign-in added an account; kept with the card (its "tell the agent" step stays, whatever the panel shows later). */
+    data class Connect(
+        override val key: String, val service: String, val state: CardState = CardState.OPEN, val addAccount: Boolean = false,
+        val signedIn: Boolean = false,
+    ) : ChatItem
     data class KeySaved(override val key: String, val name: String, val hosts: List<String>) : ChatItem
     data class Notice(override val key: String, val notice: ChatNotice) : ChatItem
     data class Error(override val key: String, val error: ChatError) : ChatItem
@@ -268,7 +272,7 @@ object ChatReducer {
                 if (ev.name == "connect_service" && !ev.isError && !ev.already) {
                     chip?.service?.let { service ->
                         supersede(next) { it is ChatItem.Connect && it.service == service }
-                        next += ChatItem.Connect(newKey(), service)
+                        next += ChatItem.Connect(newKey(), service, addAccount = ev.addAccount)
                     }
                 }
                 // a key the assistant found on a page went into the keychain: a small card says so (the value never reaches the app)
@@ -687,6 +691,10 @@ object ChatReducer {
         item.status == chat.kelo.app.followup.Followup.DROPPED -> ActionOutcome.DROPPED
         else -> ActionOutcome.RESOLVED
     }
+
+    /** The connect card [key]'s own sign-in added an account (its "tell the agent" step stays, whatever the panel shows later). */
+    fun connectSignedIn(items: List<ChatItem>, key: String): List<ChatItem> =
+        items.map { if (it is ChatItem.Connect && it.key == key) it.copy(signedIn = true) else it }
 
     /** The user finished ([CardState.DONE]) or closed ([CardState.CANCELLED]) the card [key]; only an open card changes. */
     fun settleCard(items: List<ChatItem>, key: String, state: CardState): List<ChatItem> = items.map {

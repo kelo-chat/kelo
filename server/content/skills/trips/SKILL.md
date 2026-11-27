@@ -12,7 +12,7 @@ The user wants a trip planned. You plan and prepare; money steps go through the 
 - Check MEMORY.md first for preferences you already know (food, hotels, how they get around).
 
 ## The plan
-1. Look up each place with `web_search` and `web_fetch`: opening hours, closed days, ticket needs, and travel time between stops. Group stops by area so no day zigzags.
+1. Look up each place with `web_search` and `web_fetch`: opening hours, closed days, ticket needs. Travel time between stops comes from a map service's route planner, as for any route question. Group stops by area so no day zigzags.
 2. Write a day-by-day plan: morning, afternoon, evening, with travel time between stops and a rough cost per day. Leave slack; do not fill every hour.
 3. Mark what you could not check ("hours unchecked") instead of guessing. Say when you looked.
 4. Add a packing list for the weather, length and activities of the trip, short and grouped (documents, clothes, electronics, health).

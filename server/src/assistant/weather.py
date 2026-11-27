@@ -1217,7 +1217,7 @@ class Weather:
                         "place": {"type": "string", "description": "a city or region, any language"},
                         "days": {"type": "integer", "description": f"how many days, 1 to {MAX_DAYS[OPEN_METEO]} (default 2)"},
                         "date": {"type": "string", "description": "YYYY-MM-DD, a day the question is about (any distance ahead or back)"}}},
-                    weather, read_only=True)
+                    weather, read_only=True, fetches=True)
 
     async def _for_date(self, place: Place, date: str, days: int) -> str:
         """The forecast when `date` is within its range; otherwise the past values for that date (always labelled as such)."""

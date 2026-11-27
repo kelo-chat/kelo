@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
-from .. import approval_edit, approval_sign, i18n, mail_html
+from .. import approval_edit, approval_lines, approval_sign, i18n, mail_html
 from ..channels import needs_app
 from ..server import HANDOVER_RESOLVED_KEEP
 from ..weather import WeatherError
@@ -116,12 +116,13 @@ def router(ctx: AppContext) -> APIRouter:
         return {"ok": True, "state": meta["answer"]}
 
     @router.get("/api/approvals/pending", dependencies=[Depends(require_auth)])
-    async def get_pending_approvals() -> dict[str, Any]:
+    async def get_pending_approvals(request: Request) -> dict[str, Any]:
+        every = approval_lines.draws_every_line(request.headers)   # a card's lines as this app draws them (approval_lines.py)
         items = sorted(pending_approvals.values(), key=lambda e: e["asked_at"], reverse=True)
         now = time.time()
         done = sorted((v for v in resolved_checks.values() if now - v["at"] <= HANDOVER_RESOLVED_KEEP), key=lambda v: v["at"], reverse=True)
-        return {"items": [{**{k: v for k, v in e.items() if k not in ("arguments", "answer") and not k.startswith("_")},
-                           "notify_actions": notify_actions(e)} for e in items], "resolved": done}
+        return {"items": [{**approval_lines.for_app({k: v for k, v in e.items() if k not in ("arguments", "answer") and not k.startswith("_")},
+                                                    every), "notify_actions": notify_actions(e)} for e in items], "resolved": done}
 
     # MAIL PREVIEW (the card of a designed email_send; mail_html.preview): the sanitized HTML that will be sent, in a document that
     # can load and run nothing, plus its blocks (the desktop app draws them). Only while the card waits: after the answer the apps keep

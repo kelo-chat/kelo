@@ -107,7 +107,7 @@ class ApprovalCardTextTest {
                "lines":[{"label":"사이트","value":"github.com"},{"label":"","value":"x"},{"label":"빈 값","value":""},
                         {"label":"3","value":"c"},{"label":"4","value":"d"},{"label":"5","value":"e"}]}""",
         )) as TurnEvent.ApprovalRequest
-        assertEquals(listOf("github.com", "x", "c", "d"), ev.lines.map { it.value })   // empties dropped, at most four
+        assertEquals(listOf("github.com", "x", "c", "d", "e"), ev.lines.map { it.value })   // empties dropped, every other line kept (G1)
         val item = ChatReducer.apply(emptyList(), ev) { "k" }.single() as ChatItem.Approval
         assertEquals(ev.lines, item.lines)
         assertEquals(emptyList<ApprovalLine>(), ApprovalLine.parseList(null))

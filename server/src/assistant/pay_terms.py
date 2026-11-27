@@ -324,6 +324,11 @@ class AttemptJournal:
                                    "ORDER BY created_at DESC, rowid DESC LIMIT 1", (owner, task))
         return _attempt(rows[0]) if rows else None
 
+    def settled_unpaid(self, owner: str) -> bool:
+        """This tab never paid and has nothing in flight: every attempt it has (if any) is recorded not_placed. Any other state
+        (reserved, pressed, unknown, placed) means a press happened or may have happened (p-scheduled-purchase-final-fixes)."""
+        return not self.store._all("SELECT 1 FROM pay_attempts WHERE owner = ? AND state != 'not_placed' LIMIT 1", (owner,))
+
     def open_for_tab(self, owner: str) -> dict[str, Any] | None:
         """The newest pressed or unknown attempt of this tab, whichever run made it."""
         return self.open(owner, "", any_task=True)

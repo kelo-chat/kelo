@@ -9,6 +9,33 @@ build's version and date, and copy the app lines into the Play release notes (en
 
 ## Unreleased
 
+## 0.10.9 (build 25, 2026-11-28)
+
+### Changed
+- Mail: when a mailbox has nothing, Kelo says which account and folder it looked at and that it is empty, instead of guessing at a connection problem; after looking something up, a reply tells you what it found before it ends on a question
+- Connecting a service from the chat: a service Kelo names wrongly no longer shows an empty grey card; the connect panel says in one line when a service is not available or the list cannot be read
+- Server updates: the updater image carries every file it runs (the 0.10.8 updater could not show its status or update)
+- Outlook: the server can hold several Microsoft accounts (mail and calendar). Kelo asks which account sends, the approval card shows the sending address, and a send is refused when that account changed after the card was shown. Approval cards for every mailbox now show the address that sends. (Adding a second account needs the next app versions.)
+- Claude and Antigravity subscriptions: they are always in the model list, with no command to turn them on. Choosing one that is not on the server yet asks first and then downloads it (progress, cancel), and it can be removed again (the sign-in is kept unless you say otherwise). Other people's copies on the same server are managed on the server computer (`kelo instance cli <name> download|remove claude|agy`).
+- Web pages: reading a page, or opening it in the browser, asks no approval when its address came from the search results of the same request (one request no longer asks once per site). Still asked: a link a page supplied, an address that carries private details, sign-in and payment. The answered line now names the site
+- Scheduled tasks: a scheduled run (and a job it hands its work to) reads a page whose address came from its own search results without asking; opening it in the browser still asks
+- Approvals: a click that changes an account's security or issues an official document, and a click Kelo cannot read, always ask. A saved "allow on this site" or "keep allowing for this schedule" no longer covers them, and their card offers neither
+- Approvals: a button that only opens the next page (a menu entry that leads to a purchase page) is no longer taken for a payment; the step that actually orders or pays is still the one that asks
+- Payments: a click that pays always asks, and its card no longer offers "allow on this site"; a saved site rule does not cover it. The one exception is a purchase a scheduled task was told to make: it pays within that task's own limits without asking, for that task only
+- Payments: a stated total must be on the page and may not be less than the order's lines add up to; an approved payment is pressed once (a buy button that was already on the page is refused, and Kelo asks when it cannot tell); a scheduled task makes its one covered purchase per run across the jobs it hands off, also after a restart; a free order the page states only in words is approved on a card
+- Payments: pressing Enter in a field outside a form, and a phone swipe that drags a control ("slide to pay"), are judged like a click or a tap; when they pay or change an account's security Kelo asks every time. Searching, sending a message and scrolling are unchanged
+- Payments: a buy button inside a frame of the shop's own site is now checked and pressed like any other (a scheduled purchase on such a page used to go round in circles without paying); when Kelo cannot pin the button down it asks once or stops and says so
+- Payments: before a payment goes through without asking on a page whose total cannot be read by code, Kelo reads the amount a second time, separately; when the two readings differ, or the second finds no total, it asks on the payment card and shows both amounts. A payment an auto-pay rule or a task's permission would cover is read again the same way
+- Scheduled purchases: a purchase a scheduled task was told to make no longer asks because Kelo guessed your default card when the shop charges something else (it now names how the order is paid), or because one answer about a button was lost (it asks again once); a long receipt number is no longer taken for a card number. Such a purchase is now done by one job from start to end (checking what is already bought, choosing, paying), so a step is not stopped as a repeat halfway. An older payment job of the same task that was only waiting and never paid is closed and the purchase starts fresh; when an older job may have paid, the purchase is not started and you get a notice
+- Security: the addresses that need no sign-in (the tester form, push, report and beta relays) stop reading a request at their size limit instead of reading all of it first
+- Security: the hourly look at your services no longer calls a tool that needs your approval when nothing you saved allows it (it skips that read)
+- Directions: a question about a route, a travel time or which line to take is answered from a map service's route planner read in the browser (with the time, fare and stops it shows), not from articles or an estimate
+- Save as skill: the button under a finished task or job now appears only when Kelo judges the run worth reusing (a task that went through several steps), not under every finished run. Saying "save this as a skill" in the chat still works for any run
+- Antigravity (agy): two requests at the same moment could stop the agy part of the server from answering until it was restarted; fixed, and a cancelled reply no longer leaves its session marked busy
+- Server updates: an update now brings the server's setup file (compose.yml) up to the release by itself, so an older install no longer has to run the installer again first. The file is checked and backed up, the server is checked afterwards and put back when it does not come up, and a setup file changed by hand is never replaced (the update stops and says so)
+- Server updates: after an update raised the setup file, Roll back goes back to the version before, with its setup file; pressing it again does not move further back, and nothing is offered when there is no earlier version
+- Approval cards: every line is shown (a mail with Cc no longer loses its Message line); app versions released earlier get the lines beyond the third together in the fourth
+
 ## 0.10.8 (build 24, 2026-11-25)
 
 ### Changed

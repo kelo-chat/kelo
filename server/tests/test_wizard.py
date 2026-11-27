@@ -13,7 +13,6 @@ from assistant.wizard import (
     Wizard,
     check_docker,
     detect_lang,
-    merge_profiles,
     shortfalls,
     suggested_tier,
     tier,
@@ -170,12 +169,6 @@ def test_sizes_are_checked_against_this_computer():
     assert shortfalls(tier("minimum"), Machine(None, None, None)) == []              # unknown is not judged
 
 
-def test_compose_profiles_keep_what_is_not_a_cli():
-    assert merge_profiles("kelo,claude", ["agy"]) == "kelo,agy"
-    assert merge_profiles("", ["claude", "agy"]) == "claude,agy"
-    assert merge_profiles("cloudflare,agy", []) == "cloudflare"
-
-
 def test_docker_check_tells_missing_stopped_and_denied_apart():
     assert not check_docker(Docker().run, which=lambda n: None).installed
     assert check_docker(Docker().run, which=lambda n: "/x").ok
@@ -254,10 +247,11 @@ def test_model_settings_already_in_env_are_left_alone(tmp_path):
 
 
 def test_rerun_keeps_choices_and_updates(tmp_path):
-    first = FakeUI("", "3")                                # recommended, no address
-    w, _, _ = make(tmp_path, first, clis=["claude"])        # `assistant setup --cli claude`: only from the command line
-    assert w() == 0
     env = tmp_path / ".env"
+    env.write_text("COMPOSE_PROFILES=claude\n")
+    first = FakeUI("", "3")                                # recommended, no address
+    w, _, _ = make(tmp_path, first)
+    assert w() == 0
     token = read_env(env, "ASSISTANT_TOKEN")
     assert read_env(env, "COMPOSE_PROFILES") == "claude"
     assert not any("subscription" in q.lower() for q in first.asked)
@@ -346,7 +340,7 @@ def test_plain_and_yes_keep_the_old_setup(tmp_path, monkeypatch):
     assert cli.main(["setup", "--yes", "--env-file", str(env)]) == 0
     assert called == [] and read_env(env, "BROWSER") == "chromium"
     assert cli.main(["setup", "--env-file", str(env), "--no-start", "--profile", "minimum"]) == 0
-    assert called == [{"start": False, "browser": None, "clis": None, "profile": "minimum", "release": False}]
+    assert called == [{"start": False, "browser": None, "profile": "minimum", "release": False}]
     assert cli.main(["setup", "--env-file", str(env), "--from-release"]) == 0
     assert called[-1]["release"] is True and called[-1]["start"] is True
 

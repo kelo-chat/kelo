@@ -77,30 +77,21 @@ def _answers(*a):
     return lambda prompt: next(it)
 
 
-def test_setup_asks_which_clis_and_saves_compose_profiles(tmp_path):
+def test_setup_first_run_prompts_for_browser_and_resources(tmp_path):
     from assistant.cli import read_env
     f = tmp_path / ".env"
     logs = []
-    setup(f, ask=_answers("", "y", "yes", ""), out=logs.append, run=_docker)  # browser default; claude yes; agy yes; size: recommended
-    assert read_env(f, "COMPOSE_PROFILES") == "claude,agy"
+    setup(f, ask=_answers("", ""), out=logs.append, run=_docker)  # browser default; size: recommended
+    assert read_env(f, "BROWSER") == "chromium"
     assert len(read_env(f, "CLI_RUNNER_TOKEN")) >= 16
-    assert any("exec -it claude-cli claude" in l for l in logs) and any("exec -it agy-cli agy" in l for l in logs)
-    g = tmp_path / "g.env"
-    setup(g, ask=_answers("", "n", "y", "3"), out=lambda _: None, run=_docker)  # any mix: agy only; no limits
-    assert read_env(g, "COMPOSE_PROFILES") == "agy"
-    h = tmp_path / "h.env"
-    setup(h, ask=_answers("", "", "", "3"), out=lambda _: None, run=_docker)  # none
-    assert read_env(h, "COMPOSE_PROFILES") == ""
+    assert not any("subscription" in l.lower() for l in logs)
 
 
-def test_setup_rerun_keeps_choice_and_never_rotates_runner_token(tmp_path):
+def test_setup_creates_runner_token_once_and_never_rotates(tmp_path):
     from assistant.cli import read_env
     f = tmp_path / ".env"
-    setup(f, "chromium", out=lambda _: None, clis=["claude"])
+    setup(f, "chromium", out=lambda _: None)
     token = read_env(f, "CLI_RUNNER_TOKEN")
-    setup(f, "chromium", out=lambda _: None)                      # no clis given, no questions: unchanged
-    assert read_env(f, "COMPOSE_PROFILES") == "claude" and read_env(f, "CLI_RUNNER_TOKEN") == token
-    setup(f, "chromium", out=lambda _: None, interactive=False)   # --yes rerun: unchanged too
-    assert read_env(f, "COMPOSE_PROFILES") == "claude"
-    with pytest.raises(SystemExit, match="unknown CLI"):
-        setup(f, "chromium", out=lambda _: None, clis=["codex"])
+    assert len(token) >= 16
+    setup(f, "chromium", out=lambda _: None)
+    assert read_env(f, "CLI_RUNNER_TOKEN") == token

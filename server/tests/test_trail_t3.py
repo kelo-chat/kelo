@@ -277,13 +277,18 @@ def test_the_mail_tool_takes_bcc_and_shows_it_on_the_card():
     class Box:
         sent = None
 
+        def accounts(self):
+            return [{"name": "mail-gmail", "provider": "gmail", "label": "Gmail · a@x.org", "address": "a@x.org"}]
+
         async def send(self, account, to, subject, body, cc=None, reply_to_uid="", folder="INBOX", reply_to="", bcc=None, html=""):
             Box.sent = (to, cc, bcc)
             return "sent"
     tools = {t.name: t for t in mail_tools(Box())}
     t = tools["email_send"]
     assert "bcc" in t.parameters["properties"]
-    asyncio.run(t.handler({"to": "a@x.org", "bcc": ["c@x.org"], "subject": "s", "body": "b"}))
+    args = {"to": "a@x.org", "bcc": ["c@x.org"], "subject": "s", "body": "b"}
+    assert t.validate(args) is None                       # the loop checks (and pins the sending mailbox) before any card or send
+    asyncio.run(t.handler(args))
     assert Box.sent == (["a@x.org"], [], ["c@x.org"])
     assert "Bcc: c@x.org" in asyncio.run(t.describe({"to": ["a@x.org"], "bcc": ["c@x.org"], "subject": "s"}))
 

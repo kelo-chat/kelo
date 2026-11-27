@@ -15,8 +15,8 @@ Tools (all act on the device's own tab; short labels in tool_labels.py):
                                                sign-in the agent started on that site, a code from that site's own mail is typed without
                                                the card (auto_code below; the owner's setting, default on)
   browser_look()                               a picture of the visible page with a box and its ref (e12) on every control
-  browser_human_check(action, x?, y?, text?)   the agent's own try at a human check on its page (challenge.py): a picture, a click or
-                                               keys on the check itself, or hand it to the user now
+  browser_human_check(action, x?, y?, path?, text?)   the agent's own try at a human check on its page (challenge.py): a picture, a
+                                               click, a drag or keys on the check itself, or hand it to the user now
 """
 
 from __future__ import annotations
@@ -37,7 +37,8 @@ from ..deliverables import LibraryFileError
 from ..home import HomeError
 from ..data_trail import USES_PARAM
 from ..i18n import t
-from .browser import BrowserPolicyError, BrowserSession, UploadFile, browser_owner, code_mask, one_run_tab, ref_check, site_of
+from .browser import (DRAG_POINTS, BrowserPolicyError, BrowserSession, UploadFile, browser_owner, code_mask, one_run_tab, ref_check, site_of,
+                      step_points)
 from .sites import registrable
 from .challenge import CHECK_TRIES, Challenge
 from .downloads import DownloadArea, DownloadError, blocked_name, clean_name
@@ -448,12 +449,15 @@ class BrowserExtras:
             if typed:
                 return typed
             try:
-                found = find_code(await self.mail.recent(CODE_MINUTES), site)
+                recent = await self.mail.recent(CODE_MINUTES)
+                found = find_code(recent, site)
             except Exception as e:  # noqa: BLE001 - a mailbox problem is reported, not raised
                 return f"error: could not read the mailbox ({str(e)[:160]})"
             if found is None:
-                return (f"No code found: no message from {site} with a code arrived in the last {CODE_MINUTES} minutes. If the site just sent it, "
-                        "wait a minute and try once more; otherwise ask the user to type it in the live browser.")
+                boxes = ", ".join(str(a.get("name") or "") for a in self.mail.accounts()) or "none"
+                return (f"No code found: {len(recent)} message(s) arrived in the last {CODE_MINUTES} minutes in the connected mailboxes "
+                        f"({boxes}), none from {site} with a code. If the site just sent it, wait a minute and try once more; otherwise ask "
+                        "the user to type it in the live browser.")
             self._codes[current_call.get()] = (found, self.clock())
             return None
 
@@ -504,17 +508,21 @@ class BrowserExtras:
                     where = "; ".join(f"x {b['x']}-{b['x'] + b['w']}, y {b['y']}-{b['y'] + b['h']}" for b in boxes[:4])
                     head = (f"A picture of the page with the human check ({found.name}), {w}x{h} pixels. "
                             + (f"The check is at {where}. " if where else "The whole page is the check. ")
-                            + "Click with action click and x, y in this picture's pixels; type into what you clicked with action type.")
+                            + "Click with action click and x, y in this picture's pixels, or drag a slider or piece with action drag and a "
+                            "path of such points; type into what you clicked with action type.")
                     return ToolOutput(f"Title: {data(await (await s.page()).title())}",
                                       ["data:image/jpeg;base64," + base64.b64encode(jpeg).decode()], head=head, no_vision=NO_VISION_CHECK)
                 if action == "click":
                     text = await s.click_in_check(float(args.get("x", -1)), float(args.get("y", -1)))
                     return await shown(text, t("Trying the human check"))
+                if action == "drag":
+                    text = await s.drag_in_check(step_points("browser_drag", args))
+                    return await shown(text, t("Trying the human check"))
                 if action == "type":
                     return await shown(await s.type_in_check(str(args.get("text") or "")), t("Trying the human check"))
             except (BrowserPolicyError, TypeError, ValueError) as e:
                 return Ours(f"error: {e}")
-            return Ours("error: action must be look, click, type or hand_over")
+            return Ours("error: action must be look, click, drag, type or hand_over")
 
         async def look(args: dict[str, Any]) -> Any:
             try:
@@ -596,10 +604,14 @@ class BrowserExtras:
                  "browser_drag with find_tools.",
                  obj({}, []), look, untrusted=True, source="page", hold=s.hold_for_user),
             Tool("browser_human_check", f"Try the human check on your page yourself, at most {CHECK_TRIES} tries: look (a picture of the page), "
-                 "click (x, y in that picture, on the check only), type (into what you clicked), or hand_over (give it to the user now, "
-                 "also for a kind you cannot do). No outside solving services, and never change the page's scripts.",
-                 obj({"action": {"type": "string", "enum": ["look", "click", "type", "hand_over"]},
-                      "x": {"type": "integer"}, "y": {"type": "integer"}, "text": {"type": "string"}}, ["action"]),
+                 "click (x, y in that picture, on the check only), drag (a path of such points, on the check only: a slider or a piece "
+                 "to move), type (into what you clicked), or hand_over (give it to the user now, also for a kind you cannot do). No "
+                 "outside solving services, and never change the page's scripts.",
+                 obj({"action": {"type": "string", "enum": ["look", "click", "drag", "type", "hand_over"]},
+                      "x": {"type": "integer"}, "y": {"type": "integer"}, "text": {"type": "string"},
+                      "path": {"type": "array", "minItems": DRAG_POINTS[0], "maxItems": DRAG_POINTS[1],
+                               "items": {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}},
+                                         "required": ["x", "y"]}}}, ["action"]),
                  human_check, untrusted=True, source="page", hold=s.hold_for_user),
         ]
 

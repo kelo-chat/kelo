@@ -8,7 +8,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import chat.kelo.app.core.Profile
 import chat.kelo.app.ui.components.TwoPane
@@ -36,7 +35,7 @@ import javax.imageio.ImageIO
  * Files: foldable-<lang>-<w>x<h>.png in $KELO_SHOTS. Not an assertion test; the rules are pinned in WindowRulesTest (shared).
  */
 class FoldableShotsTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = timedComposeRule()
     @get:Rule val tmp = TemporaryFolder()
     private val servers = mutableListOf<MockServer>()
     private val size = mutableStateOf(360 to 780)

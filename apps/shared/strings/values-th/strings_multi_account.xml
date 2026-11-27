@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- th text for strings_multi_account.xml (edit freely, keep the names) -->
+<resources>
+    <string name="device_add_account">เพิ่มบัญชี %1$s อื่น</string>
+    <string name="device_account_problem">การลงชื่อเข้าใช้ของบัญชีนี้ใช้ไม่ได้แล้ว กรุณาลงชื่อเข้าใช้อีกครั้ง</string>
+    <string name="device_sign_in_again">ลงชื่อเข้าใช้อีกครั้ง</string>
+    <string name="device_disconnect_account_confirm">ยกเลิกการเชื่อมต่อ %1$s ไหม โทเค็นที่บันทึกไว้สำหรับบัญชีนี้จะถูกลบ\nถอนสิทธิ์ฝั่ง %2$s ได้แยกต่างหากที่ “แอปที่ได้รับอนุญาต” ในการตั้งค่า %2$s</string>
+    <string name="device_other_account">คุณลงชื่อเข้าใช้ด้วย %1$s ซึ่งเป็นบัญชีอื่น จึงเพิ่มเป็นบัญชีใหม่แล้ว</string>
+    <string name="device_account_renewed">%1$s เชื่อมต่ออยู่แล้ว จึงต่ออายุการลงชื่อเข้าใช้อย่างเดียว</string>
+</resources>

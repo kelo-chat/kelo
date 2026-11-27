@@ -255,6 +255,8 @@ class FakeGraph:
 
     async def __call__(self, method, url, *, allowed_hosts, headers=None, content=None, **_):
         parts = urlsplit(url)
+        if parts.path == "/v1.0/me":   # the account's id, asked once (microsoft_accounts.fill_identity): not a mail call, not counted
+            return Reply(200, {"content-type": "application/json"}, b'{"id": "u-arrivals", "userPrincipalName": "me@outlook.com"}', False)
         q = {k: v[0] for k, v in parse_qs(parts.query).items()}
         folder = parts.path.split("/")[-2]
         self.calls.append({"folder": folder, **q})

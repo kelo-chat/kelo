@@ -29,15 +29,32 @@ def png(color):
 
 
 class Clock:
-    """Fake time: a sleep moves it on, `on_tick(clock_now)` may change the world."""
+    """Fake time: a sleep moves it on, `on_tick(clock_now)` may change the world. It stands still while the live view makes a picture
+    (`making`): DeviceLive._fetch encodes a new picture in a worker thread, in real time, and a fake clock that ran on meanwhile would
+    see the picture as late as the machine is slow (the public CI runner: the screen change seen at 25-40 s instead of about 4 s)."""
 
     def __init__(self):
         self.now, self.on_tick = 0.0, None
+        self.busy, self.idle = 0, asyncio.Condition()
 
     def __call__(self):
         return self.now
 
+    def making(self, fetch):
+        """`fetch` (DeviceLive._fetch) wrapped so that no sleep on this clock ends while a picture is being made."""
+        async def fetch_while_time_stands(cast):
+            self.busy += 1
+            try:
+                return await fetch(cast)
+            finally:
+                self.busy -= 1
+                async with self.idle:
+                    self.idle.notify_all()
+        return fetch_while_time_stands
+
     async def sleep(self, seconds):
+        async with self.idle:
+            await self.idle.wait_for(lambda: not self.busy)
         self.now += seconds
         if self.on_tick:
             self.on_tick(self.now)
@@ -60,6 +77,7 @@ def make(**kw):
     bridge, clock = Bridge(), Clock()
     client = DeviceClient("http://android:8090", TOKEN, http=functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(bridge)))
     live = DeviceLive(client, clock=clock, sleep=clock.sleep)
+    live._fetch = clock.making(live._fetch)
     return PhoneHandover(live, clock=clock, sleep=clock.sleep, **kw), live, bridge, clock
 
 

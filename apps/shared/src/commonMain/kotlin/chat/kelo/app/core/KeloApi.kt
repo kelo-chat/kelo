@@ -212,6 +212,7 @@ class KeloApi(
         if (pin != null) {
             val hs = LinkedHashMap<String, String>()
             AppVersion.header.takeIf { it.isNotEmpty() }?.let { hs["x-kelo-app"] = it }
+            hs["x-kelo-app-lines"] = "all"   // this app draws every approval line (AppVersion.HEADER_LINES); the sealed socket never passes the interceptor
             AcceptLanguage.current.takeIf { it.isNotEmpty() }?.let { hs["accept-language"] = it }
             if (withAuth && token.isNotEmpty()) hs["authorization"] = "Bearer $token"
             return chat.kelo.app.core.e2e.Ke2eWebSocket.open(client, baseUrl, pin.key, path, hs, listener, onKeyChanged = {

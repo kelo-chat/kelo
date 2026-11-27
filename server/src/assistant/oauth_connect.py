@@ -20,7 +20,9 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from . import microsoft_accounts
 from .i18n import N_, t
+from .microsoft_accounts import FIRST_ITEM, MicrosoftAccounts, shown_address
 from .store import Store
 from .vault import VaultError
 
@@ -60,6 +62,7 @@ class DeviceProvider:
     at: str = "@"           # how the account name is shown after the service name
     default_client_id: str = ""   # Kelo's own public app, used when neither this copy's settings nor its environment name one
     situation: Any = None         # the one read-only call that shows the service's state (situation_reads.py); None = none
+    many: bool = False            # several accounts of this service, each its own vault item (microsoft_accounts.py)
 
     @property
     def serves(self) -> tuple[str, ...]:
@@ -114,6 +117,7 @@ PROVIDERS: dict[str, DeviceProvider] = {
         # Kelo's own Microsoft Entra app (any organisational directory + personal accounts, public client flows on, no secret):
         # a public client id is not a secret, so every copy can use it and nobody has to register an app of their own
         default_client_id="30e50ec1-d4d9-4e6c-a3e2-35a495c7b7f5",
+        many=True,
     ),
 }
 
@@ -126,6 +130,7 @@ FRIENDLY = {
     "invalid_client": N_("The Client ID is not right, or 'Allow public client flows' is off."),
     "expired_token": N_("The code has expired. Please start over."),
 }
+NO_ACCOUNT = N_("Microsoft did not say which account signed in, so nothing was saved. Please try again.")
 
 
 @dataclass
@@ -141,11 +146,17 @@ class Flow:
     account: str = ""
     finished: float = 0.0
     task: asyncio.Task[None] | None = field(default=None, repr=False)
+    item: str = ""               # the vault item written (set when connected)
+    added: bool = False          # a new account (True) or an existing account's token replaced (False)
+    wanted: str = ""             # the account the app asked to reconnect (start's item), when it named one
 
     def public(self) -> dict[str, Any]:
-        return {"id": self.id, "provider": self.provider, "status": self.status, "message": self.message, "account": self.account,
-                "user_code": self.user_code, "verification_uri": self.verification_uri,
-                "expires_in": max(0, int(self.expires_at - time.time()))}
+        out = {"id": self.id, "provider": self.provider, "status": self.status, "message": self.message, "account": self.account,
+               "user_code": self.user_code, "verification_uri": self.verification_uri,
+               "expires_in": max(0, int(self.expires_at - time.time()))}
+        if self.status == "connected":
+            out.update({"item": self.item, "added": self.added, "other_account": bool(self.wanted and self.item != self.wanted)})
+        return out
 
 
 class OAuthError(Exception):
@@ -173,10 +184,10 @@ def grant_label(store: Store, item: str) -> str:
     """The permission a typed-code connection (vault item `item`) was made with, in English, when it is narrower than the widest one its
     service offers (the first of its scopes): Microsoft "Read only", GitHub "Public repositories only". "" when it is the widest, not
     known, or `item` is not such a connection. vault.record_http uses it so a refused change is not taken for a wrong key."""
-    p = next((p for p in PROVIDERS.values() if p.item == item), None)
+    p = next((p for p in PROVIDERS.values() if p.item == item or (p.many and microsoft_accounts.is_item(item))), None)
     if p is None:
         return ""
-    got = DeviceFlows(store).granted_scope(p.id)
+    got = DeviceFlows(store).granted_scope(p.id, item)
     scope = next((s for s in p.scopes if s.id == got), None)
     return scope.label if scope is not None and scope.id != p.scopes[0].id else ""
 
@@ -202,17 +213,37 @@ class DeviceFlows:
             raise OAuthError(t("A Client ID is 6 to 64 letters and numbers. Please paste the value exactly as copied from GitHub."))
         self.store.set_meta(f"oauth_client_id.{provider}", cid)
 
+    def accounts(self, provider: str) -> list[dict[str, Any]]:
+        """Every connected account of the service, the first first: {"item", "name", "address", "granted_scope", "problem"}."""
+        p = PROVIDERS[provider]
+        if p.many:
+            return [{"item": a.item, "name": a.name, "address": a.address, "granted_scope": self.granted_scope(provider, a.item),
+                     "problem": a.problem} for a in MicrosoftAccounts(self.store).all()]
+        c = self.store.credential(p.item)
+        if not (c and c["has_secret"]):
+            return []
+        return [{"item": p.item, "name": p.item, "address": str(c.get("label") or "").split(" · ")[-1] if " · " in str(c.get("label") or "") else "",
+                 "granted_scope": self.granted_scope(provider), "problem": c.get("last_result") == "rejected"}]
+
     def describe(self, provider: str) -> dict[str, Any]:
         p = PROVIDERS[provider]
-        item = self.store.credential(p.item)
-        return {"id": p.id, "item": p.item, "name": p.name, "has_client_id": bool(self.client_id(provider)), "connected": bool(item and item["has_secret"]),
-                "account": (item or {}).get("label", "") if item and item["has_secret"] else "", "settings_url": p.settings_url, "help": [t(h) for h in p.help],
+        rows = self.accounts(provider)
+        first = rows[0] if rows else None
+        label = (self.store.credential(first["item"]) or {}).get("label", "") if first else ""
+        return {"id": p.id, "item": first["item"] if first else p.item, "name": p.name, "has_client_id": bool(self.client_id(provider)),
+                "connected": bool(rows), "account": label, "settings_url": p.settings_url, "help": [t(h) for h in p.help],
                 "scopes": [{"id": s.id, "label": t(s.label), "detail": t(s.detail)} for s in p.scopes],
-                "granted_scope": self.granted_scope(provider) if item and item["has_secret"] else ""}
+                "granted_scope": first["granted_scope"] if first else "", "multi": p.many, "accounts": rows}
 
-    def granted_scope(self, provider: str) -> str:
-        """Which permission choice the stored connection was made with ("" = not known), so the app shows that one as chosen."""
+    def granted_scope(self, provider: str, item: str = "") -> str:
+        """Which permission choice the stored connection was made with ("" = not known), so the app shows that one as chosen. For a
+        service with several accounts, `item` names the account (default: the first one)."""
         p = PROVIDERS[provider]
+        if p.many:
+            ms = MicrosoftAccounts(self.store)
+            first = ms.all()
+            got = ms.scope(item or (first[0].item if first else FIRST_ITEM))
+            return got if any(s.id == got for s in p.scopes) else ""
         got = self.store.meta(f"oauth_scope.{provider}")
         if not got:   # connections made before this was kept: the vault log says "OAuth connection (<id>)"
             rows = self.store._all("SELECT detail FROM vault_log WHERE item = ? AND action = 'saved' ORDER BY id DESC LIMIT 1", (p.item,))
@@ -227,7 +258,7 @@ class DeviceFlows:
             if f.status != "pending" and now - f.finished > KEEP_FINISHED_SECONDS:
                 self.flows.pop(f.id, None)
 
-    async def start(self, provider: str, scope_id: str = "") -> Flow:
+    async def start(self, provider: str, scope_id: str = "", item: str = "") -> Flow:
         p = PROVIDERS[provider]
         cid = self.client_id(provider)
         if not cid:
@@ -247,8 +278,10 @@ class DeviceFlows:
         said = str(reply.get("verification_uri") or "")
         # the page the user is sent to must be on the service's own site, whatever the answer says
         page = said if said.startswith("https://" + urlsplit(p.device_url).hostname + "/") else p.verify_url
+        wanted = item if (p.many and microsoft_accounts.is_item(item)) else ""   # an account to reconnect; anything else is ignored
         flow = Flow(id=secrets.token_hex(12), provider=provider, user_code=str(reply["user_code"])[:32], verification_uri=page,
-                    expires_at=time.time() + float(reply.get("expires_in", 900)), interval=max(MIN_INTERVAL, float(reply.get("interval", 5))))
+                    expires_at=time.time() + float(reply.get("expires_in", 900)), interval=max(MIN_INTERVAL, float(reply.get("interval", 5))),
+                    wanted=wanted)
         self.flows[flow.id] = flow
         self.store.add_vault_log(p.item, "requested", f"OAuth connection started ({scope.id})")
         flow.task = asyncio.create_task(self._poll(flow, cid, str(reply["device_code"]), scope))
@@ -306,32 +339,56 @@ class DeviceFlows:
         except Exception as e:  # noqa: BLE001 - never leave a connection spinning
             self._end(flow, "error", t("Something went wrong while connecting: {error}", error=type(e).__name__))
 
-    async def store_token(self, provider: str, token: str, scope_id: str, reply: dict[str, Any] | None = None, client_id: str = "") -> str:
-        """Keep a token the service gave (by a typed code or by a sign-in) in the vault. Returns the account name it belongs to."""
+    async def _store(self, provider: str, token: str, scope_id: str, reply: dict[str, Any] | None = None,
+                     client_id: str = "", wanted: str = "") -> tuple[str, str, bool]:
+        """Keep a token the service gave (a typed code or a sign-in) in the vault: (the account's address, the vault item written, whether
+        it is a new account). A service with several accounts (Microsoft) names the item by who the token belongs to (microsoft_accounts
+        item_for: its user id, then its address for a connection from before ids were kept); a sign-in whose answer gives no id and no
+        address is refused and saves nothing. `wanted` is the account the app asked to reconnect, if any."""
         p = PROVIDERS[provider]
-        account = ""
+        who: dict[str, Any] = {}
         try:
-            account = str((await self.get_json(p.whoami_url, token)).get(p.whoami_field, ""))[:60]
+            who = await self.get_json(p.whoami_url, token)
         except (httpx.HTTPError, ValueError):
             pass
+        if p.many:
+            account = shown_address(who)   # what recipients see: `mail`, else the userPrincipalName
+            if not (str(who.get("id") or "").strip() and account):
+                raise OAuthError(t(NO_ACCOUNT))
+            item = MicrosoftAccounts(self.store).item_for(who, wanted)
+        else:
+            account = str(who.get(p.whoami_field, "") or "")
+            item = p.item
+        added = not (self.store.credential(item) or {}).get("has_secret")
         label = f"{p.name} · {p.at}{account}" if account else p.name
-        self.store.save_credential(p.item, label, list(p.hosts), {"type": "bearer_header"}, "", kind="api")   # VaultError: another kind holds the name
+        try:
+            self.store.save_credential(item, label, list(p.hosts), {"type": "bearer_header"}, "", kind="api")   # another kind holds the name
+        except VaultError:
+            raise VaultError(t("The vault already has another item named '{item}'. Delete that item and connect again.", item=item)) from None
         if reply and reply.get("refresh_token"):   # a token that runs out (Microsoft: an hour) is kept with what renews it
             from .mcp_oauth import bundle
-            self.store.set_credential_secret(p.item, json.dumps(bundle({"token_endpoint": p.token_url, "client_id": client_id, "resource": ""}, reply)))
+            self.store.set_credential_secret(item, json.dumps(bundle({"token_endpoint": p.token_url, "client_id": client_id, "resource": ""}, reply)))
         else:
-            self.store.set_credential_secret(p.item, token)
-        self.store.set_credential_result(p.item, None)
-        self.store.add_vault_log(p.item, "saved", f"OAuth connection ({scope_id})")
+            self.store.set_credential_secret(item, token)
+        self.store.set_credential_result(item, None)
+        self.store.add_vault_log(item, "saved", f"OAuth connection ({scope_id})")
         from .cred_keyring import spawn_sync
         spawn_sync(self.store, self.keyring)
-        self.store.set_meta(f"oauth_scope.{provider}", scope_id)
-        return account
+        if p.many:
+            MicrosoftAccounts(self.store).set_scope(item, scope_id)
+            MicrosoftAccounts(self.store).set_identity(item, who)
+        else:
+            self.store.set_meta(f"oauth_scope.{provider}", scope_id)
+        return account, item, added
+
+    async def store_token(self, provider: str, token: str, scope_id: str, reply: dict[str, Any] | None = None, client_id: str = "") -> str:
+        """Keep a token the service gave (by a typed code or by a sign-in) in the vault. Returns the account name it belongs to."""
+        return (await self._store(provider, token, scope_id, reply, client_id))[0]
 
     async def _save(self, flow: Flow, p: DeviceProvider, token: str, scope: Scope, reply: dict[str, Any] | None = None, client_id: str = "") -> None:
         try:
-            flow.account = await self.store_token(p.id, token, scope.id, reply, client_id)
-        except VaultError:
-            self._end(flow, "error", t("The vault already has another item named '{item}'. Delete that item and connect again.", item=p.item))
+            flow.account, flow.item, flow.added = await self._store(p.id, token, scope.id, reply, client_id, wanted=flow.wanted)
+        except (OAuthError, VaultError) as e:
+            self._end(flow, "error", str(e))
             return
         self._end(flow, "connected", "")

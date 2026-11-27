@@ -17,7 +17,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -35,7 +34,7 @@ import org.junit.Test
  * Measured in dp at density 1.
  */
 class ReactionPlacementTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = timedComposeRule()
 
     private fun place(bubbleWidth: Int, emoji: String = Reactions.READ, rtl: Boolean = false): Triple<Rect, Rect, Rect> {
         compose.setContent {

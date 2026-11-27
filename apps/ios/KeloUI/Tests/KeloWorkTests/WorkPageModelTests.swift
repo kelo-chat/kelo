@@ -112,6 +112,12 @@ import KeloTestSupport
     }
 }
 
+/// The wait between two reads of a detail page, counted instead of slept (the tests never depend on how fast the machine is).
+@MainActor final class Pauses {
+    private(set) var count = 0
+    func pause() async { count += 1 }
+}
+
 @MainActor @Suite struct WorkDetailModelTests {
     private func work(_ t: RoutedTransport) -> WorkModel { WorkModel(api: { t.api() }) }
 
@@ -126,6 +132,44 @@ import KeloTestSupport
         let m2 = TaskDetailModel(work: work(t2), id: 7)
         await m2.follow()
         #expect(m2.failed)
+    }
+
+    @Test func aFinishedTaskIsReadAgainUntilItsWorthIsJudged() async {
+        let t = RoutedTransport()
+        t.on("GET /api/tasks/7") { _, n in
+            n == 0 ? (200, #"{"id":7,"status":"done","reusable_pending":true}"#) : (200, #"{"id":7,"status":"done","reusable":true}"#)
+        }
+        let pauses = Pauses()
+        let m = TaskDetailModel(work: work(t), id: 7, pause: pauses.pause)   // the 3-second pause is counted, not waited for
+        await m.follow()
+        #expect(m.detail?.reusable == true)
+        #expect(t.count("GET /api/tasks/7") == 2)
+        #expect(pauses.count == 1)
+    }
+
+    @Test func aFinishedTaskWhoseWorthIsUnknownIsReadOnceAndKeepsTheButton() async {
+        let t = RoutedTransport()
+        t.on("GET /api/tasks/7", #"{"id":7,"status":"done","reusable":null,"reusable_pending":false}"#)
+        let pauses = Pauses()
+        let m = TaskDetailModel(work: work(t), id: 7, pause: pauses.pause)
+        await m.follow()
+        #expect(t.count("GET /api/tasks/7") == 1)
+        #expect(pauses.count == 0)
+        #expect(m.detail?.reusable == nil)
+        #expect(SkillRules.canSave(m.detail?.status ?? "", reusable: m.detail?.reusable))
+    }
+
+    @Test func aFinishedJobIsReadAgainUntilItsWorthIsJudged() async {
+        let t = RoutedTransport()
+        t.on("GET /api/workers/w1") { _, n in
+            n == 0 ? (200, #"{"id":"w1","title":"j","status":"done","reusable_pending":true}"#) : (200, #"{"id":"w1","title":"j","status":"done","reusable":true}"#)
+        }
+        let pauses = Pauses()
+        let m = WorkerDetailModel(work: work(t), id: "w1", pause: pauses.pause)
+        await m.follow()
+        #expect(m.detail?.reusable == true)
+        #expect(t.count("GET /api/workers/w1") == 2)
+        #expect(pauses.count == 1)
     }
 
     @Test func aRunningTaskIsFollowedUntilItsTaskIsCancelled() async {

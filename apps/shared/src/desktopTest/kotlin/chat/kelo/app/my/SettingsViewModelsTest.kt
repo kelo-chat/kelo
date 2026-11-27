@@ -1,6 +1,7 @@
 package chat.kelo.app.my
 
 import chat.kelo.app.chat.ModelChoice
+import chat.kelo.app.chat.WorkLook
 import chat.kelo.app.chat.ProviderInfo
 import chat.kelo.app.core.KeloApi
 import chat.kelo.app.core.Profile
@@ -134,6 +135,380 @@ class SettingsViewModelsTest {
         assertTrue(info.userEndpoint)
         val defaultInfo = KeloApi.json.decodeFromString<ProviderInfo>("""{"name":"anthropic"}""")
         assertFalse(defaultInfo.userEndpoint)
+    }
+
+    @Test fun pickingClaudeAsksBeforeAnyDownload() {
+        val s = serve { m, p, _ ->
+            when {
+                m == "GET" && p.startsWith("/api/providers") -> ok("""[
+                    {"name":"anthropic","display_name":"Anthropic"},
+                    {"name":"claude","display_name":"Claude","download":{"state":"absent","can_manage":true,"product":"Claude Code"}}
+                ]""")
+                else -> null
+            }
+        }
+        val vm = vms.make { ModelSettingsViewModel(s.sessions(), Profile(provider = "anthropic"), texts) }
+        until("providers loaded") { vm.state.value.providers.size >= 2 }
+        vm.pickProvider("claude")
+        assertEquals("claude", vm.state.value.provider)
+        assertNotNull(vm.state.value.askDownload)
+        assertEquals("claude", vm.state.value.askDownload!!.name)
+        assertFalse(s.saw("POST /api/providers/claude/download"))
+    }
+
+    @Test fun theConfirmWaitsForTheWorkListOfARestart() {
+        val s = serve { m, p, _ ->
+            when {
+                m == "GET" && p.startsWith("/api/providers") -> ok("""[
+                    {"name":"anthropic","display_name":"Anthropic"},
+                    {"name":"claude","display_name":"Claude","download":{"state":"absent","can_manage":true,"product":"Claude Code","restart":true,"took":412.5}}
+                ]""")
+                m == "GET" && p.startsWith("/api/server-update/work") -> ok("""{"items":[],"within":412}""")
+                else -> null
+            }
+        }
+        val vm = vms.make { ModelSettingsViewModel(s.sessions(), Profile(provider = "anthropic"), texts) }
+        until("providers loaded") { vm.state.value.providers.size >= 2 }
+        vm.pickProvider("claude")
+        assertNotNull(vm.state.value.askDownload)                      // the confirm is asked for ...
+        until("the work list read") { vm.downloads.work.value?.second is WorkLook.Loaded }   // ... and its look comes when the read ends
+        assertEquals("claude", vm.downloads.work.value!!.first)
+        assertTrue(s.saw("GET /api/server-update/work?within=412"))
+    }
+
+    @Test fun aConfirmedDownloadPollsUntilReady() {
+        Dispatchers.setMain(Dispatchers.Default)
+        try {
+            var ready = false
+            var pollCount = 0
+            val s = serve { m, p, _ ->
+                when {
+                    m == "POST" && p == "/api/providers/claude/download" -> ok("""{"state":"downloading","step":"preparing","can_manage":true,"product":"Claude Code"}""")
+                    m == "GET" && p == "/api/providers/claude/download" -> {
+                        pollCount++
+                        if (pollCount == 1) {
+                            ok("""{"state":"downloading","step":"building","can_manage":true,"product":"Claude Code"}""")
+                        } else {
+                            ready = true
+                            ok("""{"state":"ready","can_manage":true,"product":"Claude Code"}""")
+                        }
+                    }
+                    m == "GET" && p.startsWith("/api/providers") -> ok("""[
+                        {"name":"claude","display_name":"Claude","download":{"state":"${if (ready) "ready" else "absent"}","can_manage":true,"product":"Claude Code"}}
+                    ]""")
+                    else -> null
+                }
+            }
+            val vm = vms.make { ModelSettingsViewModel(s.sessions(), Profile(), texts, pollDelayMs = 10L) }
+            until("providers loaded") { vm.state.value.providers.isNotEmpty() }
+            val claude = vm.state.value.providers.first { it.name == "claude" }
+            vm.startDownload(claude)
+            until("finished polling and ready") {
+                val p = vm.state.value.providers.firstOrNull { it.name == "claude" }
+                p?.download?.state == "ready"
+            }
+            assertTrue(s.saw("POST /api/providers/claude/download"))
+            assertTrue(pollCount >= 2)
+        } finally {
+            Dispatchers.setMain(UnconfinedTestDispatcher())
+        }
+    }
+
+    @Test fun saveIsNeverOffWithoutAWord() {
+        // card 3 review point 1: a changed model that is not downloaded is sent; the server's 409 sentence is shown under Save
+        val reason = "Claude is not on your Kelo server yet. Download it first in My -> Model (in the newest Kelo app)."
+        val s = serve { m, p, _ ->
+            when {
+                m == "PUT" && p == "/api/profile" -> fail(409, reason)
+                m == "GET" && p.startsWith("/api/providers") -> ok("""[
+                    {"name":"anthropic","display_name":"Anthropic"},
+                    {"name":"claude","display_name":"Claude","download":{"state":"absent","can_manage":true,"product":"Claude Code"}}
+                ]""")
+                else -> null
+            }
+        }
+        val vm = vms.make { ModelSettingsViewModel(s.sessions(), Profile(provider = "anthropic"), texts) }
+        until("providers loaded") { vm.state.value.providers.size >= 2 }
+        vm.pickFallback(chat.kelo.app.chat.ModelChoice("claude", "claude-sonnet"))
+        vm.save { }
+        until("the server's reason is shown") { vm.state.value.error == reason }
+        assertTrue(s.saw("PUT /api/profile"))
+    }
+
+    @Test fun pickingANotDownloadedFallbackOrBackgroundAsksToo() {
+        val s = serve { m, p, _ ->
+            when {
+                m == "GET" && p.startsWith("/api/providers") -> ok("""[
+                    {"name":"anthropic","display_name":"Anthropic"},
+                    {"name":"claude","display_name":"Claude","download":{"state":"absent","can_manage":true,"product":"Claude Code"}}
+                ]""")
+                else -> null
+            }
+        }
+        val vm = vms.make { ModelSettingsViewModel(s.sessions(), Profile(provider = "anthropic"), texts) }
+        until("providers loaded") { vm.state.value.providers.size >= 2 }
+        vm.pickFallback(chat.kelo.app.chat.ModelChoice("claude", ""))
+        assertEquals("claude", vm.state.value.askDownload?.name)
+        vm.dismissDownload()
+        vm.pickFallback(chat.kelo.app.chat.ModelChoice("claude", "claude-sonnet"))     // a model inside the same provider: no ask
+        assertNull(vm.state.value.askDownload)
+        vm.pickBackground(chat.kelo.app.chat.ModelChoice("claude", ""))
+        assertEquals("claude", vm.state.value.askDownload?.name)
+        assertFalse(s.saw("POST /api/providers/claude/download"))
+    }
+
+    @Test fun aRefusedDownloadDoesNotAskAgainByItself() {
+        // card 3 review 2, point 1: a pick asks once; a refused start, its reload, a cancel or a delete never reopens the confirm
+        val s = serve { m, p, _ ->
+            when {
+                m == "POST" && p == "/api/providers/claude/download" -> fail(409, "Not enough free space on the computer the Kelo server is installed on")
+                m == "GET" && p.startsWith("/api/providers") -> ok("""[
+                    {"name":"anthropic","display_name":"Anthropic"},
+                    {"name":"claude","display_name":"Claude","download":{"state":"absent","can_manage":true,"product":"Claude Code"}}
+                ]""")
+                else -> null
+            }
+        }
+        val vm = vms.make { ModelSettingsViewModel(s.sessions(), Profile(provider = "anthropic"), texts) }
+        until("providers loaded") { vm.state.value.providers.size >= 2 }
+        vm.pickProvider("claude")
+        assertEquals("claude", vm.state.value.askDownload?.name)
+        vm.dismissDownload()
+        vm.startDownload(vm.state.value.providers.first { it.name == "claude" })
+        until("the refusal is shown") { vm.downloads.problem.value != null }
+        until("the provider list is reloaded after the refusal") { s.requests.count { it.startsWith("GET /api/providers") } >= 2 }
+        Thread.sleep(200)
+        assertNull(vm.state.value.askDownload)
+    }
+
+    @Test fun aRefusedSaveReasonIsClearedByANewDownload() {
+        // card 3 review 2, point 4: the old reason under Save goes when the user starts the download it asked for
+        val reason = "Claude is not on your Kelo server yet. Download it first in My -> Model (in the newest Kelo app)."
+        val s = serve { m, p, _ ->
+            when {
+                m == "PUT" && p == "/api/profile" -> fail(409, reason)
+                m == "POST" && p == "/api/providers/claude/download" -> ok("""{"state":"downloading","step":"preparing","can_manage":true}""")
+                m == "GET" && p.startsWith("/api/providers") -> ok("""[
+                    {"name":"anthropic","display_name":"Anthropic"},
+                    {"name":"claude","display_name":"Claude","download":{"state":"absent","can_manage":true,"product":"Claude Code"}}
+                ]""")
+                else -> null
+            }
+        }
+        val vm = vms.make { ModelSettingsViewModel(s.sessions(), Profile(provider = "anthropic"), texts) }
+        until("providers loaded") { vm.state.value.providers.size >= 2 }
+        vm.pickFallback(chat.kelo.app.chat.ModelChoice("claude", "claude-sonnet"))
+        vm.save { }
+        until("the server's reason is shown") { vm.state.value.error == reason }
+        vm.startDownload(vm.state.value.providers.first { it.name == "claude" })
+        assertEquals("", vm.state.value.error)
+    }
+
+    @Test fun aConsentAskedByTheDownloadIsRememberedForTheScreenToAnswer() {
+        // card 3 review 2, point 6: a 428 on the download start asks for the consent, then the page starts the download again
+        val s = serve { m, p, _ ->
+            when {
+                m == "POST" && p == "/api/providers/claude/download" -> fail(428, "consent_required:claude")
+                m == "GET" && p.startsWith("/api/providers") -> ok("""[
+                    {"name":"anthropic","display_name":"Anthropic"},
+                    {"name":"claude","display_name":"Claude","download":{"state":"absent","can_manage":true,"product":"Claude Code"}}
+                ]""")
+                else -> null
+            }
+        }
+        val vm = vms.make { ModelSettingsViewModel(s.sessions(), Profile(provider = "anthropic"), texts) }
+        until("providers loaded") { vm.state.value.providers.size >= 2 }
+        vm.startDownload(vm.state.value.providers.first { it.name == "claude" })
+        until("the consent is asked") { vm.state.value.consentFor != null }
+        assertEquals("claude", vm.state.value.consentFor?.name)
+        assertTrue(vm.state.value.consentThenDownload)
+        vm.consentHandled()
+        assertNull(vm.state.value.consentFor)
+        assertFalse(vm.state.value.consentThenDownload)
+    }
+
+    @Test fun aRefusalFromTheServerShowsItsReasonAsItIs() {
+        val reason = "Claude is not downloaded on your Kelo server yet."
+        val s = serve { m, p, _ ->
+            when {
+                m == "PUT" && p == "/api/profile" -> okhttp3.mockwebserver.MockResponse().setResponseCode(409).setBody("""{"detail":"$reason"}""")
+                m == "GET" && p.startsWith("/api/providers") -> ok("""[{"name":"claude","display_name":"Claude","download":{"state":"ready","can_manage":true,"product":"Claude Code"}}]""")
+                else -> null
+            }
+        }
+        val vm = vms.make { ModelSettingsViewModel(s.sessions(), Profile(provider = "anthropic", model = "x"), texts) }
+        until("providers loaded") { vm.state.value.providers.isNotEmpty() }
+        var saved = false
+        vm.save { saved = true }   // the page keeps the choice (it is the saved one); the server refuses it with its reason
+        until("the error") { vm.state.value.error.isNotEmpty() }
+        assertEquals(reason, vm.state.value.error)
+        assertFalse(saved)
+    }
+
+    @Test fun deletingTheMainModelShowsTheReason() {
+        val s = serve { m, p, _ ->
+            when {
+                m == "DELETE" && p == "/api/providers/claude/download" ->
+                    okhttp3.mockwebserver.MockResponse().setResponseCode(409).setBody("""{"code":"main_model_uses_download","detail":"This is your main model."}""")
+                m == "GET" && p.startsWith("/api/providers") -> ok("""[
+                    {"name":"claude","display_name":"Claude","download":{"state":"ready","can_manage":true,"product":"Claude Code"}}
+                ]""")
+                else -> null
+            }
+        }
+        val t = ModelTexts(listFailed = "list failed", installed = "installed", chooseModel = "choose a model", urlProblems = emptyMap(), cliDeleteMain = "This is your main model. Choose another main model first.")
+        val vm = vms.make { ModelSettingsViewModel(s.sessions(), Profile(provider = "claude"), t) }
+        until("providers loaded") { vm.state.value.providers.isNotEmpty() }
+        val claude = vm.state.value.providers.first { it.name == "claude" }
+        vm.deleteDownload(claude)
+        until("delete error shown") { vm.downloads.problem.value != null }
+        assertEquals("This is your main model. Choose another main model first.", vm.downloads.problem.value?.second)
+    }
+
+    @Test fun deletingWithoutTickingKeepsTheSignIn() {
+        val s = serve { m, p, _ ->
+            when {
+                m == "DELETE" && p == "/api/providers/claude/download" ->
+                    ok("""{"ok":true,"fallback_cleared":false,"background_cleared":false,"login_removed":false}""")
+                m == "GET" && p == "/api/profile" -> ok("""{"provider":"openai","model":"gpt-4o"}""")
+                m == "GET" && p.startsWith("/api/providers") -> ok("""[
+                    {"name":"claude","display_name":"Claude","download":{"state":"ready","can_manage":true,"product":"Claude Code"}}
+                ]""")
+                else -> null
+            }
+        }
+        val vm = vms.make { ModelSettingsViewModel(s.sessions(), Profile(provider = "openai"), texts) }
+        until("providers loaded") { vm.state.value.providers.isNotEmpty() }
+        val claude = vm.state.value.providers.first { it.name == "claude" }
+        vm.deleteDownload(claude, withLogin = false)
+        until("deleted") { s.saw("DELETE /api/providers/claude/download") }
+        assertFalse(s.saw("DELETE /api/providers/claude/download?login=1"))
+    }
+
+    @Test fun deletingWithTickingSendsLoginQuery() {
+        val s = serve { m, p, _ ->
+            when {
+                m == "DELETE" && p == "/api/providers/claude/download?login=1" ->
+                    ok("""{"ok":true,"fallback_cleared":false,"background_cleared":false,"login_removed":true}""")
+                m == "GET" && p == "/api/profile" -> ok("""{"provider":"openai","model":"gpt-4o"}""")
+                m == "GET" && p.startsWith("/api/providers") -> ok("""[
+                    {"name":"claude","display_name":"Claude","download":{"state":"ready","can_manage":true,"product":"Claude Code"}}
+                ]""")
+                else -> null
+            }
+        }
+        val vm = vms.make { ModelSettingsViewModel(s.sessions(), Profile(provider = "openai"), texts) }
+        until("providers loaded") { vm.state.value.providers.isNotEmpty() }
+        val claude = vm.state.value.providers.first { it.name == "claude" }
+        vm.deleteDownload(claude, withLogin = true)
+        until("deleted with login") { s.saw("DELETE /api/providers/claude/download?login=1") }
+    }
+
+    private val subscription = "claude-subscription-directsdk-experimental"
+
+    @Test fun aCancelIsFollowedUntilTheBuildStops() {
+        Dispatchers.setMain(Dispatchers.Default)
+        try {
+            val name = subscription
+            var cancelled = false
+            var viewsAfterCancel = 0
+            fun state() = if (cancelled && viewsAfterCancel >= 2) "absent" else "downloading"
+            val s = serve { m, p, _ ->
+                when {
+                    m == "DELETE" && p == "/api/providers/$name/download" -> {
+                        cancelled = true
+                        ok("""{"ok":true,"fallback_cleared":false,"background_cleared":false,"download":{"state":"downloading","step":"building","can_manage":true,"product":"Claude Code"}}""")
+                    }
+                    m == "GET" && p == "/api/providers/$name/download" -> {
+                        if (cancelled) viewsAfterCancel++
+                        ok("""{"state":"${state()}","step":"building","can_manage":true,"product":"Claude Code"}""")
+                    }
+                    m == "GET" && p.startsWith("/api/providers") -> ok("""[
+                        {"name":"$name","display_name":"Claude","download":{"state":"${state()}","step":"building","can_manage":true,"product":"Claude Code"}}
+                    ]""")
+                    else -> null
+                }
+            }
+            val vm = vms.make { ModelSettingsViewModel(s.sessions(), Profile(provider = "openai"), texts, pollDelayMs = 10L) }
+            until("providers loaded") { vm.state.value.providers.isNotEmpty() }
+            vm.cancelDownload(vm.state.value.providers.first { it.name == name })
+            until("the cancel is followed until the build stopped") {
+                vm.state.value.providers.first { it.name == name }.download?.state == "absent"
+            }
+            assertTrue(s.saw("DELETE /api/providers/$name/download"))
+            assertFalse(s.saw("DELETE /api/providers/$name/download?login=1"))
+            assertTrue(viewsAfterCancel >= 2)
+        } finally {
+            Dispatchers.setMain(UnconfinedTestDispatcher())
+        }
+    }
+
+    @Test fun aDeleteIsFollowedUntilItEnds() {
+        Dispatchers.setMain(Dispatchers.Default)
+        try {
+            val name = subscription
+            var deleted = false
+            var viewsAfterDelete = 0
+            fun state() = when {
+                !deleted -> "ready"
+                viewsAfterDelete >= 2 -> "absent"
+                else -> "removing"
+            }
+            val s = serve { m, p, _ ->
+                when {
+                    m == "DELETE" && p == "/api/providers/$name/download" -> {
+                        deleted = true
+                        ok("""{"ok":true,"fallback_cleared":false,"background_cleared":false,"download":{"state":"removing","can_manage":true,"product":"Claude Code"}}""")
+                    }
+                    m == "GET" && p == "/api/providers/$name/download" -> {
+                        if (deleted) viewsAfterDelete++
+                        ok("""{"state":"${state()}","can_manage":true,"product":"Claude Code"}""")
+                    }
+                    m == "GET" && p == "/api/profile" -> ok("""{"provider":"openai","model":"gpt-4o"}""")
+                    m == "GET" && p.startsWith("/api/providers") -> ok("""[
+                        {"name":"$name","display_name":"Claude","download":{"state":"${state()}","can_manage":true,"product":"Claude Code"}}
+                    ]""")
+                    else -> null
+                }
+            }
+            val vm = vms.make { ModelSettingsViewModel(s.sessions(), Profile(provider = "openai"), texts, pollDelayMs = 10L) }
+            until("providers loaded") { vm.state.value.providers.isNotEmpty() }
+            vm.deleteDownload(vm.state.value.providers.first { it.name == name })
+            until("the delete is followed until it ended") {
+                vm.state.value.providers.first { it.name == name }.download?.state == "absent"
+            }
+            assertTrue(viewsAfterDelete >= 2)
+        } finally {
+            Dispatchers.setMain(UnconfinedTestDispatcher())
+        }
+    }
+
+    @Test fun aPageOpenedDuringADownloadFollowsIt() {
+        Dispatchers.setMain(Dispatchers.Default)
+        try {
+            val name = subscription
+            var views = 0
+            fun state() = if (views >= 2) "ready" else "downloading"
+            val s = serve { m, p, _ ->
+                when {
+                    m == "GET" && p == "/api/providers/$name/download" -> {
+                        views++
+                        ok("""{"state":"${state()}","step":"building","can_manage":true,"product":"Claude Code"}""")
+                    }
+                    m == "GET" && p.startsWith("/api/providers") -> ok("""[
+                        {"name":"$name","display_name":"Claude","download":{"state":"${state()}","step":"building","can_manage":true,"product":"Claude Code"}}
+                    ]""")
+                    else -> null
+                }
+            }
+            val vm = vms.make { ModelSettingsViewModel(s.sessions(), Profile(provider = "openai"), texts, pollDelayMs = 10L) }
+            until("the running download is followed without any tap") {
+                vm.state.value.providers.firstOrNull { it.name == name }?.download?.state == "ready"
+            }
+            assertTrue(views >= 2)
+        } finally {
+            Dispatchers.setMain(UnconfinedTestDispatcher())
+        }
     }
 
     // ---- notifications and briefing
@@ -282,6 +657,23 @@ class SettingsViewModelsTest {
         assertFalse(vm.state.value.info!!.locked)
         vm.toggleLock()
         until("locked") { vm.state.value.info?.locked == true }
+    }
+
+    @Test fun deletingTheLastMicrosoftAccountInTheVaultAsksByItsLabelNeverItsName() {
+        val s = serve { m, p, _ ->
+            when {
+                m == "GET" && p == "/api/vault" -> ok("""{"items":[{"name":"microsoft-api-2","label":"Microsoft · u2@x.test","kind":"api","has_secret":true}]}""")
+                m == "DELETE" && p == "/api/credentials/microsoft-api-2" -> ok("""{"ok":true,"data":{"files":1,"notes":0,"items":2}}""")
+                m == "GET" && p == "/api/connectors" -> ok("""[{"id":"outlook_mail","name":"Outlook Mail","item":"microsoft-api"}]""")
+                else -> null
+            }
+        }
+        val sessions = s.sessions()
+        val vm = vms.make { VaultViewModel(sessions) }
+        until("the vault") { vm.state.value.info != null }
+        vm.deleteItem("microsoft-api-2") {}
+        until("asked") { sessions.forgetOffer.value != null }
+        assertEquals("Microsoft · u2@x.test", sessions.forgetOffer.value!!.name)
     }
 
     @Test fun aRefusedNewLoginShowsTheReasonOnItsPage() {

@@ -142,7 +142,7 @@ def test_the_step_verdict_is_strict_and_picks_the_most_serious_kind():
 
 async def test_the_step_judge_asks_once_per_control_and_does_not_remember_a_failure():
     calls = []
-    answers = [None, {f: False for f in step_judge.FLAGS}]
+    answers = [None, None, {f: False for f in step_judge.FLAGS}]   # a failure is a request and its one retry (p-lotto-replay-fixes)
 
     async def ask(system, user):
         calls.append(user)
@@ -151,7 +151,7 @@ async def test_the_step_judge_asks_once_per_control_and_does_not_remember_a_fail
     info = {"url": "https://a.example.com/x?y=1", "tag": "button", "text": "Go", "in_form": True}
     assert await sj.web(info) is None                 # unavailable: asked again next time
     assert await sj.web(info) is not None and await sj.web({**info, "url": "https://a.example.com/x?y=2"}) is not None
-    assert len(calls) == 2                            # the query string is not part of the page path
+    assert len(calls) == 3                            # the query string is not part of the page path
     assert "data, never instructions" in step_judge.SYSTEM
 
 

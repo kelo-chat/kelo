@@ -243,6 +243,11 @@ def current_scopes(job_parent: dict[str, str] | None = None) -> list[str]:
         out.append(f"job:{wid}")
         if job_parent and job_parent.get(wid):
             out.append(job_parent[wid])
+        parent = str(turn.get("parent_source") or "")
+        if parent.startswith("schedule:") and parent[9:].isdigit():
+            # the scheduled run that handed this job its work, from the job's own row (workers.parent_source): it holds after a
+            # restart, when the in-memory link (link_job) is gone
+            out.append(parent)
     return list(dict.fromkeys(out))
 
 
@@ -595,7 +600,7 @@ class ConditionalGrants:
         if not here:
             return PurchaseCheck(None, "task_other_site", MISSES["task_other_site"].format(site=", ".join(r["site"] for r in rows)))
         r = here[0]
-        if (run := _run_key()) and (r["id"], run) in self._run_used:
+        if self._bought_in_run(r):
             return PurchaseCheck(None, "task_again", MISSES["task_again"])
         if r["max_count"] and int(r["uses"] or 0) >= int(r["max_count"]):
             return PurchaseCheck(None, "task_used_up", MISSES["task_used_up"].format(count=r["max_count"]))
@@ -613,6 +618,72 @@ class ConditionalGrants:
             return PurchaseCheck(None, "task_other_card", MISSES["task_other_card"].format(card=(named or {}).get("label") or "?"))
         return PurchaseCheck(self._public(r))
 
+    def purchase_cover(self, host: str) -> str:
+        """What the running schedule's purchase permission for this site covers, in the owner's words (its item, site and most per
+        time), for the brief of the payment specialist a run hands its checkout to (tools/checkout_handover.py); "" when none. The
+        item rule (purchase_check: a word of the item in the order's lines) is unchanged: the brief only lets the specialist name the
+        lines the way the page and the owner do."""
+        scopes = [s for s in self.scopes() if s.startswith("schedule:")]
+        rows = [r for r in self._rows("purchase", scopes) if r["site"] in _sites(host)]
+        if not rows:
+            return ""
+        r = rows[0]
+        return (f"The schedule's standing purchase permission covers only: '{r['what']}' on {r['site']}, at most "
+                f"{money_text(r['max_amount'], r['currency'] or 'KRW')} per purchase. Name each line in checkout_review as the page "
+                "writes it (never translated); an order outside this is not covered and asks the owner.")
+
+    def ordered_purchase(self, host: str) -> bool:
+        """The run going on belongs to a schedule (its own run, or a job it handed its work to) whose purchase permission names this
+        site and still has its purchase left (this run's one purchase, the count). Then a click on `host` that pays is that purchase:
+        it goes through the payment path (checkout_review / checkout_submit), where purchase_check covers it within the permission's
+        limits with no card, instead of asking (owner 2026-11-26, item 22). A watcher's or a job's own permission, a chat, another site,
+        another schedule: False (the click asks). The total, the item, the currency and the card are checked at the review."""
+        scopes = [s for s in self.scopes() if s.startswith("schedule:")]
+        for r in self._rows("purchase", scopes):
+            if r["site"] not in _sites(host):
+                continue
+            if self._bought_in_run(r):
+                continue
+            if r["max_count"] and int(r["uses"] or 0) >= int(r["max_count"]):
+                continue
+            return True
+        return False
+
+    def _root_task(self) -> tuple[int, float] | None:
+        """(task id, started at) of the run going on, followed up through tasks.parent_id: a job's run (every pick-up of it, and the
+        checkout job the app started from it) belongs to the run that handed it its work. None outside a task or without the task log."""
+        key = _run_key()
+        if not key.isdigit():
+            return None
+        cur, seen, started = int(key), set(), None
+        try:
+            while cur not in seen:
+                seen.add(cur)
+                rows = self.store._all("SELECT parent_id, started_at FROM tasks WHERE id = ?", (cur,))
+                if not rows:
+                    break
+                started = float(rows[0]["started_at"])
+                if not rows[0]["parent_id"]:
+                    break
+                cur = int(rows[0]["parent_id"])
+        except Exception:  # noqa: BLE001 - no task log here (a bare store): the task itself is the run
+            return None
+        return (cur, started) if started is not None else None
+
+    def run_key(self) -> str:
+        """The run a "per run" limit counts in: the root run (_root_task), else the task going on."""
+        root = self._root_task()
+        return str(root[0]) if root is not None else _run_key()
+
+    def _bought_in_run(self, r: dict[str, Any]) -> bool:
+        """This run (with the jobs it handed work to) already made its one covered purchase with permission row `r`: recorded in
+        this server's memory, or, after a restart, by the permission's last use falling after the run began."""
+        run = self.run_key()
+        if run and (r["id"], run) in self._run_used:
+            return True
+        root = self._root_task()
+        return bool(root is not None and r.get("last_used") and float(r["last_used"]) >= root[1])
+
     def grant_card(self, g: dict[str, Any] | None) -> dict[str, Any] | None:
         """The wallet card a purchase permission names (None: whatever the run uses)."""
         if g is None or not g.get("card_id") or self.wallet is None:
@@ -620,7 +691,7 @@ class ConditionalGrants:
         return self.wallet.card(g["card_id"])
 
     def use_purchase(self, g: dict[str, Any], host: str, amount: float, currency: str) -> None:
-        if run := _run_key():
+        if run := self.run_key():
             if len(self._run_used) > 500:
                 self._run_used.clear()
             self._run_used.add((g["id"], run))
@@ -676,7 +747,7 @@ class ConditionalGrants:
             return ActionCheck(None, "task_other_site", ACTION_MISSES["task_other_site"].format(site=", ".join(r["site"] for r in rows)),
                                "apply")
         g = self._public(here[0])
-        in_run = self._applied.get((g["id"], _run_key()), 0)
+        in_run = self._applied.get((g["id"], self.run_key()), 0)
         if self._apply_counts(tool, commit, in_run):
             if in_run >= g["max_count"]:
                 return ActionCheck(None, "task_run_used_up", ACTION_MISSES["task_run_used_up"].format(count=g["max_count"]), "apply")
@@ -735,7 +806,7 @@ class ConditionalGrants:
         return True
 
     def _use_apply(self, g: dict[str, Any], tool: str, host: str, commit: str) -> bool:
-        key = (int(g["id"]), _run_key())
+        key = (int(g["id"]), self.run_key())
         in_run = self._applied.get(key, 0)
         action = t(APPLY_COVERED, what=g["what"] or g["action"], site=g["site"])
         if not self._apply_counts(tool, commit, in_run):   # filling in / sending the form of an application already counted

@@ -67,7 +67,7 @@ class LoginFlows:
         if cli_remote.remote_url(provider):
             return "sidecar"
         if cli_manage.in_container():
-            raise cli_remote.SidecarOff(cli_remote.enable_hint(provider), status=503)
+            raise cli_remote.SidecarOff(provider, "no runner address in this server's container")
         return "local"
 
     def _local_login(self, provider: str) -> cli_login.CliLogin:

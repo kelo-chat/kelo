@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- vi text for strings_cli_download.xml (generated from values/strings_cli_download.xml by tools/strings_sync.py; edit freely, keep the names) -->
+<resources>
+    <string name="cli_download_title">Tải %1$s?</string>
+    <string name="cli_download_body">%1$s sẽ được tải xuống máy chủ Kelo của bạn. Sau khi tải xong, hãy đăng nhập một lần để sử dụng.</string>
+    <string name="cli_download_last_size">Kích thước lần trước trên máy chủ này: %1$s</string>
+    <string name="cli_download_last_time">Lần trước mất %1$s</string>
+    <plurals name="cli_download_minutes">
+        <item quantity="other">%d phút</item>
+    </plurals>
+    <string name="cli_download_yes">Tải xuống</string>
+    <string name="cli_download_button">Tải xuống</string>
+    <string name="cli_download_step_preparing">Đang chuẩn bị…</string>
+    <string name="cli_download_step_building">Đang tải…</string>
+    <string name="cli_download_step_starting">Đang khởi động…</string>
+    <string name="cli_download_elapsed">Đến nay %1$s</string>
+    <string name="cli_download_cancel">Hủy tải xuống</string>
+    <string name="cli_download_retry">Thử lại</string>
+    <string name="cli_download_failed">Quá trình tải xuống chưa hoàn tất.</string>
+    <string name="cli_download_cancel_late">Việc tải xuống đã xong nên không bị hủy.</string>
+    <string name="cli_download_delete">Xóa tệp đã tải</string>
+    <string name="cli_download_removing">Đang xóa…</string>
+    <string name="cli_download_delete_confirm">Xóa %1$s khỏi máy chủ Kelo của bạn?</string>
+    <string name="cli_download_delete_login">Xóa cả thông tin đăng nhập</string>
+    <string name="cli_download_delete_login_kept">Thông tin đăng nhập vẫn được giữ lại, nên nếu tải lại bạn có thể dùng ngay.</string>
+    <string name="cli_download_delete_login_gone">Bạn sẽ cần đăng nhập lại sau khi tải lại.</string>
+    <string name="cli_download_delete_main">Đây là mô hình chính của bạn. Vui lòng chọn mô hình chính khác trước.</string>
+    <string name="cli_download_restart_note">Máy chủ Kelo sẽ khởi động lại một lần khi tải xong. Trò chuyện và dữ liệu vẫn giữ nguyên.</string>
+    <string name="cli_download_work_title">Đang chạy, khởi động lại sẽ làm gián đoạn:</string>
+    <string name="cli_download_work_after">Sau đó, tác vụ nền và lần chạy tự động sẽ tự tiếp tục, trả lời trong trò chuyện có nút Tiếp tục, và yêu cầu phê duyệt đang mở sẽ được hỏi lại.</string>
+    <string name="cli_download_work_unknown">Không đọc được những gì đang chạy trên máy chủ lúc này.</string>
+    <string name="cli_download_work_chat">Trả lời trong trò chuyện</string>
+    <string name="cli_download_work_schedule">Lần chạy tự động</string>
+    <string name="cli_download_work_background">Tác vụ nền</string>
+    <string name="cli_download_work_job">Công việc nền</string>
+    <string name="cli_download_work_approval">Yêu cầu phê duyệt</string>
+    <string name="cli_download_work_payment">Thanh toán</string>
+    <string name="cli_download_work_running">đang chạy từ %1$s</string>
+    <string name="cli_download_work_waiting">đang chờ bạn từ %1$s</string>
+    <string name="cli_download_work_starts">bắt đầu lúc %1$s</string>
+    <string name="cli_download_yes_anyway">Vẫn tải xuống</string>
+    <string name="cli_download_step_restarting">Đang khởi động lại máy chủ Kelo…</string>
+</resources>

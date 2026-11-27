@@ -369,6 +369,8 @@ struct ConnectCardRow: View {
     @Environment(\.kelo) private var c
     @State private var watcher: ConnectCardModel?
     @State private var recheck = 0
+    /// The card's own sign-in ended connected (adding an account): only then its "Notify agent" shows.
+    @State private var signedIn = false
     private var connector: Connector? { watcher?.connector }
     @Environment(\.keloConnectPanel) private var panel
 
@@ -384,8 +386,12 @@ struct ConnectCardRow: View {
                 }
                 if let panel {
                     // the connector's own connect panel, right here in the chat (Android ConnectCard)
-                    panel.make(item.service) { recheck += 1 }
-                    if connector?.status == "connected" {
+                    if item.addAccount, let add = panel.add {
+                        add(item.service, { recheck += 1 }, { signedIn = true })
+                    } else {
+                        panel.make(item.service) { recheck += 1 }
+                    }
+                    if connector?.status == "connected" && DeviceAccountRules.notify(addAccount: item.addAccount, signedIn: signedIn) {
                         PrimaryButton(L(R.string.notify_agent)) {
                             model.settleCard(item.key, .done)
                             model.send(connector?.connect == "mail" ? L(R.string.mail_notify) : L(R.string.chat_connect_notify, name))

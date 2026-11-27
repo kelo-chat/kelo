@@ -44,6 +44,9 @@ class NoOutlook:
     def connected(self) -> bool:
         return False
 
+    def accounts(self) -> list[dict[str, str]]:
+        return []
+
 
 def mail_item(store: Store, provider: str, address: str = "me@example.com", password: str = "app-pass-123", oauth: bool = False) -> str:
     name = f"mail-{provider}"

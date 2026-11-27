@@ -330,15 +330,6 @@ def migrate_all(m: Instances) -> list[tuple[str, str]]:
     return moved
 
 
-def lift_unset_workroom_caps(env: Path) -> list[str]:
-    """A copy set up before 2026-11-22 caps the work room at 2 GB through its compose.yml when nothing is set. Writes 0 (no cap)
-    for each work room size the owner never set, so the next start has none; a size the owner chose stays. Returns what was written."""
-    wrote = {k: "0" for k in ("WORKROOM_MEMORY", "WORKROOM_DISK") if not read_env(env, k)}
-    if wrote:
-        write_env(env, wrote)
-    return sorted(wrote)
-
-
 def size_text(inst: Instance) -> str:
     """'Minimum (RAM 2 GB · CPU 2 · disk 10 GB)', 'No limit', or 'Custom (set one by one)'."""
     name = current_profile(inst)

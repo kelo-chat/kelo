@@ -26,15 +26,13 @@ class ProviderPolicy:
 
     @staticmethod
     def unofficial_name(name: str) -> str | None:
-        try:
+        try:   # the registry decides every alias ("claude" is the API provider); no second table here
             real = get_provider(name).name
         except KeyError:
             return None
         return real if real in UNOFFICIAL else None
 
-    # Off by default (`assistant enable oauth` turns them on): an unofficial provider is then left out of /api/providers and cannot be
-    # newly chosen. One the profile already uses (main, fallback, or the server's default) stays listed and keeps working, so turning
-    # the setting off never breaks a copy that runs on a sign-in.
+    # Listed on every copy except review copies (review.py) and site copies; one the profile uses stays listed on a site copy as before
     def unofficial_in_use(self) -> set[str]:
         prof = self.store.profile()
         return {self.provider_key(n) for n in (prof["provider"] or self.settings.provider, prof["fallback_provider"],

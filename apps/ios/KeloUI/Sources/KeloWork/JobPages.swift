@@ -47,7 +47,7 @@ struct TaskPage: View {
                     MutedText(d.result)
                 }
                 if !d.error.isEmpty { ErrorText(d.error, small: true) }
-                if SkillRules.canSave(d.status) { SaveAsSkillSection(api: model.api, taskId: d.id, onMessage: { model.say($0) }) }
+                if SkillRules.canSave(d.status, reusable: d.reusable) { SaveAsSkillSection(api: model.api, taskId: d.id, onMessage: { model.say($0) }) }
                 if !d.approvals.isEmpty {
                     Text(L(R.string.agent_task_approvals)).font(KeloFont.titleSmall).foregroundStyle(c.ink).padding(.top, 6)
                     VStack(spacing: 0) {
@@ -147,7 +147,7 @@ struct JobPage: View {
                 }
                 if let e = d.error, !e.isEmpty { ErrorText(e, small: true) }
                 TaskGrantsBlock(key: "job:" + id, load: { await model.grants { try await $0.jobGrants(id) } }, revoke: model.revokeGrant)
-                if SkillRules.canSave(d.status) { SaveAsSkillSection(api: model.api, workerId: id, onMessage: { model.say($0) }) }
+                if SkillRules.canSave(d.status, reusable: d.reusable) { SaveAsSkillSection(api: model.api, workerId: id, onMessage: { model.say($0) }) }
                 if !d.task.isEmpty {
                     PanelLabel(L(R.string.work_job_asked))
                     Panel {

@@ -10,7 +10,6 @@ struct ConnectorDetailView: View {
     let api: KeloApi
     @Environment(AppModel.self) private var app
     @Environment(\.kelo) private var c
-    @State private var askDisconnect = false
 
     var body: some View {
         let x = model.state.find(id)
@@ -87,10 +86,7 @@ struct ConnectorDetailView: View {
                 ConnectPanel(connector: broken != nil ? x.with(status: "available") : x, api: api, onChanged: { model.reload() })
             }
             if broken != nil && !x.item.isEmpty {
-                LinkButton(L(R.string.connector_disconnect), danger: true) { askDisconnect = true }
-                    .keloConfirm(L(R.string.mcp_disconnect_confirm, x.name), isPresented: $askDisconnect, yes: L(R.string.connector_disconnect)) {
-                        model.disconnect(item: x.item, name: x.name)
-                    }
+                BrokenDisconnect(x: x, api: api) { model.disconnect(item: x.item, name: x.name) }
             }
         }
         if x.status == "coming_soon" { MutedText(L(R.string.connector_coming_soon_note), small: true) }
@@ -163,5 +159,36 @@ struct DeviceScopes: View {
             }
         }
         .task(id: provider + "|" + connection) { await model.load(provider: provider) }
+    }
+}
+
+/// "Disconnect" under a connection that needs doing again (Android ConnectorsScreen BrokenDisconnect). Not for a service whose panel
+/// lists several accounts: each has its own disconnect there (DeviceAccountRules.headerDisconnect).
+struct BrokenDisconnect: View {
+    let x: ConnectorInfo
+    let disconnect: () -> Void
+    @State private var asking = false
+    @State private var provider: DeviceScopesModel
+
+    init(x: ConnectorInfo, api: KeloApi, disconnect: @escaping () -> Void) {
+        self.x = x; self.disconnect = disconnect
+        _provider = State(initialValue: DeviceScopesModel(api: api))
+    }
+
+    private var via: String { x.via.isEmpty ? x.id : x.via }
+
+    var body: some View {
+        Group {
+            if DeviceAccountRules.headerDisconnect(connect: x.connect, via: via, device: provider.device) {
+                LinkButton(L(R.string.connector_disconnect), danger: true) { asking = true }
+                    .keloConfirm(L(R.string.mcp_disconnect_confirm, x.name), isPresented: $asking, yes: L(R.string.connector_disconnect)) {
+                        disconnect()
+                    }
+            }
+        }
+        .task(id: via + "|" + x.item) {
+            guard x.connect == "device" else { return }
+            await provider.load(provider: via)
+        }
     }
 }

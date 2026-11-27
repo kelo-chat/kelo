@@ -274,12 +274,20 @@ public enum DevicePanelStep: Equatable, Sendable {
     case register
     case startCode
 
-    public static func of(provider: OAuthProvider, flow: OAuthFlow?, byCode: Bool, editingClientId: Bool) -> DevicePanelStep {
-        if provider.connected && (flow == nil || flow?.status == "connected") { return .connected }
+    /// `adding`: "add another account" was chosen (or the chat card asked for it); it only counts for a service with several accounts.
+    /// Without it the steps are exactly the one-account panel's (Android DeviceAccountRules.step).
+    public static func of(provider: OAuthProvider, flow: OAuthFlow?, byCode: Bool, editingClientId: Bool, adding: Bool = false) -> DevicePanelStep {
+        let add = adding && provider.multi
+        if provider.connected && (flow?.status == "connected" || (flow == nil && !add)) { return .connected }
         if let flow, flow.pending { return .waitingForCode }
         if provider.web && !byCode { return .webSignIn }
         if !provider.hasClientId || editingClientId { return .register }
         return .startCode
+    }
+
+    /// "Cancel" back to the account list from the code form: a service with several accounts that has one connected.
+    public func canGoBack(_ provider: OAuthProvider) -> Bool {
+        provider.multi && provider.connected && self != .connected && self != .waitingForCode
     }
 }
 

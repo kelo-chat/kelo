@@ -21,6 +21,7 @@ from assistant.tools.purchase import purchase_tools
 from assistant.tools.vault_tools import vault_tools
 from assistant.wallet import CardDeliveries, Wallet
 from assistant.workers import current_turn
+from fixtures.second_reading import second_reading_agrees  # noqa: F401  (the second reading finds the stated total)
 
 from test_conditional_grants import text_judge
 from test_server import AUTH, TOKEN, Running, scripted

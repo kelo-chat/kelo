@@ -26,6 +26,8 @@ the quietest time learned from the owner's own use (quiet_hours.py, 03:50 until 
 outside the contact hours (proactive wake_start..wake_end), with no chat running and the app unused for IDLE_MINUTES, at most once
 a night. The result comes as a notification (type "server_update"), as does every finished job and, with auto-update off, a new
 version the first time it is seen. The release list is read every CHECK_HOURS.
+The same nightly look asks the updater to try a rolled-back setup upgrade again (POST /setup-retry, once a night, only when the
+updater's status says one waits; with auto-update off, or the updater unreachable, nothing is asked; an older updater answers 404).
 With work running or about to start (update_work.py: a running turn, job, open approval card, a press in flight, or an automatic run
 due before the update's measured restart time, which the updater reports as restart_after) the auto-update does not start. A gap is
 needed: it starts at a look when nothing of that is running, waiting or starting. It tells the owner once that night (notification
@@ -66,6 +68,7 @@ META_SEEN = "server_update:seen_version"
 META_NIGHT = "server_update:auto_night"
 META_AUTO_JOB = "server_update:auto_job"
 META_WAITING = "server_update:waiting_asked"   # the night and version the owner was told that work is running
+META_SETUP_RETRY = "server_update:setup_retry_night"   # the night the updater was asked to retry a rolled-back setup upgrade (D)
 KIND_WORDS = {"chat": N_("Chat"), "schedule": N_("Automatic run"), "background": N_("Task"), "job": N_("Background job"),
               "approval": N_("Approval")}
 WAITING_BODY = N_("Version {version} is ready, but work is going on or about to start: {work}. Open this to update now; "
@@ -189,7 +192,8 @@ class ServerUpdates:
                     update_available=bool(raw.get("update_available")) and not local, checked_at=raw.get("checked_at"), job=job,
                     auto_time=plan["start"].strftime("%H:%M") if plan else None,
                     rollback={**base["rollback"], **{k: v for k, v in (raw.get("rollback") or {}).items() if k in base["rollback"]}})
-        if local:
+        if local:   # a source-built copy never offers a rollback either (the updater refuses it too)
+            base["rollback"] = {"available": False, "version": None, "created_at": None}
             base["message"] = (t("This server uses Google Chrome, which is built on the server machine: update it there with kelo update")
                                if raw.get("reason") == "chrome" else
                                t("Kelo on this server was built from the source files: update it on the server machine with kelo update"))
@@ -224,6 +228,9 @@ class ServerUpdates:
         return self.public(body if code == 200 else await self.raw())
 
     async def start(self, action: str, *, auto: bool = False) -> tuple[int, dict[str, Any]]:
+        raw = await self.raw()   # a source-built copy: refused here, the updater is not asked
+        if raw is not None and raw.get("mode") != "registry":
+            return 409, {"detail": self._refusal({"code": "local"})}
         try:
             code, body = await self.client.call("POST", f"/{action}")
         except UpdaterDown:
@@ -261,6 +268,7 @@ class ServerUpdates:
                 done.append("job")
         if raw.get("mode") != "registry":
             return done
+        await self.ask_setup_retry(raw, now)
         if now - float(raw.get("checked_at") or 0) >= CHECK_HOURS * 3600:
             try:
                 code, body = await self.client.call("POST", "/check")
@@ -296,6 +304,25 @@ class ServerUpdates:
         if code == 202:
             done.append("auto")
         return done
+
+    async def ask_setup_retry(self, raw: dict[str, Any], now: float) -> bool:
+        """Decision D: the nightly look asks the updater once a night to try a rolled-back setup upgrade again. Nothing is asked when
+        auto-update is off, when no retry waits, outside the night or while work runs (due()); the night is marked before the call, so
+        an unreachable updater is not asked again that night. True when the call was made."""
+        if not raw.get("setup_retry_pending") or not self.auto() or not self.due(now):
+            return False
+        job = raw.get("job") if isinstance(raw.get("job"), dict) else {}
+        if job.get("state") == "running":
+            return False
+        plan = self.plan(now)
+        if self.store.meta(META_SETUP_RETRY) == plan["key"]:
+            return False
+        self.store.set_meta(META_SETUP_RETRY, plan["key"])
+        try:
+            await self.client.call("POST", "/setup-retry")
+        except UpdaterDown:
+            return False
+        return True
 
     @staticmethod
     def window(raw: dict[str, Any]) -> float:

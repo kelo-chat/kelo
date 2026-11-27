@@ -218,6 +218,39 @@ class AndroidSession:
             return "setup"   # the control of an app's first screen the setup judge chose (nothing else flagged it): no card
         return got
 
+    def drag_tap(self, args: dict[str, Any]) -> dict[str, Any] | None:
+        """A real swipe that drags a control: android_tap's arguments at its start, so it is judged and asked like a tap of that control
+        ("slide to pay"). None (it only moves the screen, as before) for a swipe by direction, one that starts inside a node that scrolls
+        (a list, pages, a carousel, pull to refresh), and one whose start holds no tappable control (a map, a picture, nothing read).
+        Not covered: a slide control the screen reading does not show, and swipe-to-delete in a list (docs/click-judge.md)."""
+        if args.get("direction") or _tap_point(args) is not None:
+            return None
+        x, y = args.get("x1"), args.get("y1")
+        if isinstance(x, bool) or isinstance(y, bool) or not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+            return None
+        screen = self.screen()
+        if screen is None or screen.scrolls_at(int(x), int(y)):
+            return None
+        item = screen.at(int(x), int(y))
+        return {"x": int(x), "y": int(y)} if item is not None and item.clickable and not item.editable else None
+
+    def step_kind(self, tool: str, args: dict[str, Any]) -> str:
+        """What judge() says of any step that acts like a tap, for the server's rules (turn_engine.judged_kind): a tap and typing as
+        judged, a swipe that is a tap as its tap, Enter as what it submits in a field (enter_kind's verdict) or as the focused control's
+        tap. "" for a step that only moves about; Enter on nothing read is "unknown"."""
+        if tool in ("android_tap", "android_type"):
+            return self.judge(tool, args)
+        if tool == "android_swipe":
+            tap = _tap_point(args) or self.drag_tap(args)
+            return self.judge("android_tap", tap) if tap is not None else ""
+        if tool == "android_key" and str(args.get("key") or "") == "enter":
+            screen = self.screen()
+            focused = next((i for i in (screen.items if screen is not None else []) if i.focused), None)
+            if focused is None:
+                return "unknown"
+            return self.enter_cached(focused) if focused.editable else self.judge("android_tap", {"ref": focused.ref})
+        return ""
+
     def _net_key(self, item: Item) -> tuple[str, str, str]:
         screen = self.screen()
         return self.owner, item.ref, screen.app if screen is not None else ""
@@ -574,12 +607,15 @@ def android_tools(client: DeviceClient, reader: ScreenReader | None = None, *, g
 
     # ---- the other steps that act on the screen: a swipe that is a tap, Enter, and opening an app
     async def swipe_ok(args: dict[str, Any]) -> bool:
-        tap = _tap_point(args)
-        return True if tap is None else await decider("android_tap")(tap)   # a real swipe only moves the screen
+        tap = _tap_point(args) or s.drag_tap(args)   # a swipe that is a tap, or one that drags a control, is judged as that tap
+        return True if tap is None else await decider("android_tap")(tap)   # any other swipe only moves the screen
 
     async def describe_swipe(args: dict[str, Any]) -> str:
         tap = _tap_point(args)
-        return await describe_tap(tap) if tap is not None else ""
+        if tap is not None:
+            return await describe_tap(tap)
+        drag = s.drag_tap(args)
+        return t("Drag on {host}.", host=s.package() or "?") + warning(drag, "android_tap") if drag is not None else ""
 
     async def key_ok(args: dict[str, Any]) -> bool:
         if str(args.get("key") or "") != "enter":

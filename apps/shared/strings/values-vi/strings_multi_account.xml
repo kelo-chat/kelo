@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- vi text for strings_multi_account.xml (edit freely, keep the names) -->
+<resources>
+    <string name="device_add_account">Thêm tài khoản %1$s khác</string>
+    <string name="device_account_problem">Đăng nhập của tài khoản này không còn hoạt động. Vui lòng đăng nhập lại.</string>
+    <string name="device_sign_in_again">Đăng nhập lại</string>
+    <string name="device_disconnect_account_confirm">Ngắt kết nối %1$s? Token đã lưu cho tài khoản này sẽ bị xóa.\nBạn có thể thu hồi quyền truy cập riêng ở mục “Ứng dụng được ủy quyền” trong phần cài đặt của %2$s.</string>
+    <string name="device_other_account">Bạn đã đăng nhập bằng %1$s, một tài khoản khác, nên tài khoản này được thêm mới.</string>
+    <string name="device_account_renewed">%1$s đã được kết nối nên chỉ gia hạn đăng nhập.</string>
+</resources>

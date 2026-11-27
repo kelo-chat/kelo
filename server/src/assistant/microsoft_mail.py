@@ -1,5 +1,6 @@
-"""The Outlook mailbox (Outlook.com, Hotmail, Live, Microsoft 365) through Microsoft Graph, with the same sign-in as the Outlook connector
-(vault item "microsoft-api", the typed-code connection of oauth_connect.py; its access token is renewed first when it has run out).
+"""The Outlook mailboxes (Outlook.com, Hotmail, Live, Microsoft 365) through Microsoft Graph, with the Outlook connector's sign-in: one
+Graph mailbox per connected Microsoft account, named by microsoft_accounts ("outlook", "outlook-2", ...). Each account has its own vault
+item, its own token, its own message numbers and its own permission choice (microsoft_accounts.py).
 
 It is one more mailbox behind mailboxes.Mailboxes, in the same shape as an IMAP one (mail.Mail), so the chat's email tools, the morning
 briefing and the heads-ups read it like any other:
@@ -12,7 +13,7 @@ briefing and the heads-ups read it like any other:
   arrivals what was received after a cursor time (proactive.py): inbox / Other inbox / Junk Email, every page
   recent   the newest inbox messages of the last minutes with their text and sender headers (a sign-in code: tools/login_code.py)
 Graph names a message by a long id; the tools speak in short numbers like IMAP's uids, so each id gets a number (UidMap, kept in the
-store, the newest MAX_UIDS per mailbox).
+store, the newest MAX_UIDS per mailbox). The numbers are shared out across the Outlook accounts, so a number means one message only.
 
 The permission the owner chose when connecting decides what works: "Mail, calendar and contacts" (Mail.ReadWrite, Mail.Send) reads,
 changes and sends; "Read only" (Mail.Read) only reads, and a change or a send says to connect Outlook again with the wider choice.
@@ -33,6 +34,7 @@ from urllib.parse import quote, urlencode as _urlencode
 from . import mail_html
 from .mail import BODY_CAP, MailError, Selection, _sender_headers, is_bulk
 from .mcp_oauth import open_token
+from .microsoft_accounts import FIRST_ITEM, FIRST_NAME, HOST, MicrosoftAccounts, MsAccount, fill_identity, is_name
 from .netguard import NetGuardError, fetch
 from .store import Store
 from .vault import VaultError, use_credential
@@ -41,9 +43,8 @@ def urlencode(q: dict[str, str]) -> str:
     return _urlencode(q, quote_via=quote)   # spaces as %20: Graph reads a "+" in $filter / $search as a plus
 
 
-ITEM = "microsoft-api"
-ACCOUNT = "outlook"
-HOST = "graph.microsoft.com"
+ITEM = FIRST_ITEM      # the first account's vault item (the others: microsoft_accounts.item_of)
+ACCOUNT = FIRST_NAME   # the first account's mailbox name
 API = f"https://{HOST}/v1.0"
 MAX_UIDS = 3000
 MAX_MATCHES = 5000          # messages one change may cover (a search over a whole folder)
@@ -59,10 +60,12 @@ SELECT = "id,subject,from,receivedDateTime,isRead,inferenceClassification,intern
 
 
 class UidMap:
-    """Short numbers for Graph's long message ids, per mailbox, kept in the store (the newest MAX_UIDS)."""
+    """Short numbers for Graph's long message ids, per mailbox, kept in the store (the newest MAX_UIDS). With `shared` (the name of a
+    counter meta), a new number is one above every number any Outlook account has handed out, so the same number never names messages of
+    two accounts: a number given with the wrong account points at nothing."""
 
-    def __init__(self, store: Store, account: str):
-        self.store, self.key = store, f"mail-uids:{account}"
+    def __init__(self, store: Store, account: str, shared: str = ""):
+        self.store, self.key, self.shared = store, f"mail-uids:{account}", shared
 
     def _load(self) -> dict[str, Any]:
         try:
@@ -71,16 +74,34 @@ class UidMap:
             v = {}
         return v if isinstance(v, dict) and isinstance(v.get("ids"), dict) else {"n": 0, "ids": {}}
 
+    def _base(self, data: dict[str, Any]) -> int:
+        """The number the next new ids go after: this mailbox's own counter, or with `shared` the highest any Outlook account handed out
+        (every counter is read once per call, not once per new id)."""
+        seen = [int(data.get("n") or 0)]
+        if self.shared:
+            seen.append(int(self.store.meta(self.shared) or 0))
+            for name, raw in self.store.meta_prefix("mail-uids:").items():   # every other Outlook account's counter
+                if is_name(name):
+                    try:
+                        seen.append(int(json.loads(raw).get("n") or 0))
+                    except (ValueError, AttributeError):
+                        continue
+        return max(seen)
+
     def numbers(self, ids: list[str]) -> list[str]:
         data = self._load()
         rev = {v: k for k, v in data["ids"].items()}
-        out = []
-        for i in ids:
-            if i not in rev:
-                data["n"] = int(data.get("n") or 0) + 1
-                rev[i] = str(data["n"])
-                data["ids"][rev[i]] = i
-            out.append(rev[i])
+        fresh = [i for i in dict.fromkeys(ids) if i not in rev]
+        if fresh:   # the whole batch is numbered in one pass: base+1, base+2, ... in the order the ids came
+            n = self._base(data)
+            for i in fresh:
+                n += 1
+                rev[i] = str(n)
+                data["ids"][str(n)] = i
+            data["n"] = n
+            if self.shared:
+                self.store.set_meta(self.shared, str(n))
+        out = [rev[i] for i in ids]
         if len(data["ids"]) > MAX_UIDS:
             keep = sorted(data["ids"], key=int)[-MAX_UIDS:]
             data["ids"] = {k: data["ids"][k] for k in keep}
@@ -93,6 +114,10 @@ class UidMap:
         if missing:
             raise MailError(f"uid {missing[0]} is not one email_list gave for this mailbox; list the messages again")
         return [known[n] for n in numbers]
+
+    def knows(self, number: str) -> bool:
+        """Whether this mailbox's listing gave that number (no network)."""
+        return str(number) in self._load()["ids"]
 
 
 def _iso(v: Any) -> float:
@@ -119,60 +144,82 @@ def _headers(row: dict[str, Any]) -> email.message.Message:
     return msg
 
 
+def _shown(a: MsAccount) -> str:
+    return f"{a.name} ({a.address})" if a.address else a.name
+
+
 class GraphMail:
     def __init__(self, store: Store, *, fetcher: Callable[..., Any] = fetch):
         self.store, self.fetcher = store, fetcher
-        self.uids = UidMap(store, ACCOUNT)
+        self.accts = MicrosoftAccounts(store)
 
-    # ---- the account
+    def knows(self, account: str, uid: str) -> bool:
+        """Whether the listing of this Outlook account gave the number `uid` (no network)."""
+        return self._uids(self._account(account)).knows(uid)
+
+    def _uids(self, a: MsAccount) -> UidMap:
+        return UidMap(self.store, a.name, shared=f"mail-uids-next:{FIRST_NAME}")
+
+    # ---- the accounts
     def connected(self) -> bool:
-        item = self.store.credential(ITEM)
-        return bool(item and item.get("has_secret") and item.get("kind") == "api")
+        return bool(self.accts.all())
 
-    def read_only(self) -> bool:
-        from .oauth_connect import DeviceFlows
-        return DeviceFlows(self.store).granted_scope("microsoft") == "read"
+    def read_only(self, a: MsAccount) -> bool:
+        return self.accts.scope(a.item) == "read"
 
     def accounts(self) -> list[dict[str, Any]]:
-        if not self.connected():
-            return []
-        label = str((self.store.credential(ITEM) or {}).get("label") or "")
-        address = label.split(" · ")[-1] if " · " in label else ""
-        return [{"name": ACCOUNT, "provider": "outlook", "label": f"Outlook · {address}" if address else "Outlook", "address": address}]
+        return [{"name": a.name, "provider": "outlook", "label": f"Outlook · {a.address}" if a.address else "Outlook", "address": a.address}
+                for a in self.accts.all()]
+
+    def _account(self, account: str) -> MsAccount:
+        """The account a tool named: "" when there is exactly one; else its name, item or address."""
+        mine = self.accts.all()
+        if not mine:
+            raise MailError("Outlook is not connected; ask the user to connect it in the Connectors tab")
+        want = (account or "").strip()
+        if not want:
+            if len(mine) == 1:
+                return mine[0]
+            raise MailError("several Outlook accounts are connected; say which with account: " + ", ".join(_shown(a) for a in mine))
+        a = self.accts.find(want)
+        if a is None:
+            raise MailError(f"no connected Outlook account is called {want!r}; connected: " + ", ".join(_shown(x) for x in mine))
+        return a
 
     # ---- one request
-    async def _call(self, method: str, url: str, tool: str, detail: str, body: Any = None,
+    async def _call(self, a: MsAccount, method: str, url: str, tool: str, detail: str, body: Any = None,
                     headers: dict[str, str] | None = None) -> tuple[int, Any]:
-        if not self.connected():
-            raise MailError("Outlook is not connected; ask the user to connect it in the Connectors tab")
+        who = f"Outlook ({a.address})" if a.address else "Outlook"
         try:
-            cred = await open_token(self.store, use_credential(self.store, ITEM, tool=tool, kind="api", detail=detail), self.fetcher)
+            cred = await open_token(self.store, use_credential(self.store, a.item, tool=tool, kind="api", detail=detail), self.fetcher)
             reply = await self.fetcher(method, url if url.startswith("https://") else API + url, allowed_hosts=[HOST],
                                        headers={"Authorization": f"Bearer {cred['secret']}", "Accept": "application/json",
                                                 **({"Content-Type": "application/json"} if body is not None else {}), **(headers or {})},
                                        content=json.dumps(body).encode() if body is not None else None)
+            if reply.status == 200 and not a.id:   # connected before ids were kept: its id is asked once, with this token
+                await fill_identity(self.store, a.item, self.fetcher, cred["secret"])
         except VaultError as e:
             raise MailError(str(e)) from None
         except NetGuardError as e:
-            raise MailError(f"Outlook could not be reached ({str(e)[:120]}); nothing was repeated") from None
+            raise MailError(f"{who} could not be reached ({str(e)[:120]}); nothing was repeated") from None
         try:
             data = json.loads(reply.body) if reply.body else {}
         except ValueError:
             data = {}
         if reply.status in (401,):
-            raise MailError("Outlook refused the sign-in; ask the user to connect Outlook again in the Connectors tab")
+            raise MailError(f"{who} refused the sign-in; ask the user to connect Outlook again in the Connectors tab")
         if reply.status == 403:
-            raise MailError(READ_ONLY if self.read_only() else "Outlook did not allow this (HTTP 403); ask the user to connect Outlook again")
+            raise MailError(READ_ONLY if self.read_only(a) else f"{who} did not allow this (HTTP 403); ask the user to connect Outlook again")
         return reply.status, data
 
-    async def _folder(self, name: str, tool: str) -> tuple[str, str]:
+    async def _folder(self, a: MsAccount, name: str, tool: str) -> tuple[str, str]:
         """(the folder's id or well-known name for a URL, its readable name)."""
         n = (name or "INBOX").strip()
         known = WELL_KNOWN.get(n.casefold())
         if known:
             return known, n
-        st, data = await self._call("GET", "/me/mailFolders?" + urlencode({"$filter": f"displayName eq '{n.replace(chr(39), chr(39) * 2)}'",
-                                                                          "$top": "1", "$select": "id,displayName"}), tool, f"folder {n}")
+        st, data = await self._call(a, "GET", "/me/mailFolders?" + urlencode({"$filter": f"displayName eq '{n.replace(chr(39), chr(39) * 2)}'",
+                                                                              "$top": "1", "$select": "id,displayName"}), tool, f"folder {n}")
         rows = data.get("value") if isinstance(data, dict) else None
         if st != 200 or not rows:
             raise MailError(f"there is no folder {n!r} in Outlook (none is created)")
@@ -200,18 +247,43 @@ class GraphMail:
     # ---- reading
     async def list(self, account: str = "", folder: str = "INBOX", query: str = "", limit: int = 10, unread: bool = False,
                    skip_bulk: bool = False) -> list[dict[str, Any]]:
+        rows, _fid, _fname = await self._list_rows(self._account(account), folder, query, limit, unread, skip_bulk)
+        return rows
+
+    async def _list_rows(self, a: MsAccount, folder: str, query: str, limit: int, unread: bool, skip_bulk: bool) -> tuple[list[dict[str, Any]], str, str]:
+        """The rows of list() and the folder's id and readable name (for look())."""
         limit = max(1, min(int(limit or 10), 30))
-        fid, fname = await self._folder(folder, "email_list")
+        fid, fname = await self._folder(a, folder, "email_list")
         want = limit
         top = min(30, limit * 3) if skip_bulk else limit
-        st, data = await self._call("GET", f"/me/mailFolders/{quote(fid)}/messages?" + urlencode(self._query(query, unread, skip_bulk, top)),
+        st, data = await self._call(a, "GET", f"/me/mailFolders/{quote(fid)}/messages?" + urlencode(self._query(query, unread, skip_bulk, top)),
                                     "email_list", f"{fname} {query}".strip())
         if st != 200:
             raise MailError(f"Outlook answered HTTP {st} for the message list")
         rows = [r for r in data.get("value") or [] if isinstance(r, dict) and r.get("id")]
-        nums = self.uids.numbers([str(r["id"]) for r in rows])
+        nums = self._uids(a).numbers([str(r["id"]) for r in rows])
         out = [self._row(r, n) for r, n in zip(rows, nums)]
-        return [m for m in out if not m["bulk"]][:want] if skip_bulk else out
+        return ([m for m in out if not m["bulk"]][:want] if skip_bulk else out), fid, fname
+
+    async def _folder_size(self, a: MsAccount, fid: str, fname: str) -> tuple[int | None, str]:
+        """The folder's message count and display name (one request; None when Graph does not give a count)."""
+        try:
+            st, data = await self._call(a, "GET", f"/me/mailFolders/{quote(fid)}?" + urlencode({"$select": "displayName,totalItemCount"}),
+                                        "email_list", f"{fname} (count)")
+        except Exception:  # noqa: BLE001 - the count is extra: any failure leaves it unknown, never the empty listing
+            return None, fname
+        if st != 200 or not isinstance(data, dict) or not isinstance(data.get("totalItemCount"), int):
+            return None, fname
+        return int(data["totalItemCount"]), str(data.get("displayName") or fname)
+
+    async def look(self, account: str = "", folder: str = "INBOX", query: str = "", limit: int = 10, unread: bool = False) -> dict[str, Any]:
+        """list() and where it looked. The folder's count is asked only when nothing came back (a list with mail costs no extra request)."""
+        a = self._account(account)
+        rows, fid, fname = await self._list_rows(a, folder, query, limit, unread, False)
+        total = None
+        if not rows:
+            total, fname = await self._folder_size(a, fid, fname)
+        return {"rows": rows, "folder": fname, "total": total, "account": a.name, "address": a.address}
 
     # ---- what arrived since the last look (proactive.py)
     @staticmethod
@@ -224,6 +296,7 @@ class GraphMail:
         page of it. kind "inbox": unread, Outlook's Focused inbox, no bulk headers; "promo": the Other inbox, unread; "junk": Junk Email,
         read or not. No cursor (first time): nothing, and a cursor at now. The cursor is the time this look started minus a safety margin
         (mail Graph shows a little late); the margin's overlap is left to the ledger. Raises MailError when Outlook can not be read."""
+        a = self._account(account)
         start = datetime.now(timezone.utc)
         fresh = {"t": (start - timedelta(seconds=ARRIVAL_MARGIN)).strftime("%Y-%m-%dT%H:%M:%SZ")}
         if cursor is None or not str(cursor.get("t") or ""):
@@ -236,7 +309,7 @@ class GraphMail:
         rows: list[dict[str, Any]] = []
         skip = 0
         while True:
-            st, data = await self._call("GET", f"/me/mailFolders/{folder}/messages?" + urlencode({
+            st, data = await self._call(a, "GET", f"/me/mailFolders/{folder}/messages?" + urlencode({
                 "$filter": " and ".join(cond), "$orderby": "receivedDateTime asc", "$top": str(ARRIVAL_PAGE), "$skip": str(skip),
                 "$select": SELECT + ",bodyPreview"}), "proactive", f"new mail ({kind})")
             if st != 200:
@@ -246,7 +319,7 @@ class GraphMail:
             if len(page) < ARRIVAL_PAGE:
                 break
             skip += ARRIVAL_PAGE
-        nums = self.uids.numbers([str(r["id"]) for r in rows])
+        nums = self._uids(a).numbers([str(r["id"]) for r in rows])
         out = []
         for r, n in zip(rows, nums):
             row = self._row(r, n)
@@ -258,8 +331,9 @@ class GraphMail:
     async def read(self, account: str, uid: str, folder: str = "INBOX") -> dict[str, Any]:
         if not re.fullmatch(r"\d{1,12}", uid or ""):
             raise MailError("uid must be the number email_list gave")
-        mid = self.uids.ids([uid])[0]
-        st, r = await self._call("GET", f"/me/messages/{quote(mid)}?" + urlencode(
+        a = self._account(account)
+        mid = self._uids(a).ids([uid])[0]
+        st, r = await self._call(a, "GET", f"/me/messages/{quote(mid)}?" + urlencode(
             {"$select": "subject,from,toRecipients,ccRecipients,receivedDateTime,body,internetMessageId,hasAttachments,conversationId"}),
             "email_read", f"{folder} {uid}", headers={"Prefer": 'outlook.body-content-type="text"'})
         if st != 200:
@@ -270,16 +344,27 @@ class GraphMail:
             text = unescape(re.sub(r"<[^>]+>", " ", re.sub(r"(?is)<(script|style).*?</\1>", " ", text)))
         files: list[str] = []
         if r.get("hasAttachments"):
-            st2, att = await self._call("GET", f"/me/messages/{quote(mid)}/attachments?$select=name", "email_read", f"attachments {uid}")
-            files = [str(a.get("name")) for a in (att.get("value") or []) if st2 == 200 and isinstance(a, dict) and a.get("name")]
+            st2, att = await self._call(a, "GET", f"/me/messages/{quote(mid)}/attachments?$select=name", "email_read", f"attachments {uid}")
+            files = [str(x.get("name")) for x in (att.get("value") or []) if st2 == 200 and isinstance(x, dict) and x.get("name")]
         return {"uid": uid, "from": _who(r.get("from")), "to": ", ".join(_who(x) for x in r.get("toRecipients") or []),
                 "cc": ", ".join(_who(x) for x in r.get("ccRecipients") or []), "subject": str(r.get("subject") or ""),
                 "date": str(r.get("receivedDateTime") or ""), "message_id": str(r.get("internetMessageId") or ""), "references": "",
                 "text": re.sub(r"\n{3,}", "\n\n", text).strip()[:BODY_CAP * 4], "attachments": files}
 
     async def recent(self, minutes: float = 15, limit: int = 12, tool: str = "find_login_code") -> list[dict[str, Any]]:
+        """The newest inbox messages of the last minutes, of every connected Outlook account (each message names its own account). An
+        account that can not be read is left out; the others still count."""
+        out: list[dict[str, Any]] = []
+        for a in self.accts.all():
+            try:
+                out += await self._recent_of(a, minutes, limit, tool)
+            except MailError:
+                continue
+        return sorted(out, key=lambda m: -(m.get("arrived") or m.get("at") or 0))   # newest first across the accounts, as Mailboxes.recent
+
+    async def _recent_of(self, a: MsAccount, minutes: float, limit: int, tool: str) -> list[dict[str, Any]]:
         since = datetime.now(timezone.utc) - timedelta(minutes=minutes)
-        st, data = await self._call("GET", "/me/mailFolders/inbox/messages?" + urlencode({
+        st, data = await self._call(a, "GET", "/me/mailFolders/inbox/messages?" + urlencode({
             "$filter": f"receivedDateTime ge {since.strftime('%Y-%m-%dT%H:%M:%SZ')}", "$orderby": "receivedDateTime desc",
             "$top": str(max(1, min(limit, 30))), "$select": "subject,from,receivedDateTime,body,internetMessageHeaders"}),
             tool, f"messages of the last {int(minutes)} minutes", headers={"Prefer": 'outlook.body-content-type="text"'})
@@ -292,29 +377,29 @@ class GraphMail:
             except ValueError:
                 at = 0.0
             out.append({"from": _who(r.get("from")), "subject": str(r.get("subject") or ""), "at": at, "arrived": at,
-                        "text": str((r.get("body") or {}).get("content") or "")[:6000], **_sender_headers(_headers(r)), "account": ACCOUNT})
+                        "text": str((r.get("body") or {}).get("content") or "")[:6000], **_sender_headers(_headers(r)), "account": a.name})
         return out
 
     # ---- changing messages
-    async def _matches(self, sel: Selection, tool: str) -> tuple[list[tuple[str, str, str]], str]:
+    async def _matches(self, a: MsAccount, sel: Selection, tool: str) -> tuple[list[tuple[str, str, str]], str]:
         """[(number, Graph id, subject)] of the chosen messages, and the folder's name."""
-        fid, fname = await self._folder(sel.folder, tool)
+        fid, fname = await self._folder(a, sel.folder, tool)
         if sel.uids:
-            return [(n, i, "") for n, i in zip(sel.uids, self.uids.ids(list(sel.uids)))], fname
+            return [(n, i, "") for n, i in zip(sel.uids, self._uids(a).ids(list(sel.uids)))], fname
         url = f"/me/mailFolders/{quote(fid)}/messages?" + urlencode(self._query(sel.query, sel.unread, False, 100, "id,subject"))
         found: list[dict[str, Any]] = []
         while url and len(found) < MAX_MATCHES:
-            st, data = await self._call("GET", url, tool, f"{fname} {sel.query}".strip())
+            st, data = await self._call(a, "GET", url, tool, f"{fname} {sel.query}".strip())
             if st != 200:
                 raise MailError(f"Outlook answered HTTP {st} for the search")
             found += [r for r in data.get("value") or [] if isinstance(r, dict) and r.get("id")]
             nxt = str(data.get("@odata.nextLink") or "")
             url = nxt if nxt.startswith(API + "/") else ""
         found = found[:MAX_MATCHES]
-        nums = self.uids.numbers([str(r["id"]) for r in found])
+        nums = self._uids(a).numbers([str(r["id"]) for r in found])
         return [(n, str(r["id"]), str(r.get("subject") or "")) for n, r in zip(nums, found)], fname
 
-    async def _dest(self, action: str, to: str, tool: str) -> tuple[str, str]:
+    async def _dest(self, a: MsAccount, action: str, to: str, tool: str) -> tuple[str, str]:
         if action == "archive":
             return "archive", "Archive"
         if action == "trash":
@@ -322,25 +407,27 @@ class GraphMail:
         if action == "move":
             if not to.strip():
                 raise MailError("say which folder to move them to")
-            return await self._folder(to, tool)
+            return await self._folder(a, to, tool)
         return "", ""
 
     async def plan(self, account: str, action: str, sel: Selection, to: str = "") -> dict[str, Any]:
-        if self.read_only():
+        a = self._account(account)
+        if self.read_only(a):
             raise MailError(READ_ONLY)
-        todo, fname = await self._matches(sel, "email_update")
-        _dest_id, dest = await self._dest(action, to, "email_update")
+        todo, fname = await self._matches(a, sel, "email_update")
+        _dest_id, dest = await self._dest(a, action, to, "email_update")
         subjects = [" ".join(s.split())[:60] for _, _, s in todo if s][:5] if len(todo) <= 5 else []
-        return {"uids": [int(n) for n, _, _ in todo], "folder": fname, "dest": dest, "subjects": subjects, "account": ACCOUNT}
+        return {"uids": [int(n) for n, _, _ in todo], "folder": fname, "dest": dest, "subjects": subjects, "account": a.name}
 
     async def update(self, account: str, action: str, sel: Selection, to: str = "", approved: list[int] | None = None) -> dict[str, Any]:
-        if self.read_only():
+        a = self._account(account)
+        if self.read_only(a):
             raise MailError(READ_ONLY)
-        todo, fname = await self._matches(sel, "email_update")
+        todo, fname = await self._matches(a, sel, "email_update")
         if approved is not None:   # the trash card showed these: never more than the user saw
-            keep = {str(a) for a in approved}
+            keep = {str(x) for x in approved}
             todo = [x for x in todo if x[0] in keep]
-        dest_id, dest = await self._dest(action, to, "email_update")
+        dest_id, dest = await self._dest(a, action, to, "email_update")
         patch = {"read": {"isRead": True}, "unread": {"isRead": False}, "flag": {"flag": {"flagStatus": "flagged"}},
                  "unflag": {"flag": {"flagStatus": "notFlagged"}}}.get(action)
         if patch is None and not dest_id:
@@ -351,7 +438,7 @@ class GraphMail:
             reqs = [{"id": str(k), "method": "PATCH" if patch else "POST",
                      "url": f"/me/messages/{quote(mid)}" + ("" if patch else "/move"), "headers": {"Content-Type": "application/json"},
                      "body": patch if patch else {"destinationId": dest_id}} for k, (_, mid, _) in enumerate(part)]
-            st, data = await self._call("POST", f"{API}/$batch", "email_update", f"{action} {len(part)} message(s)", body={"requests": reqs})
+            st, data = await self._call(a, "POST", f"{API}/$batch", "email_update", f"{action} {len(part)} message(s)", body={"requests": reqs})
             if st != 200:
                 stopped = f"HTTP {st}"
                 break
@@ -361,11 +448,11 @@ class GraphMail:
             if ok < len(part):
                 bad = next((r for r in answers if not 200 <= int(r.get("status") or 0) < 300), {})
                 if int(bad.get("status") or 0) == 403:
-                    raise MailError(READ_ONLY if self.read_only() else "Outlook did not allow this change (HTTP 403)")
+                    raise MailError(READ_ONLY if self.read_only(a) else "Outlook did not allow this change (HTTP 403)")
                 stopped = str(((bad.get("body") or {}).get("error") or {}).get("message") or f"HTTP {bad.get('status')}")[:160]
                 break
         if done:
-            self.store.add_vault_log(ITEM, "used", f"{action}: {done} message(s)")
+            self.store.add_vault_log(a.item, "used", f"{action}: {done} message(s)")
         return {"done": done, "total": len(todo), "already": 0, "folder": fname, "dest": dest, "gmail": False, "labels_only": False,
                 "stopped": stopped}
 
@@ -374,10 +461,11 @@ class GraphMail:
                    folder: str = "INBOX", reply_to: str = "", bcc: list[str] | None = None, html: str = "") -> str:
         """`html`: the designed version (mail_html.clean). Graph holds one body per message, so the HTML replaces the plain text
         (contentType HTML); a reply with HTML is a draft reply that is given that body and then sent."""
-        if self.read_only():
+        a = self._account(account)
+        if self.read_only(a):
             raise MailError(READ_ONLY)
-        people = [a.strip() for a in [*to, *(cc or []), *(bcc or [])] if a.strip()]
-        if not to or not all(re.fullmatch(r"[^@\s,<>]+@[^@\s,<>]+\.[^@\s,<>]+", a) for a in people):
+        people = [x.strip() for x in [*to, *(cc or []), *(bcc or [])] if x.strip()]
+        if not to or not all(re.fullmatch(r"[^@\s,<>]+@[^@\s,<>]+\.[^@\s,<>]+", x) for x in people):
             raise MailError("every recipient must be a plain email address")
         if len(people) > 20:
             raise MailError("at most 20 recipients")
@@ -385,32 +473,32 @@ class GraphMail:
         if html.strip() and not designed:
             raise MailError("the designed (HTML) version has nothing left to send once its unsafe parts are removed")
         content = {"contentType": "HTML", "content": designed} if designed else {"contentType": "Text", "content": body[:50_000]}
-        msg: dict[str, Any] = {"toRecipients": [{"emailAddress": {"address": a}} for a in to],
-                               "ccRecipients": [{"emailAddress": {"address": a}} for a in cc or []],
-                               "bccRecipients": [{"emailAddress": {"address": a}} for a in bcc or []]}
+        msg: dict[str, Any] = {"toRecipients": [{"emailAddress": {"address": x}} for x in to],
+                               "ccRecipients": [{"emailAddress": {"address": x}} for x in cc or []],
+                               "bccRecipients": [{"emailAddress": {"address": x}} for x in bcc or []]}
         if reply_to and re.fullmatch(r"[^@\s,<>]+@[^@\s,<>]+\.[^@\s,<>]+", reply_to):
             msg["replyTo"] = [{"emailAddress": {"address": reply_to}}]
         if reply_to_uid:
-            mid = quote(self.uids.ids([reply_to_uid])[0])
+            mid = quote(self._uids(a).ids([reply_to_uid])[0])
             if designed:
-                st, draft = await self._call("POST", f"/me/messages/{mid}/createReply", "email_send", f"reply to {len(people)} recipient(s)")
+                st, draft = await self._call(a, "POST", f"/me/messages/{mid}/createReply", "email_send", f"reply to {len(people)} recipient(s)")
                 did = quote(str((draft or {}).get("id") or "")) if isinstance(draft, dict) else ""
                 if st not in (200, 201) or not did:
                     raise MailError(f"Outlook did not start the reply (HTTP {st}); nothing was sent")
-                await self._call("PATCH", f"/me/messages/{did}", "email_send", f"reply to {len(people)} recipient(s)",
+                await self._call(a, "PATCH", f"/me/messages/{did}", "email_send", f"reply to {len(people)} recipient(s)",
                                  body={**msg, "body": content})
-                st, _ = await self._call("POST", f"/me/messages/{did}/send", "email_send", f"reply to {len(people)} recipient(s)")
+                st, _ = await self._call(a, "POST", f"/me/messages/{did}/send", "email_send", f"reply to {len(people)} recipient(s)")
             else:
-                st, _ = await self._call("POST", f"/me/messages/{mid}/reply", "email_send", f"reply to {len(people)} recipient(s)",
+                st, _ = await self._call(a, "POST", f"/me/messages/{mid}/reply", "email_send", f"reply to {len(people)} recipient(s)",
                                          body={"message": msg, "comment": body[:50_000]})
         else:
             msg.update({"subject": subject[:300], "body": content})
-            st, _ = await self._call("POST", "/me/sendMail", "email_send", f"to {len(people)} recipient(s)",
+            st, _ = await self._call(a, "POST", "/me/sendMail", "email_send", f"to {len(people)} recipient(s)",
                                      body={"message": msg, "saveToSentItems": True})
         if st not in (200, 202):
             raise MailError(f"Outlook did not send it (HTTP {st}); nothing was repeated")
-        self.store.add_vault_log(ITEM, "used", f"email sent to {len(people)} recipient(s)")
+        self.store.add_vault_log(a.item, "used", f"email sent to {len(people)} recipient(s)")
         return f"sent to {', '.join(people)}"
 
 
-__all__ = ["ACCOUNT", "GraphMail", "READ_ONLY", "UidMap"]
+__all__ = ["ACCOUNT", "ITEM", "GraphMail", "READ_ONLY", "UidMap"]

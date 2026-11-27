@@ -30,6 +30,12 @@ from typing import Any
 
 from .page_paths import with_path
 
+# The two parts of reading a control that the payment window's "was it on the page at the approval" check shares with TARGET_JS
+# (checkout.PAGE_CONTROLS_JS): how its words are read (cut as every reading of a control here is), and which element a press on any
+# element acts on (the nearest control around it, else the element itself). TARGET_JS below holds both, word for word (a test checks).
+CLEAN_JS = r"""const clean = (s) => (s || '').replace(/\s+/g, ' ').trim().slice(0, 160);"""
+ACT_SELECTOR = "button, a[href], [role=button], [role=link], [role=tab], [role=menuitem], [role=option], input, select, textarea, summary, label"
+
 # Read from the page for one element (Playwright `locator.evaluate`): what the user would see and what the element would do.
 TARGET_JS = with_path(r"""(el) => {
   const clean = (s) => (s || '').replace(/\s+/g, ' ').trim().slice(0, 160);
@@ -71,7 +77,7 @@ TARGET_JS = with_path(r"""(el) => {
   const rawHref = tag === 'a' ? (act.getAttribute('href') || '') : '';
   if (/^\s*javascript:/i.test(rawHref)) code.push(rawHref.replace(/^\s*javascript:/i, ''));
   const seenFns = new Set();
-  const resolveFns = (src, depth) => {
+  const resolveFns = (src, depth, into = code) => {
     if (depth > 2) return;
     for (const m of src.matchAll(/([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\(/g)) {
       const name = m[1];
@@ -83,11 +89,18 @@ TARGET_JS = with_path(r"""(el) => {
       let body = '';
       try { body = Function.prototype.toString.call(f); } catch (e) {}
       if (!body || /\[native code\]/.test(body)) continue;
-      code.push(body.slice(0, 3000));
-      resolveFns(body.slice(0, 3000), depth + 1);
+      into.push(body.slice(0, 3000));
+      resolveFns(body.slice(0, 3000), depth + 1, into);
     }
   };
   for (const c of code.slice()) resolveFns(c, 1);
+  // what Enter in this field would run when no form is submitted (BrowserSession.enter_info): inline key handlers of the field and two
+  // parents, and the page's own functions they call (two levels). Key listeners added with addEventListener are read by DevTools.
+  const keyCode = [];
+  for (let n = act, i = 0; n && n.nodeType === 1 && i < 3; n = n.parentElement, i++) {
+    for (const ev of ['onkeydown', 'onkeypress', 'onkeyup']) { const v = n.getAttribute(ev); if (v) keyCode.push(v); }
+  }
+  for (const c of keyCode.slice()) resolveFns(c, 1, keyCode);
   // the element is read again by DevTools through this CSS path (never a page global); empty when the path does not find it alone
   const judgePath = keloPath(act);
   const judgeHits = judgePath ? document.querySelectorAll(judgePath) : [];
@@ -128,7 +141,7 @@ TARGET_JS = with_path(r"""(el) => {
     sceneParts.push('w:' + clean(d.getAttribute('aria-label') || (head && head.innerText) || d.innerText || '').replace(/\d/g, '#').slice(0, 60));
   }
   return {
-    structure_read: true, handler_src: code.join('\n;\n').slice(0, 12000),
+    structure_read: true, handler_src: code.join('\n;\n').slice(0, 12000), key_src: keyCode.join('\n;\n').slice(0, 12000),
     link_target: (tag === 'a' || tag === 'area') ? (act.getAttribute('target') || '') : '', form_target: formTarget,
     pay_page: payPage,
     in_form: !!form, tag, type, role: (act.getAttribute('role') || '').toLowerCase(), cursor: getComputedStyle(act).cursor || '',
@@ -222,6 +235,16 @@ def structure(info: dict[str, Any] | None) -> str:
     if real_link:
         return "goes"
     return ""
+
+
+def judge_signals(info: dict[str, Any] | None) -> dict[str, bool]:
+    """The structural facts of a control the step judge is shown (docs/click-judge.md step 3): whether it submits a form, whether its
+    code sends a request, whether its code opens another page or a window, and whether the listeners it runs could be read at all.
+    Facts only, all of them at once (structure() above stops at the first): the judge weighs them with the rest of the page."""
+    i = info or {}
+    src = str(i.get("handler_src") or "")
+    return {"submits_form": bool(i.get("submits")), "code_sends_request": bool(_STATE_CODE.search(src)),
+            "code_opens_page_or_window": bool(_OPEN_CODE.search(src)), "click_code_read": bool(i.get("listeners_read"))}
 
 
 def click_route(info: dict[str, Any] | None) -> str:

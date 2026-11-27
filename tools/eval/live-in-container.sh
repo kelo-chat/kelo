@@ -7,7 +7,7 @@
 #   1. builds docker/server.Dockerfile from this checkout as kelotest-eval;
 #   2. starts kelotest-eval-<pid> from it on the main instance's keyring network (the "keyring" name resolves there) with the variable
 #      NAMES the server container has for the key container and the model call (KEYRING_URL, KEYRING_TOKEN, ASSISTANT_SECRET_KEY,
-#      ASSISTANT_TOKEN, ASSISTANT_UNOFFICIAL_PROVIDERS); values go from `docker inspect` straight into the container, never to the screen
+#      ASSISTANT_TOKEN); values go from `docker inspect` straight into the container, never to the screen
 #      or to a file on this Mac (the env file lives in the container's tmpfs);
 #   3. copies the database with SQLite's backup API run inside the server container (read-only source, serialized in memory, streamed
 #      through stdout as a tar together with master.key) into the throwaway container's tmpfs. Nothing is written into /state;
@@ -49,7 +49,7 @@ if [ "$BUILD" = 1 ]; then say "building $IMAGE"; docker build -q -f "$REPO/docke
 
 # names only come from here; the values travel from docker inspect into the container
 env_lines() { docker inspect "$SERVER" --format '{{range .Config.Env}}{{println .}}{{end}}' \
-  | grep -E '^(KEYRING_URL|KEYRING_TOKEN|ASSISTANT_SECRET_KEY|ASSISTANT_TOKEN|ASSISTANT_UNOFFICIAL_PROVIDERS)=' || true; }
+  | grep -E '^(KEYRING_URL|KEYRING_TOKEN|ASSISTANT_SECRET_KEY|ASSISTANT_TOKEN)=' || true; }
 
 docker run -d --name "$NAME" --network "$NET" --tmpfs /work:rw,mode=1777,exec --memory 1g --cap-drop ALL \
   --security-opt no-new-privileges --entrypoint sleep "$IMAGE" 7200 >/dev/null

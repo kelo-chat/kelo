@@ -15,6 +15,10 @@ An update of one copy (the main one, or `assistant update <name>`; `assistant in
     `<repo>:rollback-<copy>-<time>` so it cannot be pruned, and written to `instances/<copy>/rollback.json` with its id. Each copy keeps its
     newest KELO_ROLLBACK_SETS rollback points (its env file; default 2, `assistant backups [copy] --rollback-sets N` sets it):
     rollback.json and its `earlier`; older rollback tags of that copy are removed after every update, good or failed.
+    When an update changes compose.yml (the setup file), its point also names the file as it was (`setup`), and a point without one
+    goes back to the file the next newer setup change replaced: a rollback puts back the images and the setup file together. The
+    setup catch-up (updater_service.py) changes only the file under the images that run, so its own point is never a way back: the
+    point it keeps is the release before, with the file from before the catch-up (Updater._way_back).
  3. Backup, inside the data volume (`/state/.backups/<time>/`, made by the server's own user with umask 077, so it stays exactly as
     private as the live data): a consistent copy of assistant.db made with SQLite's backup API (checked with integrity_check), and
     every other file of the state (home folder, notes, uploads, installed packages, master.key when there is one) as a tar.gz.
@@ -30,8 +34,8 @@ An update of one copy (the main one, or `assistant update <name>`; `assistant in
     go back to what they were, so another copy never picks up a broken build when it restarts. A run that fails before the restart
     puts every copy's rollback.json back and removes its own tags and Kelo's dangling images, so it leaves nothing behind.
 
-`assistant rollback [copy]` goes back to the last rollback point on purpose (`--to <id>` goes to the earlier point); it is the only
-way to downgrade. `assistant backups [copy]` lists the backups (`--rollback-sets N` sets how many rollback sets the copy keeps). The next `assistant update` of a held copy clears the hold and brings it to the newest images.
+`assistant rollback [copy]` goes back to the last rollback point on purpose, images and setup file (`--to <id>` goes to the earlier
+point); it is the only way to downgrade. `assistant backups [copy]` lists the backups (`--rollback-sets N` sets how many rollback sets the copy keeps). The next `assistant update` of a held copy clears the hold and brings it to the newest images.
 
 THE MIGRATION RULE. The schema is upgraded in place at start-up (store.py and the modules that own a table: CREATE TABLE IF NOT
 EXISTS, then ALTER TABLE ADD COLUMN for a missing column). There is no down-migration, and an older server is not guaranteed to work on
@@ -48,12 +52,14 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, Self
 
 from .cli import CLIS, ensure_keyring_token, read_env, remove_env, write_env
+from .installers import INSTALLERS_HELPER, tidy_installers
 from .instances import IMAGE_VARS, MAIN, Instance, InstanceError, Instances
+from .setup_files import SetupFiles, SetupRefused, fingerprint, layout
 
 KEEP_BACKUPS = 3
 HEALTH_TIMEOUT = 180.0
@@ -197,8 +203,11 @@ print(json.dumps(res))
 
 # Opt-in services built from this checkout (profile -> service). An update builds each one a copy has in COMPOSE_PROFILES: on
 # 2026-11-14 the android bridge was not built, the restart found no image and the update rolled back (and the server was down).
-LOCAL_PROFILE_BUILDS = {"android": "android"}
-LOCAL_PROFILE_IMAGES = {"android": ("KELO_ANDROID_IMAGE", "assistant-android:local")}   # compose.yml: the image each one is built to
+LOCAL_PROFILE_BUILDS = {"android": "android", "updater": "updater"}
+LOCAL_PROFILE_IMAGES = {
+    "android": ("KELO_ANDROID_IMAGE", "assistant-android:local"),
+    "updater": ("KELO_UPDATER_IMAGE", "assistant-updater:local"),
+}   # compose.yml: the image each one is built to
 
 class UpdateError(Exception):
     """A step failed; the message says which one and why (never a secret)."""
@@ -214,6 +223,15 @@ def _http_get(url: str, headers: dict[str, str] | None = None, timeout: float = 
         return r.status_code, r.json()
     except ValueError:
         return r.status_code, None
+
+
+def lift_unset_workroom_caps(env: Path) -> list[str]:
+    """A copy set up before 2026-11-22 caps the work room at 2 GB through its compose.yml when nothing is set. Writes 0 (no cap)
+    for each work room size the owner never set, so the next start has none; a size the owner chose stays. Returns what was written."""
+    wrote = {k: "0" for k in ("WORKROOM_MEMORY", "WORKROOM_DISK") if not read_env(env, k)}
+    if wrote:
+        write_env(env, wrote)
+    return sorted(wrote)
 
 
 def _size(n: int | float | None) -> str:
@@ -307,6 +325,10 @@ class Updater:
         if check and r.returncode != 0:
             raise UpdateError(f"`{' '.join(cmd[:4])} ...` failed (exit {r.returncode}): {self._tail(r)}")
         return r
+
+    def _run_raw(self, cmd: list[str], *, capture_output: bool = True, env: dict[str, str] | None = None) -> Any:
+        """Like _run, with the output as bytes (a file read out of an image). `capture_output` is accepted for setup_files.image_file."""
+        return self.m.run(cmd, cwd=self.m.root, capture_output=True, env=env or dict(os.environ))
 
     @staticmethod
     def _tail(r: Any) -> str:
@@ -407,23 +429,76 @@ class Updater:
         return ", ".join(f"{self._who(i)} keeps its newest {ns[i.name]}" for i in insts)
 
     def points(self, inst: Instance) -> list[dict[str, Any]]:
-        """The copy's rollback points, newest first: rollback.json and its `earlier` list (at most keep_sets(inst))."""
+        """The copy's rollback points, newest first: rollback.json and its `earlier` list (at most keep_sets(inst)), each with the
+        setup file it goes back to (_with_setups)."""
         p = self.point(inst)
         if not p or not p.get("images"):
             return []
         earlier = [e for e in p.get("earlier") or [] if isinstance(e, dict) and e.get("images")]
-        return [p, *earlier][:self.keep_sets(inst)]
+        return self._with_setups([{k: v for k, v in p.items() if k != "setup_run"}, *earlier])[:self.keep_sets(inst)]
+
+    def targets(self, inst: Instance, *, server: str | None = None) -> list[dict[str, Any]]:
+        """The points a rollback goes to, newest first.
+        - A copy held at a rollback point (KELO_IMAGE in its env file names a point's server image tag) is offered that point, the
+          one in use, and the older ones: the offer never moves further back by itself, and never forward to a version it left.
+        - Otherwise a newest point whose own update raised the setup file (its record's stamp is its id) and that holds the server
+          image the copy runs was saved by the setup catch-up merged before 0.10.9: it is not a previous version, so it is left out
+          (its record is on the next older point already, _with_setups; without one nothing is offered). Only such a point needs the
+          running server image: `server` when the caller has it (status), else one look.
+        """
+        pts = self.points(inst)
+        pin = read_env(inst.env, "KELO_IMAGE")
+        if pin:
+            used = next((n for n, p in enumerate(pts) if (p.get("images") or {}).get("KELO_IMAGE", {}).get("tag") == pin), None)
+            return pts[used:] if used is not None else pts
+        top = pts[0] if pts else {}
+        setup = top.get("setup")
+        if isinstance(setup, dict) and setup.get("stamp") == top.get("id"):
+            now = server if server is not None else self.current_id(inst, "KELO_IMAGE")
+            if (top.get("images") or {}).get("KELO_IMAGE", {}).get("id") == now:
+                return pts[1:]
+        return pts
 
     @staticmethod
-    def _earlier(prev: dict[str, Any] | None, images: dict[str, dict[str, str]], keep: int = KEEP_ROLLBACK_SETS) -> list[dict[str, Any]]:
-        """The points a new point keeps as `earlier`: the previous point and its earlier ones, minus any with the very same images
-        (that is the same set, not a second one), at most keep - 1."""
+    def _with_setups(chain: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """A chain of points, newest first, where each point without a setup record gets the record of the nearest newer point that
+        has one. A point without a record means its update left compose.yml as it was, so going back to it puts back the file the
+        next newer setup change replaced."""
+        out: list[dict[str, Any]] = []
+        carry: dict[str, Any] | None = None
+        for p in chain:
+            if isinstance(p.get("setup"), dict) and p["setup"].get("file"):
+                carry = p["setup"]
+            elif carry is not None:
+                p = {**p, "setup": carry}
+            out.append(p)
+        return out
+
+    @staticmethod
+    def _chain(prev: dict[str, Any] | None) -> list[dict[str, Any]]:
+        """rollback.json as a list of points, newest first (without its `earlier` and `setup_run` keys)."""
         if not prev:
             return []
+        return [{k: v for k, v in prev.items() if k not in ("earlier", "setup_run")},
+                *[e for e in prev.get("earlier") or [] if isinstance(e, dict)]]
+
+    @classmethod
+    def _earlier(cls, prev: dict[str, Any] | None, images: dict[str, dict[str, str]], keep: int = KEEP_ROLLBACK_SETS,
+                 setup: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        """The points a new point keeps as `earlier`: the previous point and its earlier ones, minus any with the very same images
+        (that is the same set, not a second one), at most keep - 1. `setup`: the new point's own setup record. Setup records are
+        carried down first (_with_setups), so a point that goes never takes its setup file with it."""
         ids = {v: i["id"] for v, i in images.items()}
-        chain = [{k: v for k, v in prev.items() if k != "earlier"}, *[e for e in prev.get("earlier") or [] if isinstance(e, dict)]]
+        chain = cls._with_setups([{"setup": setup}, *cls._chain(prev)])[1:]
         chain = [p for p in chain if p.get("images") and {v: i.get("id") for v, i in p["images"].items()} != ids]
         return chain[:max(0, keep - 1)]
+
+    def _way_back(self, inst: Instance, run: dict[str, Any], before: dict[str, Any] | None) -> dict[str, Any]:
+        """The rollback point a copy keeps after a setup catch-up: the newest earlier point whose images differ from the ones that run
+        now (the release before), with the setup file from before the catch-up, and its earlier ones (keep_sets). The catch-up's own
+        point (`run`) holds the images that run now, so it is never a way back: without an older point the copy keeps none ({})."""
+        older = self._earlier(before, run["images"], self.keep_sets(inst) + 1, setup=run.get("setup"))
+        return {**older[0], "earlier": older[1:]} if older else {}
 
     def _put_points_back(self, insts: list[Instance], before: dict[str, dict[str, Any] | None]) -> None:
         """A run that did not change these copies leaves their rollback.json as it found it (none stays none)."""
@@ -472,7 +547,16 @@ class Updater:
         out = ["server", "workroom", "vpn", "voice", *(["browser", "egress"] if inst.browser else [])]
         if inst.browser:                       # Instances.start leaves the sidecars out for a copy without a browser
             out += [svc for var in self.used_vars(inst) if var.startswith("KELO_CLI_") for svc in IMAGE_VARS[var][1]]
-        return out
+        defined = self.defined_services()      # an older setup (compose.yml) has fewer services: only those are checked
+        return [s for s in out if not defined or s in defined]
+
+    def defined_services(self) -> frozenset[str]:
+        """The services compose.yml defines (setup_files.layout); empty when it cannot be read or names none (then services() keeps
+        its fixed list)."""
+        try:
+            return frozenset(layout((self.m.root / "compose.yml").read_text(encoding="utf-8")).services)
+        except OSError:
+            return frozenset()
 
     def image_id(self, ref: str) -> str | None:
         r = self._run(["docker", "image", "inspect", "-f", "{{.Id}}", ref])
@@ -624,11 +708,16 @@ class Updater:
             "takes longer)")
 
     # ------------------------------------------------------------------ 2. rollback point
+    def current_id(self, inst: Instance, var: str, env: dict[str, str] | None = None) -> str | None:
+        """The image id the copy runs for `var`: its container's image, else the image its env names (None when there is none)."""
+        env = env if env is not None else self.m.image_env(inst)
+        return next((i for i in (self.container_image(inst, s) for s in IMAGE_VARS[var][1]) if i), None) or self.image_id(env[var])
+
     def record(self, inst: Instance, stamp: str) -> dict[str, dict[str, str]]:
         env = self.m.image_env(inst)
         images: dict[str, dict[str, str]] = {}
         for var in self.used_vars(inst):
-            iid = next((i for i in (self.container_image(inst, s) for s in IMAGE_VARS[var][1]) if i), None) or self.image_id(env[var])
+            iid = self.current_id(inst, var, env)
             if not iid:
                 continue                       # never built (a sidecar switched on but not built yet): nothing to go back to
             tag = f"{_repo(self.m.shared_image(var))}:rollback-{inst.name}-{stamp}"
@@ -681,14 +770,16 @@ class Updater:
         finally:                                    # a failed build is measured too: the next disk check learns from a full disk
             self._save_peak([t for _, ts in steps for t in ts], watch.used)
 
-    def healthy(self, inst: Instance, *, need_db: bool = True) -> str | None:
-        """None when the copy works, else what is wrong at the deadline."""
+    def healthy(self, inst: Instance, *, need_db: bool = True, need: Sequence[str] = (), volumes: Sequence[str] = ()) -> str | None:
+        """None when the copy works, else what is wrong at the deadline. `need`: services the new setup adds (they must run);
+        `volumes`: volumes the new setup adds (they must exist)."""
         deadline = self.monotonic() + self.health_timeout
         auth = {"Authorization": f"Bearer {read_env(inst.env, 'ASSISTANT_TOKEN')}"}
         problem = "it did not start"
         while True:
             up = self.running(inst)
             missing = [s for s in self.services(inst) if s not in up]
+            missing += [s for s in need if s not in up and s not in missing]
             if "server" in missing:
                 problem = "the server container is not running (see: docker compose logs server)"
             else:
@@ -706,11 +797,27 @@ class Updater:
                         problem = f"a request without a model (GET /api/profile) failed (HTTP {code or 'no answer'})"
                     elif missing:
                         problem = f"not running: {', '.join(missing)}"
+                    elif (vol := self._missing_volume(inst, volumes)):
+                        problem = f"volume {vol} is missing"
                     else:
                         return None
             if self.monotonic() >= deadline:
                 return f"{problem}, after {int(self.health_timeout)} seconds"
             self.sleep(2)
+
+    def _missing_volume(self, inst: Instance, volumes: Sequence[str]) -> str | None:
+        """The first of `volumes` the copy's project does not have (`docker volume inspect <project>_<name>`), else None."""
+        if not volumes:
+            return None
+        r = self._run(self.m.compose(inst, "config", "--format", "json"), env=self.m.compose_env(inst))
+        try:
+            project = str(json.loads(r.stdout or "{}").get("name") or "")
+        except ValueError:
+            project = ""
+        for vol in volumes:
+            if not project or self._run(["docker", "volume", "inspect", f"{project}_{vol}"]).returncode != 0:
+                return vol
+        return None
 
     # ------------------------------------------------------------------ going back
     def _hold(self, inst: Instance, point: dict[str, Any]) -> None:
@@ -725,18 +832,29 @@ class Updater:
         write_env(inst.env, pins)
 
     def _go_back(self, inst: Instance, point: dict[str, Any], *, restore_data: bool) -> bool:
-        """Hold the copy at the point's images; put the backup back when the schema moved; restart. True when data was restored."""
-        self._hold(inst, point)
+        """Hold the copy at the point's images; put the backup back when the schema moved; restart. True when data was restored.
+        A point from an update that changed compose.yml puts that file back first, and the copy starts without services the old file
+        does not define."""
+        pins = {v: read_env(inst.env, v) for v in IMAGE_VARS}
+        self._hold(inst, point)                # first: a copy held at the point is left alone by the setup catch-up, even when cut here
+        if point.get("setup"):
+            try:
+                if SetupFiles(self.m.root).restore(point["setup"]):
+                    self.out("compose.yml is back to the version it had before the update.")
+            except (SetupRefused, OSError) as e:   # the file cannot go back: the pins go back to what they were, nothing is half done
+                write_env(inst.env, {v: x for v, x in pins.items() if x})
+                remove_env(inst.env, [v for v, x in pins.items() if not x])
+                raise UpdateError(str(e)) from None
         restored = False
         if restore_data:
             self._run(self.m.compose(inst, "stop", "server"), env=self.m.compose_env(inst))
             now = self.helper(inst, "info", fresh=True).get("schema")
-            if now != point.get("schema"):
+            if point.get("schema") is not None and now != point.get("schema"):   # no schema in the backup: no data to put back
                 if not point.get("backup"):
                     raise UpdateError("the database changed and there is no backup to put back")
                 self.helper(inst, "restore", point["backup"], fresh=True)
                 restored = True
-        self.m.start(inst.name, build_if_missing=False)
+        self.m.start(inst.name, build_if_missing=False, remove_orphans=bool(point.get("setup")))
         return restored
 
     def _restore_shared(self, before: dict[str, str | None]) -> None:
@@ -806,6 +924,27 @@ class Updater:
         images. Without this every update left several GB behind until the disk filled (owner, 2026-11-15)."""
         self._run(["docker", "image", "prune", "-f", "--filter", "dangling=true", "--filter", "label=chat.kelo.image"])
 
+    def prune_setup_backups(self) -> list[str]:
+        """Removes instances/.setup/compose-<stamp>.yml backups that no kept rollback point of any copy names and that an upgrade in
+        progress does not need (setup.json record). The same keep rule as the rollback points (2.5). Returns the names removed."""
+        files = SetupFiles(self.m.root)
+        if not files.dir.is_dir():
+            return []
+        keep: set[str] = set()
+        for name in [MAIN, *self.m.names()]:
+            for p in self.points(self.m.load(name)):
+                if isinstance(p.get("setup"), dict) and p["setup"].get("file"):
+                    keep.add(str(p["setup"]["file"]))
+        st = files.state()
+        if st.get("state") in ("writing", "restarting") and isinstance(st.get("record"), dict) and st["record"].get("file"):
+            keep.add(str(st["record"]["file"]))
+        removed = []
+        for f in sorted(files.dir.glob("compose-*.yml")):
+            if f.name not in keep:
+                f.unlink(missing_ok=True)
+                removed.append(f.name)
+        return removed
+
     def tidy(self, insts: list[Instance], *, why: str, releases: bool = False) -> None:
         """Cleanup after an update (good or failed), a rollback, or in the disk check: each copy's rollback sets beyond its newest
         what it keeps (keep_sets), old release images (after a good registry update), Kelo's dangling images. Says which sets went and the
@@ -817,6 +956,7 @@ class Updater:
             if releases:
                 self.prune_old_releases(insts)
             self.prune_untagged()
+            setup_backups = self.prune_setup_backups()
             after = self._free(insts)
         except Exception as e:  # noqa: BLE001
             self.out(f"Cleanup after the {why} was skipped ({type(e).__name__}); this does not change the result.")
@@ -827,14 +967,14 @@ class Updater:
                 n = self.keep_sets(inst)
                 self.out(f"{self._who(inst)}: removed {len(stamps)} old rollback set{'' if len(stamps) == 1 else 's'} "
                          f"({', '.join(stamps)}); the newest {n} {'is' if n == 1 else 'are'} kept.")
+        if setup_backups:
+            self.out(f"Cleanup after the {why}: {len(setup_backups)} old setup file backup{'' if len(setup_backups) == 1 else 's'} removed.")
         if before is not None and after is not None:
             self.out(f"Cleanup after the {why}: unused Kelo images removed; Docker disk free {_size(before)} -> {_size(after)}.")
 
     def tidy_installers(self, insts: list[Instance]) -> None:
         """After a good update: each copy's downloads folder keeps, per platform, only the installer its manifest names
-        (downloads.tidy_installers, run inside its server container). Silent when nothing goes; never raises."""
-        from .downloads import INSTALLERS_HELPER, tidy_installers
-
+        (installers.tidy_installers, run inside its server container). Silent when nothing goes; never raises."""
         for inst in insts:
             folder = read_env(inst.env, "ASSISTANT_DOWNLOADS_DIR") or "/state/downloads"
 
@@ -861,8 +1001,8 @@ class Updater:
             for inst in insts:
                 missing = [c for c in clis if CLI_VAR[c] not in self.used_vars(inst)]
                 if missing:
-                    raise InstanceError(f"not enabled for {self._who(inst)}: {', '.join(missing)}. "
-                                        f"Run `assistant setup --cli {missing[0]}` (or `assistant enable oauth`) first.")
+                    raise InstanceError(f"{self._who(inst)} has no {missing[0]} container yet: download it in the app (My -> Model), "
+                                        f"or on the server computer: kelo instance cli {inst.name} download {missing[0]}")
         stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(self.clock()))
         self.result = {"outcome": "failed", "changed": False, "data_restored": False, "problem": None, "stamp": stamp, "updated": []}
         kind = self._kind(build, clis)
@@ -884,10 +1024,9 @@ class Updater:
             self.out(f"Update stopped before changing anything: {e}.")
             self.result["problem"] = str(e)
             return 1
-        from . import limits
         for inst in insts:   # a copy made before the key container existed gets its shared secret before it restarts
             ensure_keyring_token(inst.env)
-            limits.lift_unset_workroom_caps(inst.env)  # the work room has no default cap since 2026-11-22: older setups get it lifted before they restart
+            lift_unset_workroom_caps(inst.env)  # the work room has no default cap since 2026-11-22: older setups get it lifted before they restart
         shared_before = {v: self.image_id(self.m.shared_image(v)) for v in IMAGE_VARS}
         before_points = {i.name: self.point(i) for i in insts}
         points: dict[str, dict[str, Any]] = {}
@@ -939,6 +1078,21 @@ class Updater:
             self.result["problem"] = "work is running"
             return 1
         took = t1 - t0                                                   # the time until the restart (update_gate.UpdateTimes)
+        change = getattr(self.source, "setup_plan", None)                # the release needs newer setup files (compose.yml)
+        setup_files = SetupFiles(self.m.root)
+        setup_rec: dict[str, Any] | None = None
+        if change is not None:                 # compose.yml and the images change in one update: one backup, one rollback point
+            release_version = getattr(getattr(self.source, "release", None), "version", None)
+            setup_files.save_state(state="writing", stamp=stamp, from_level=change.from_level, to_level=change.to_level,
+                                   release=release_version, reason=None, to_fingerprint=fingerprint(change.new_text),
+                                   from_fingerprint=None, record=None)
+            setup_rec = setup_files.backup(stamp)
+            for inst in insts:
+                points[inst.name]["setup"] = setup_rec
+                self._save_point(inst, points[inst.name])
+            setup_files.write(change.new_text)
+            setup_files.save_state(state="restarting", record=setup_rec, from_fingerprint=setup_rec["fingerprint"],
+                                   to_fingerprint=fingerprint(change.new_text))
         done: list[str] = []
         for inst in insts:
             point = points[inst.name]
@@ -947,9 +1101,9 @@ class Updater:
             self.result["changed"] = True
             remove_env(inst.env, list(IMAGE_VARS))             # an update ends any hold from an earlier rollback
             try:
-                self.m.start(inst.name, build_if_missing=False)
+                self.m.start(inst.name, build_if_missing=False, remove_orphans=change is not None)
                 self.step("health")
-                problem = self.healthy(inst)
+                problem = self.healthy(inst, need=change.added_services, volumes=change.added_volumes) if change else self.healthy(inst)
             except Exception as e:  # noqa: BLE001 - any failure here must still roll back
                 code = getattr(e, "returncode", None)
                 problem = f"restarting the containers failed ({f'exit {code}' if code is not None else type(e).__name__})"
@@ -960,7 +1114,12 @@ class Updater:
                 continue
             rest = [i for i in insts if i.name not in done and i is not inst]
             self._put_points_back(rest, before_points)        # not restarted: their rollback points stay what they were
-            return self._failed(inst, point, problem, shared_before if not done else None, rest=rest, everyone=insts)
+            if change is None:
+                return self._failed(inst, point, problem, shared_before if not done else None, rest=rest, everyone=insts)
+            return self._failed_setup(inst, point, problem, rest=rest, everyone=insts, done=[i for i in insts if i.name in done],
+                                      points=points, setup_rec=setup_rec, setup_files=setup_files)
+        if change is not None:
+            setup_files.save_state(state="done")
         self.tidy(insts, why="update", releases=True)
         self.tidy_installers(insts)
         self.result.update(outcome="done")
@@ -971,6 +1130,154 @@ class Updater:
             finish(self)
         self.step("done")
         return 0
+
+    def _failed_setup(self, inst: Instance, point: dict[str, Any], problem: str, *, rest: list[Instance], everyone: list[Instance],
+                      done: list[Instance], points: dict[str, dict[str, Any]], setup_rec: dict[str, Any] | None,
+                      setup_files: SetupFiles) -> int:
+        """A failed update that changed compose.yml: compose.yml goes back first (it is shared), then every copy already restarted
+        and the failed one go back to their points. Copies not restarted keep their points (the caller put them back). The setup
+        state keeps the outcome: rolled_back (retried at the next look) or rollback_failed (final, reported)."""
+        back_ok = True
+        if setup_rec is not None:
+            try:
+                setup_files.restore(setup_rec)
+            except SetupRefused:
+                back_ok = False
+        for d in done:                                    # the copies that already ran the new setup
+            try:
+                self._go_back(d, points[d.name], restore_data=True)
+                if self.healthy(d, need_db=False) is not None:
+                    back_ok = False
+            except (UpdateError, InstanceError, OSError):
+                back_ok = False
+        rc = self._failed(inst, point, problem, None, rest=rest, everyone=everyone)
+        if not back_ok:
+            self.result["outcome"] = "rollback_failed"
+        self._save_setup_outcome(setup_files, problem)
+        return rc
+
+    def _save_setup_outcome(self, setup_files: SetupFiles, problem: str) -> None:
+        """Saves what happened to the setup update: rolled_back (tried again when the server's nightly check asks the updater) or
+        rollback_failed (final, reported in the job)."""
+        if self.result.get("outcome") == "rolled_back":
+            setup_files.save_state(state="rolled_back", reason=problem)
+        else:
+            setup_files.save_state(state="rollback_failed", reason=problem)
+
+    def setup_upgrade(self, insts: list[Instance], change: Any, *, release_version: str | None, stamp: str,
+                      resume: bool = False) -> int:
+        """The setup catch-up (2.2 A): compose.yml is replaced by the release's own file with the images that already run. `change` is
+        setup_files.Plan. `resume` continues an upgrade that stopped after it began: what is missing is done (the record and the
+        points are kept; the file is written only when it is still the file the record holds). Returns 0 when every copy is healthy on
+        the new setup, else 1 (the copies are back on their previous setup)."""
+        files = SetupFiles(self.m.root)
+        self.result = {"outcome": "failed", "changed": False, "data_restored": False, "problem": None, "stamp": stamp, "updated": []}
+        new_fp = fingerprint(change.new_text)
+        if not resume:
+            self.step("backup")
+            files.save_state(state="writing", stamp=stamp, from_level=change.from_level, to_level=change.to_level,
+                             release=release_version, reason=None, to_fingerprint=new_fp, from_fingerprint=None, record=None)
+            rec = files.backup(stamp)
+            files.save_state(record=rec, from_fingerprint=rec["fingerprint"])
+        else:
+            rec = files.state().get("record") or {}
+        for inst in insts:                                    # every copy's point of THIS run is saved before any copy restarts
+            cur = self.point(inst) or {}
+            run = cur.get("setup_run") if isinstance(cur.get("setup_run"), dict) else None
+            if run is not None and run.get("id") == stamp:
+                continue                                      # saved by this run before it was cut
+            if cur.get("id") == stamp and cur.get("setup"):   # saved by this run with the code merged before 0.10.9 (no setup_run)
+                run, before = {k: v for k, v in cur.items() if k != "earlier"}, None
+                if cur.get("earlier"):
+                    before = {**cur["earlier"][0], "earlier": cur["earlier"][1:]}
+            else:
+                images = self.record(inst, stamp)
+                b = self.backup(inst, stamp, "before setup update", {"instance": inst.name, "version": release_version,
+                                "images": {v: i["id"] for v, i in images.items()}},
+                                protect=[p["backup"] for p in self.points(inst) if p.get("backup")])
+                run = {"id": stamp, "instance": inst.name, "created": self.clock(), "version": release_version,
+                       "schema": b.get("schema"), "backup": b.get("id"), "images": images, "setup": rec}
+                before = cur or None
+            # rollback.json is the way back from the start (the release before, with the setup file before this run); this run's own
+            # point (the images that run now, this run's backup) and the file as it was (`before`) ride along until the run ends
+            self._save_point(inst, {**self._way_back(inst, run, before), "setup_run": {**run, "before": before}})
+        if fingerprint(files.text()) != new_fp:              # the release's file is written unless a cut run already wrote it
+            files.write(change.new_text)
+        files.save_state(state="restarting", record=rec, from_fingerprint=rec.get("fingerprint"), to_fingerprint=new_fp)
+        mine = {i.name: (self.point(i) or {}).get("setup_run") for i in insts}   # this run's points (its stamp, never an older one)
+        for inst in insts:
+            self.step("restart")
+            self.out(f"{self._who(inst)}: restarting on the new setup files...")
+            self.result["changed"] = True
+            try:
+                self.m.start(inst.name, build_if_missing=False)
+                self.step("health")
+                problem = self.healthy(inst, need=change.added_services, volumes=change.added_volumes)
+            except Exception as e:  # noqa: BLE001 - any failure here must still roll back
+                code = getattr(e, "returncode", None)
+                problem = f"restarting the containers failed ({f'exit {code}' if code is not None else type(e).__name__})"
+            if problem is not None:
+                break
+            self.result["updated"] = [*self.result["updated"], inst.name]
+        else:
+            files.save_state(state="done", reason=None)
+            self._end_run(insts, stamp, keep=True)
+            self.tidy(insts, why="setup update")
+            self.result.update(outcome="done")
+            self.out("compose.yml is the release's own setup file now; every copy is healthy.")
+            return 0
+        # back: compose.yml first, then each copy on its old setup with the images it has (no services the old file does not define).
+        # One copy's error does not stop the others; every problem is kept for the owner.
+        self.step("rollback")
+        problems = [problem]
+        try:
+            files.restore(rec)
+        except (SetupRefused, OSError) as e:
+            problems.append(f"compose.yml could not be put back: {e}")
+        for inst in insts:
+            point = mine.get(inst.name)
+            try:
+                self.m.start(inst.name, build_if_missing=False, remove_orphans=True)
+                again = self.healthy(inst, need_db=False)
+                if again is not None and point and point.get("images"):
+                    # the images that ran just before, with the backup this run took: the data is put back only when the schema moved
+                    # after that backup (never an older point's backup, which would drop the changes made since)
+                    try:
+                        if self._go_back(inst, point, restore_data=True):
+                            self.result["data_restored"] = True
+                    finally:                   # the images of this run's own point are the ones the copy ran unheld: no pin of its own
+                        remove_env(inst.env, list(IMAGE_VARS))
+                    again = self.healthy(inst, need_db=False)
+            except Exception as e:  # noqa: BLE001 - reported with the copy; the other copies are still rolled back
+                again = f"rolling back stopped: {str(e) or type(e).__name__}"[:300]
+            if again is not None:
+                who = "the main copy" if inst.is_main else "another copy"      # as O5: another person's copy is not named
+                problems.append(f"{who} is not healthy after rolling back ({again})")
+        outcome = "rolled_back" if len(problems) == 1 else "rollback_failed"
+        problem = "; ".join(problems)
+        self.result.update(outcome=outcome, problem=problem)
+        self._save_setup_outcome(files, problem)
+        self._end_run(insts, stamp, keep=False)
+        self.out(f"The server's setup update did not work ({problems[0]}); Kelo runs the earlier setup.")
+        return 1
+
+    def _end_run(self, insts: list[Instance], stamp: str, *, keep: bool) -> None:
+        """The end of a setup catch-up, after setup.json has its outcome: each copy's rollback.json drops this run's own point
+        (`keep`: the setup file stays the release's, so the way back stays) or is put back exactly as the run found it."""
+        for inst in insts:
+            p = self.point(inst) or {}
+            run = p.get("setup_run")
+            if not isinstance(run, dict) or run.get("id") != stamp:
+                continue
+            way = {k: v for k, v in p.items() if k != "setup_run"}
+            if keep and way.get("images"):
+                self._save_point(inst, way)
+            elif keep:
+                (self.m.dir / inst.name / "rollback.json").unlink(missing_ok=True)   # no release before: no rollback point
+            elif run.get("before"):
+                self._save_point(inst, run["before"])
+            else:
+                (self.m.dir / inst.name / "rollback.json").unlink(missing_ok=True)
 
     def _failed(self, inst: Instance, point: dict[str, Any], problem: str, shared_before: dict[str, str | None] | None,
                 rest: list[Instance], everyone: list[Instance] | None = None) -> int:
@@ -1008,7 +1315,10 @@ class Updater:
         who, pts = self._who(inst), self.points(inst)
         if not pts:
             raise InstanceError(f"{who} has no rollback point yet; `assistant update{self._flag(inst)}` makes one before it changes anything")
-        point = next((p for p in pts if p.get("id") == to), None) if to else pts[0]
+        if not to and not self.targets(inst):
+            raise InstanceError(f"{who} has no previous version to go back to; `assistant update{self._flag(inst)}` makes a rollback "
+                                "point before it changes anything")
+        point = next((p for p in pts if p.get("id") == to), None) if to else self.targets(inst)[0]
         if point is None:
             one = ("; it keeps only its newest rollback set (`assistant backups" + self._flag(inst) + " --rollback-sets 2` keeps one "
                    "more from the next update on)") if self.keep_sets(inst) == 1 else ""
@@ -1016,7 +1326,9 @@ class Updater:
         img = point["images"].get("KELO_IMAGE", {})
         self.out(f"Rollback point of {who}: made {_when(point.get('created'))} before an update; version {point.get('version') or '?'}, "
                  f"image {img.get('id', '?')[7:19]}; backup {point.get('backup') or '(none)'}.")
-        self.out("Its containers go back to those images. If the database layout changed since, the data is put back from that backup "
+        self.out("Its containers go back to those images"
+                 + (", and compose.yml to the setup file they ran with" if point.get("setup") else "") +
+                 ". If the database layout changed since, the data is put back from that backup "
                  "and anything changed after it is lost" + (" (--keep-data: the current data is kept as it is)." if keep_data else
                                                             " (the current data is backed up first)."))
         if not yes:
@@ -1068,9 +1380,12 @@ class Updater:
     def list_backups(self, name: str | None) -> int:
         inst = self.m.load(name)
         rows = self.helper(inst, "list")
-        pts = self.points(inst)
+        pts = self.targets(inst)
+        held = read_env(inst.env, "KELO_IMAGE")
+        newer = self.points(inst)[:len(self.points(inst)) - len(pts)] if held else []   # kept points newer than the one in use
         marks = {p.get("backup"): "  <- rollback point" if n == 0 else "  <- earlier rollback point"
                  for n, p in enumerate(pts) if p.get("backup")}
+        marks.update({p.get("backup"): "  <- newer rollback point" for p in newer if p.get("backup")})
         who = self._who(inst)
         if not rows:
             self.out(f"{who} has no backups yet; `assistant update{self._flag(inst)}` makes one before it changes anything.")
@@ -1085,13 +1400,20 @@ class Updater:
             n = self.keep_sets(inst)
             self.out(f"Rollback sets kept: {n} (`assistant backups{self._flag(inst)} --rollback-sets N` changes it)"
                      + ("; with 1 there is no earlier point to go to." if n == 1 else "."))
+        for p in newer:
+            self.out(f"Newer rollback point: {_when(p.get('created'))} (`assistant rollback{self._flag(inst)} --to {p.get('id')}`)"
+                     + self._with_file(p))
         for p in pts[1:]:
-            self.out(f"Earlier rollback point: {_when(p.get('created'))} (`assistant rollback{self._flag(inst)} --to {p.get('id')}`)")
+            self.out(f"Earlier rollback point: {_when(p.get('created'))} (`assistant rollback{self._flag(inst)} --to {p.get('id')}`)"
+                     + self._with_file(p))
         if pts:
-            held = read_env(inst.env, "KELO_IMAGE")
-            self.out(f"Rollback point: {_when(pts[0].get('created'))} (`assistant rollback{self._flag(inst)}`)"
+            self.out(f"Rollback point: {_when(pts[0].get('created'))} (`assistant rollback{self._flag(inst)}`)" + self._with_file(pts[0])
                      + ("; it is held at a rollback point now" if held else ""))
         return 0
+
+    @staticmethod
+    def _with_file(point: dict[str, Any]) -> str:
+        return ", with the setup file (compose.yml) it ran with" if point.get("setup") else ""
 
 
 def run_command(args: Any, manager: Instances | None = None, updater: Updater | None = None,

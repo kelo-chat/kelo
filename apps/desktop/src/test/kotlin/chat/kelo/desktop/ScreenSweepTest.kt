@@ -12,7 +12,6 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
@@ -49,7 +48,7 @@ private const val HEIGHT = 720
  * Run: cd apps/desktop && KELO_MOCK_E2E=0 KELO_SHOTS=<folder> ./gradlew --no-daemon test --tests 'chat.kelo.desktop.ScreenSweepTest'
  */
 class ScreenSweepTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = timedComposeRule()
     @get:Rule val tmp = TemporaryFolder()
     private val servers = mutableListOf<MockServer>()
     private val current = mutableStateOf<AppContainer?>(null)

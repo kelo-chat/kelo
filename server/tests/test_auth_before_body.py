@@ -17,9 +17,11 @@ from pydantic import BaseModel
 
 from assistant import e2e
 from assistant.api import e2e_gate
+from assistant.api import operator as operator_api
 from assistant.api.auth import AuthGuard
-from assistant.api.auth_first import AuthBeforeBody, route_guards
+from assistant.api.auth_first import PUBLIC_BODY_MAX, AuthBeforeBody, route_guards
 from assistant.server import Settings, create_app
+from assistant.site_only import SiteRoutes
 
 from e2e_client import E2EClient
 from test_devices import add_phone, bearer
@@ -84,6 +86,17 @@ def minimal_app():
     return create_app(Settings(token=TOKEN, cdp_host=None), tools=[])
 
 
+# The other kinds of copy: the same create_app, built from the copy's environment at start-up (server.app_factory ->
+# Settings.from_env). ASSISTANT_SITE_ONLY: settings.py _site_only_settings + the SiteOnlyGate allowlist (site_only.py), outermost;
+# ASSISTANT_REVIEW_MODE: review.py, AuthGuard(review_mode=True).
+COPIES = {"server": {}, "site": {"ASSISTANT_SITE_ONLY": "1"}, "review": {"ASSISTANT_REVIEW_MODE": "1"}}
+
+
+def copy_app(tmp_path, copy):
+    env = {"ASSISTANT_TOKEN": TOKEN, "ASSISTANT_HOME": str(tmp_path / copy), "BROWSER_CDP_HOST": "", **COPIES[copy]}
+    return create_app(Settings.from_env(env), tools=None, stream_fn=scripted())
+
+
 def routes(app):
     """(kind, methods, path, the route object FastAPI puts in scope["route"]) for every route, inside included routers too."""
     from fastapi.routing import APIRoute, APIWebSocketRoute, _EffectiveRouteContext, _IncludedRouter
@@ -107,11 +120,12 @@ def routes(app):
     return list(walk(app.router.routes))
 
 
-def test_every_route_without_a_sign_in_check_is_on_the_public_list(tmp_path):
-    for app in (minimal_app(), full_app(tmp_path)):
-        public = {(kind, methods, path) for kind, methods, path, r in routes(app) if not route_guards(r)}
-        assert public - PUBLIC == set(), "a route without a sign-in check: give it require_auth, or add it to PUBLIC on purpose"
-        assert PUBLIC - public == set(), "a route on PUBLIC has a sign-in check now (or is gone): take it off the list"
+@pytest.mark.parametrize("build", ["minimal", "full", *COPIES])
+def test_every_route_without_a_sign_in_check_is_on_the_public_list(tmp_path, build):
+    app = minimal_app() if build == "minimal" else full_app(tmp_path) if build == "full" else copy_app(tmp_path, build)
+    public = {(kind, methods, path) for kind, methods, path, r in routes(app) if not route_guards(r)}
+    assert public - PUBLIC == set(), "a route without a sign-in check: give it require_auth, or add it to PUBLIC on purpose"
+    assert PUBLIC - public == set(), "a route on PUBLIC has a sign-in check now (or is gone): take it off the list"
 
 
 def fill(path):
@@ -141,17 +155,19 @@ async def asgi_call(app, method, path, headers, chunks, client):
     return next(m for m in sent if m["type"] == "http.response.start")["status"], taken
 
 
-async def test_every_signed_in_route_with_a_body_refuses_a_stranger_before_reading_it(tmp_path):
-    app = full_app(tmp_path)
+@pytest.mark.parametrize("build", ["full", *COPIES])
+async def test_every_signed_in_route_with_a_body_refuses_a_stranger_before_reading_it(tmp_path, build):
+    app = full_app(tmp_path) if build == "full" else copy_app(tmp_path, build)
+    served = SiteRoutes().allowed if build == "site" else (lambda method, path: True)   # a site copy answers the rest 404 itself
     checked = 0
     for i, (kind, methods, path, r) in enumerate(routes(app)):
-        if kind != "http" or not getattr(r, "body_field", None) or not route_guards(r):
+        if kind != "http" or not getattr(r, "body_field", None) or not route_guards(r) or not served(methods[0], fill(path)):
             continue
         for j, auth in enumerate(([], [(b"authorization", b"Bearer not-a-token")])):
             status, taken = await asgi_call(app, methods[0], fill(path), auth, [b"{}"], client=f"10.{i // 250}.{i % 250}.{j + 1}")
             assert (status, taken) == (401, 0), (methods, path, auth)
         checked += 1
-    assert checked > 50     # the sample is the whole route table, not a handful
+    assert checked > (0 if build == "site" else 50)     # the sample is the whole route table (a site copy: what it serves)
 
 
 @pytest.mark.parametrize("method,path", [("POST", "/api/chat"), ("POST", "/api/files/library/x/share"), ("POST", "/api/devices/codes"),
@@ -327,3 +343,79 @@ async def test_a_public_route_with_a_typed_body_reads_only_up_to_its_bound(tmp_p
                     assert status.split(b" ")[1] == b"413", (path, head, status)
                 finally:
                     writer.close()
+
+
+async def test_the_tester_form_reads_no_more_than_its_size_limit(tmp_path, monkeypatch):
+    """POST /tester (api/site.py) is public and reads its form raw: a body with no Content-Length (chunked) is refused once it passes
+    the form's limit, not after it was read whole."""
+    app = full_app(tmp_path)
+    monkeypatch.setattr(app.state.appctx.google_web, "is_broker", lambda: True)
+    chunks = [b"email=" + b"x" * 1018] * 64                      # 64 KiB, 1 KiB a piece, no Content-Length
+    status, taken = await asgi_call(app, "POST", "/tester", [], chunks, client="10.200.0.1")
+    assert status == 413 and taken < len(chunks), taken           # stops at the chunk that passes the limit
+    status, taken = await asgi_call(app, "POST", "/tester", [(b"content-length", str(1 << 30).encode())], chunks, client="10.200.0.2")
+    assert (status, taken) == (413, 0)                           # an announced size over the limit: refused before any of it
+
+
+def open_broker_gates(app, monkeypatch):
+    """A test copy is no Google sign-in broker and beta requests are closed: open both, so /tester and /broker/beta* reach their body."""
+    monkeypatch.setattr(app.state.appctx.google_web, "is_broker", lambda: True)
+    monkeypatch.setattr(operator_api, "BETA_REQUESTS_OPEN", True)
+
+
+# The public relay routes of api/operator.py that read their body raw (a Request, no typed body), with the limit each one keeps.
+BROKER_RAW = {"/broker/push/send": "PUSH_BODY_MAX", "/broker/push/live": "PUSH_BODY_MAX", "/broker/reports": "BROKER_REPORT_MAX",
+              "/broker/beta": "BETA_BODY_MAX", "/broker/beta/status": "BETA_BODY_MAX"}
+
+
+@pytest.mark.parametrize("path", BROKER_RAW)
+async def test_a_broker_relay_route_reads_no_more_than_its_size_limit(tmp_path, monkeypatch, path):
+    """A body with no Content-Length (chunked) is refused at the piece that passes the route's limit, not after it was read whole;
+    an announced size over the limit is refused before any of it; a body at the limit is still read."""
+    app = full_app(tmp_path)
+    open_broker_gates(app, monkeypatch)
+    piece = b"x" * 1024
+    chunks = [piece] * 160                                       # 160 KiB, more than any of the limits
+    status, taken = await asgi_call(app, "POST", path, [], chunks, client="10.202.0.1")
+    assert status == 413 and taken < len(chunks), taken
+    limit = getattr(operator_api, BROKER_RAW[path])
+    assert taken == limit // len(piece) + 1                      # exactly the piece that passes the limit
+    status, taken = await asgi_call(app, "POST", path, [(b"content-length", str(1 << 30).encode())], chunks, client="10.202.0.2")
+    assert (status, taken) == (413, 0)
+    whole, rest = divmod(limit, len(piece))
+    at_limit = [piece] * whole + [b"x" * rest]
+    status, taken = await asgi_call(app, "POST", path, [], at_limit, client="10.202.0.3")
+    assert status != 413 and taken == len(at_limit), status      # the limit itself is unchanged: not JSON, refused for that
+    status, taken = await asgi_call(app, "POST", path, [], at_limit + [b"x"], client="10.202.0.4")
+    assert status == 413, status
+
+
+BODY_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+@pytest.mark.parametrize("build", ["full", *COPIES])
+async def test_no_public_route_reads_a_whole_oversized_body_before_answering(tmp_path, monkeypatch, build):
+    """Every route on PUBLIC that takes a body (POST/PUT/PATCH/DELETE) gets a body four times the largest public limit, in 1 KiB
+    pieces with no Content-Length (chunked), and the same with an announced Content-Length of 1 GB. It must answer 413 before it has
+    pulled every piece, and before any piece when the size is announced. "Reads everything first" = asgi_call counted every piece
+    taken from receive() before the answer started. A new public route with a body that fails here: read it with
+    api/body_limit.read_capped (raw Request) or give it a typed body (AuthBeforeBody caps it at PUBLIC_BODY_MAX)."""
+    app = full_app(tmp_path) if build == "full" else copy_app(tmp_path, build)
+    open_broker_gates(app, monkeypatch)
+    served = SiteRoutes().allowed if build == "site" else (lambda method, path: True)   # a site copy answers the rest 404 itself
+    with_body = sorted((methods, path) for kind, methods, path, r in routes(app)
+                       if kind == "http" and not route_guards(r) and BODY_METHODS & set(methods))
+    assert set(with_body) == {(m, p) for k, m, p in PUBLIC if k == "http" and BODY_METHODS & set(m)}   # the walk is the whole list
+    chunks = [b"x" * 1024] * (4 * PUBLIC_BODY_MAX // 1024)
+    bad, walked = [], 0
+    for i, (methods, path) in enumerate(with_body):
+        method = next(m for m in methods if m in BODY_METHODS)
+        if not served(method, fill(path)):
+            continue
+        for j, head in enumerate(([], [(b"content-length", str(1 << 30).encode())])):
+            status, taken = await asgi_call(app, method, fill(path), head, chunks, client=f"10.203.{i}.{j + 1}")
+            if status != 413 or taken >= (len(chunks) if not head else 1):
+                bad.append((method, path, "chunked" if not head else "announced", status, f"{taken}/{len(chunks)} pieces read"))
+        walked += 1
+    assert bad == [], "\n".join(map(str, bad))
+    assert walked >= (2 if build == "site" else 12)      # site copy: the relay routes and /tester it serves

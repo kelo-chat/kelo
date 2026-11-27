@@ -253,8 +253,9 @@ def test_limits_can_be_switched_to_a_profile_or_chosen_from_the_menu_later(tmp_p
 # ------------------------------------------------------------------------------------------------ first run
 def test_first_run_asks_for_the_size_after_the_other_questions_and_a_rerun_keeps_it(tmp_path):
     f = tmp_path / ".env"
+    f.write_text("COMPOSE_PROFILES=agy\n")                 # agy already downloaded (the app's download or `kelo instance cli`)
     logs = []
-    ask = answers("", "n", "y", "2")                        # browser default; claude no; agy yes; size: minimum
+    ask = answers("", "2")                                  # browser default; size: minimum
     setup(f, ask=ask, out=logs.append, run=Docker())
     assert limits.current_profile(Instances(tmp_path, main_env=f, run=Docker()).load()) == "minimum"
     assert read_env(f, "CLI_MEMORY") == str(170 * MB) and read_env(f, "SERVER_MEMORY") == str(343 * MB)       # agy container counted

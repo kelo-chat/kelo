@@ -8,6 +8,8 @@ from collections.abc import Callable
 from typing import Any
 
 from ..agent import Tool, facts
+from ..agent.loop import ToolStopped
+from ..connector_names import ConnectorNames
 from ..mail import Mail
 from ..oauth_connect import PROVIDERS as DEVICE, DeviceFlows
 from ..packages import Registry, builtin
@@ -23,25 +25,64 @@ def oauth_tools(table: Callable[[], dict[str, dict[str, Any]]], flows: DeviceFlo
     """`registry`: where installed connector packages are found (packages.py); without one, only the built-in connectors."""
     reg = registry or builtin()
 
+    def _not_an_id(sid: str, ways: dict[str, dict[str, Any]]) -> str:
+        """No connector has this id: the one(s) its words name (their declared names), else every id that can be connected."""
+        names = ConnectorNames(ways, reg)
+        hits = names.match(sid)
+        if len(hits) == 1:
+            cid = hits[0]
+            if ways[cid].get("connect"):
+                return (f"error: {sid!r} is not a connector id. It names {cid!r} ({names.shown(cid)}): call connect_service again with "
+                        f"service={cid!r}.")
+            why = f" ({ways[cid]['reason']})" if ways[cid].get("reason") else ""
+            return f"error: {sid!r} names {cid!r} ({names.shown(cid)}), which cannot be connected in this app{why}."
+        if hits:
+            listed = ", ".join(f"{c} ({names.shown(c)})" for c in hits)
+            return (f"error: {sid!r} is not a connector id. It may mean: {listed}. Call connect_service again with the id that fits "
+                    "what the user asked for.")
+        can = ", ".join(sorted(k for k, v in ways.items() if v.get("connect")))
+        return f"error: {sid!r} is not a connector id. Services that can be connected: {can}."
+
+    def _several(p: Any, w: dict[str, Any], card: str, add: bool) -> str:
+        """A service with several accounts (Microsoft): the accounts with their mailbox names and addresses, how each is used, and how to add
+        another one. Not connected yet: the card, as for any service."""
+        accs = w.get("accounts") or []
+        usage = ("For mail use email_list / email_read / email_send / email_update with account = the mailbox name or its address. For "
+                 "calendar and contacts use connector_get / connector_send with name = that account's item and URLs on graph.microsoft.com.")
+        if not w["connected"]:
+            return f"{card} {p.name}. {usage}"
+        listed = ", ".join(f"{a['name']} ({a['address']}) as {a['item']!r}" if a.get("address") else f"{a['name']} as {a['item']!r}" for a in accs)
+        if add:
+            return (f"{card} The user signs in with the other account on Microsoft's page; afterwards it appears as a new mailbox and calendar. "
+                    f"{usage}")
+        return (f"{p.name} is connected with these accounts: {listed}. {usage} Do not ask for a login. To add another account, call "
+                "connect_service again with add_account true.")
+
     async def connect_service(args: dict[str, Any]) -> str:
         facts.put(**_already(args))
         return await _connect_service(args)
 
     def _already(args: dict[str, Any]) -> dict[str, Any]:
-        """{"already": True} when the service was connected before this call (the app then shows no connect card): the connection's own state."""
+        """{"already": True} when the service was connected before this call (the app then shows no connect card): the connection's own state.
+        A call that asks to add another account of a service with several (add_account) gets {"add_account": True} instead: the app shows
+        the card although one is connected."""
         w = table().get(str(args.get("service", "")).strip().lower())
         if not w or not w.get("connect") or w["connect"] == "browser":
             return {}
+        if args.get("add_account") is True and w["connect"] == "device" and DEVICE[w["via"]].many and w.get("connected"):
+            return {"add_account": True}   # only a service that is connected has accounts to add to
         return {"already": True} if w.get("connected") or (w["connect"] == "mail" and mail is not None and mail.accounts()) else {}
 
     async def _connect_service(args: dict[str, Any]) -> str:
         sid = str(args.get("service", "")).strip().lower()
         ways = table()
         w = ways.get(sid)
-        if w is None or not w.get("connect"):
-            why = f" ({w['reason']})" if w and w.get("reason") else ""
+        if w is None:
+            raise ToolStopped(_not_an_id(sid, ways))
+        if not w.get("connect"):
+            why = f" ({w['reason']})" if w.get("reason") else ""
             can = ", ".join(sorted(k for k, v in ways.items() if v.get("connect")))
-            return f"error: {sid!r} cannot be connected in this app{why}. Services that can: {can}."
+            raise ToolStopped(f"error: {sid!r} cannot be connected in this app{why}. Services that can: {can}.")
         if not w.get("connected") and (current_turn.get() or {}).get("unattended"):
             run_blocks.note("connect_missing", sid)   # a scheduled run waits for this connection (run_blocks.py)
         card = (f"A connection card is now shown to the user in the chat (it is also in the {WHERE}). You never see anything they enter. "
@@ -88,6 +129,8 @@ def oauth_tools(table: Callable[[], dict[str, dict[str, Any]]], flows: DeviceFlo
         if kind == "device":
             p = DEVICE[w["via"]]
             use = f"Use connector_get / connector_send with name={item!r} and URLs on {p.hosts[0]}."
+            if p.many:
+                return _several(p, w, card, bool(args.get("add_account") is True))
             return f"{p.name} is already connected as {item!r}. {use} Do not ask for a login." if w["connected"] else f"{card} {use}"
         if kind == "caldav":
             return ("A CalDAV calendar is already connected. Use calendar_events to read it (read only)." if w["connected"] else
@@ -95,7 +138,7 @@ def oauth_tools(table: Callable[[], dict[str, dict[str, Any]]], flows: DeviceFlo
                     "Then use calendar_events.")
         k = reg.key_preset(w["via"])
         if k is None:
-            return f"error: {sid!r} cannot be connected in this app right now."
+            raise ToolStopped(f"error: {sid!r} cannot be connected in this app right now.")
         tools_hint = "connector_get / connector_send" + (" (or mcp_list_tools / mcp_call_tool)" if k.endpoint else "")
         use = f"Use {tools_hint} with name={item!r}. {k.api}"
         if k.local:   # an app on the owner's network: they type its address in the card; the url is a path on it
@@ -105,6 +148,7 @@ def oauth_tools(table: Callable[[], dict[str, dict[str, Any]]], flows: DeviceFlo
 
     return [Tool("connect_service", "Ask the user to connect one of their services from the app's Connectors list so you can use it (also when "
                  "they ask you to sign in to one). A card appears in the chat; the result names the tools to use next.",
-                 {"type": "object", "properties": {"service": {"type": "string", "description": "the connector id, lower-case; a wrong one "
-                                                                                                "returns the valid ids"}}, "required": ["service"]},
+                 {"type": "object", "properties": {"service": {"type": "string", "description": "the connector id, lower-case; a name or a wrong one "
+                                                                                                "returns the ids to use"},
+                                                   "add_account": {"type": "boolean", "description": "add another account of a connected service"}}, "required": ["service"]},
                  connect_service, read_only=True)]

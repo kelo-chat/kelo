@@ -43,7 +43,7 @@ BIN = {"claude": ("bin", "claude"), "agy": ("bin", "agy")}
 # the variables every resolver of the binary reads (cli_manage.find_command, the vendored claude and agy clients)
 COMMAND_ENV = {"claude": ("CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND",), "agy": ("AGY_COMMAND", "ANTIGRAVITY_COMMAND")}
 PRODUCT = {"claude": "Claude Code", "agy": "Antigravity CLI"}
-BUSY = N_("The CLI is answering a chat right now. Try again when it finishes")
+BUSY = N_("It is answering a chat right now. Try again when it finishes")
 
 
 class UpdateRefused(Exception):

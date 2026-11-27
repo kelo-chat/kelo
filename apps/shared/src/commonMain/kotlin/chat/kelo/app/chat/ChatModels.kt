@@ -251,6 +251,7 @@ data class ProviderInfo(
     val company: String? = null,
     @SerialName("user_endpoint") val userEndpoint: Boolean = false,
     @SerialName("admin_key") val adminKey: AdminKeyInfo = AdminKeyInfo(),
+    val download: chat.kelo.app.my.CliDownload? = null,
 )
 
 /** PUT /api/providers/{name}/consent was answered with this. */

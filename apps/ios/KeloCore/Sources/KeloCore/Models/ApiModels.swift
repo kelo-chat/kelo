@@ -196,7 +196,7 @@ public struct StoredMessage: Codable, Equatable, Hashable, Sendable {
     public var images: [ChatImage]
     public var via: String
 
-    public init(id: Int64 = 0, role: String = "", content: String = "", createdAt: Double = 0, images: [ChatImage] = [], via: String = "") {
+    public init(id: Int64, role: String = "", content: String = "", createdAt: Double = 0, images: [ChatImage] = [], via: String = "") {
         self.id = id
         self.role = role
         self.content = content
@@ -850,6 +850,8 @@ public struct TaskDetail: Codable, Equatable, Hashable, Sendable {
     public var approvals: [ApprovalRecord]
     public var parentId: Int64?
     public var workerId: String?
+    public var reusable: Bool?
+    public var reusablePending: Bool
 
     public init(from decoder: Decoder) throws {
         let j = try Lenient(decoder)
@@ -869,6 +871,8 @@ public struct TaskDetail: Codable, Equatable, Hashable, Sendable {
         approvals = j.list("approvals", of: ApprovalRecord.self)
         parentId = j.optInt64("parent_id")
         workerId = j.optStr("worker_id")
+        reusable = j.optBool("reusable")
+        reusablePending = j.bool("reusable_pending", false)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -889,6 +893,8 @@ public struct TaskDetail: Codable, Equatable, Hashable, Sendable {
         try c.encode(approvals, forKey: AnyKey("approvals"))
         try c.encodeIfPresent(parentId, forKey: AnyKey("parent_id"))
         try c.encodeIfPresent(workerId, forKey: AnyKey("worker_id"))
+        try c.encodeIfPresent(reusable, forKey: AnyKey("reusable"))
+        try c.encode(reusablePending, forKey: AnyKey("reusable_pending"))
     }
 }
 
@@ -2839,7 +2845,10 @@ public struct LiveTab: Codable, Equatable, Hashable, Sendable {
     public var active: Bool
 
     public init(id: String = "", title: String = "", url: String = "", active: Bool = false) {
-        self.id = id; self.title = title; self.url = url; self.active = active
+        self.id = id
+        self.title = title
+        self.url = url
+        self.active = active
     }
 
     public init(from decoder: Decoder) throws {
@@ -2902,8 +2911,8 @@ public struct ControlAnswer: Codable, Equatable, Hashable, Sendable {
     public var controlledBy: String?
     public var youControl: Bool
     /// "button" | "handover" | "" (an older server); holderAway: the holder has no live connection
-    public var hold: String = ""
-    public var holderAway: Bool = false
+    public var hold: String
+    public var holderAway: Bool
 
     public init(from decoder: Decoder) throws {
         let j = try Lenient(decoder)
@@ -2911,7 +2920,7 @@ public struct ControlAnswer: Codable, Equatable, Hashable, Sendable {
         controller = j.str("controller", "")
         controlledBy = j.optStr("controlled_by")
         youControl = j.bool("you_control", false)
-        hold = j.str("hold")
+        hold = j.str("hold", "")
         holderAway = j.bool("holder_away", false)
     }
 
@@ -2921,10 +2930,11 @@ public struct ControlAnswer: Codable, Equatable, Hashable, Sendable {
         try c.encode(controller, forKey: AnyKey("controller"))
         try c.encodeIfPresent(controlledBy, forKey: AnyKey("controlled_by"))
         try c.encode(youControl, forKey: AnyKey("you_control"))
+        try c.encode(hold, forKey: AnyKey("hold"))
+        try c.encode(holderAway, forKey: AnyKey("holder_away"))
     }
 }
 
-/// A background job the agent handed off (GET /api/workers). kind: browser | research | general; status: running | needs_input | blocked | waiting | done | failed | stopped | interrupted; waiting = scheduled to retry at wake_at (epoch seconds, null otherwise); waiting_for: login | control | user | retry.
 /// A job the server picked up by itself after it was cut (`picked_up`): when, and why ("restart" | "browser").
 public struct PickedUp: Codable, Equatable, Hashable, Sendable {
     public var at: Double
@@ -2948,6 +2958,7 @@ public struct PickedUp: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+/// A background job the agent handed off (GET /api/workers). kind: browser | research | general; status: running | needs_input | blocked | waiting | done | failed | stopped | interrupted; waiting = scheduled to retry at wake_at (epoch seconds, null otherwise); waiting_for: login | control | user | retry.
 public struct Worker: Codable, Equatable, Hashable, Sendable {
     public var id: String
     public var kind: String
@@ -3029,7 +3040,6 @@ public struct Worker: Codable, Equatable, Hashable, Sendable {
         try c.encode(kind, forKey: AnyKey("kind"))
         try c.encode(title, forKey: AnyKey("title"))
         try c.encode(status, forKey: AnyKey("status"))
-        try c.encodeIfPresent(pickedUp, forKey: AnyKey("picked_up"))
         try c.encodeIfPresent(parentTaskId, forKey: AnyKey("parent_task_id"))
         try c.encodeIfPresent(taskId, forKey: AnyKey("task_id"))
         try c.encodeIfPresent(turnId, forKey: AnyKey("turn_id"))
@@ -3047,6 +3057,7 @@ public struct Worker: Codable, Equatable, Hashable, Sendable {
         try c.encodeIfPresent(statusText, forKey: AnyKey("status_text"))
         try c.encodeIfPresent(lastUrl, forKey: AnyKey("last_url"))
         try c.encodeIfPresent(thumbnail, forKey: AnyKey("thumbnail"))
+        try c.encodeIfPresent(pickedUp, forKey: AnyKey("picked_up"))
     }
 }
 
@@ -3155,6 +3166,8 @@ public struct WorkerDetail: Codable, Equatable, Hashable, Sendable {
     public var outputTokens: Int64
     public var error: String?
     public var keepTab: Bool
+    public var reusable: Bool?
+    public var reusablePending: Bool
 
     public init(from decoder: Decoder) throws {
         let j = try Lenient(decoder)
@@ -3189,6 +3202,8 @@ public struct WorkerDetail: Codable, Equatable, Hashable, Sendable {
         outputTokens = j.int64("output_tokens", 0)
         error = j.optStr("error")
         keepTab = j.bool("keep_tab", false)
+        reusable = j.optBool("reusable")
+        reusablePending = j.bool("reusable_pending", false)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -3224,6 +3239,8 @@ public struct WorkerDetail: Codable, Equatable, Hashable, Sendable {
         try c.encode(outputTokens, forKey: AnyKey("output_tokens"))
         try c.encodeIfPresent(error, forKey: AnyKey("error"))
         try c.encode(keepTab, forKey: AnyKey("keep_tab"))
+        try c.encodeIfPresent(reusable, forKey: AnyKey("reusable"))
+        try c.encode(reusablePending, forKey: AnyKey("reusable_pending"))
     }
 }
 
@@ -3814,7 +3831,42 @@ public struct OAuthScope: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// GET /api/oauth/providers items: a service connected by a code typed on its own page.
+/// GET /api/oauth/providers accounts[]: one connected account of a service with several (Microsoft). It is shown by its address; item is the vault item a disconnect or a reconnect names (never shown); problem: the service refused its token, sign in again.
+public struct OAuthAccount: Codable, Equatable, Hashable, Sendable {
+    public var item: String
+    public var name: String
+    public var address: String
+    public var grantedScope: String
+    public var problem: Bool
+
+    public init(item: String, name: String = "", address: String = "", grantedScope: String = "", problem: Bool = false) {
+        self.item = item
+        self.name = name
+        self.address = address
+        self.grantedScope = grantedScope
+        self.problem = problem
+    }
+
+    public init(from decoder: Decoder) throws {
+        let j = try Lenient(decoder)
+        item = try j.require("item", j.optStr("item"))
+        name = j.str("name", "")
+        address = j.str("address", "")
+        grantedScope = j.str("granted_scope", "")
+        problem = j.bool("problem", false)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: AnyKey.self)
+        try c.encode(item, forKey: AnyKey("item"))
+        try c.encode(name, forKey: AnyKey("name"))
+        try c.encode(address, forKey: AnyKey("address"))
+        try c.encode(grantedScope, forKey: AnyKey("granted_scope"))
+        try c.encode(problem, forKey: AnyKey("problem"))
+    }
+}
+
+/// GET /api/oauth/providers items: a service connected by a code typed on its own page. multi: it can hold several accounts (Microsoft); accounts: every connected one, the first first. A server from before several accounts sends neither.
 public struct OAuthProvider: Codable, Equatable, Hashable, Sendable {
     public var id: String
     public var item: String
@@ -3827,8 +3879,10 @@ public struct OAuthProvider: Codable, Equatable, Hashable, Sendable {
     public var help: [String]
     public var scopes: [OAuthScope]
     public var grantedScope: String
+    public var multi: Bool
+    public var accounts: [OAuthAccount]
 
-    public init(id: String, item: String = "", name: String = "", hasClientId: Bool = false, connected: Bool = false, account: String = "", settingsUrl: String = "", web: Bool = false, help: [String] = [], scopes: [OAuthScope] = [], grantedScope: String = "") {
+    public init(id: String, item: String = "", name: String = "", hasClientId: Bool = false, connected: Bool = false, account: String = "", settingsUrl: String = "", web: Bool = false, help: [String] = [], scopes: [OAuthScope] = [], grantedScope: String = "", multi: Bool = false, accounts: [OAuthAccount] = []) {
         self.id = id
         self.item = item
         self.name = name
@@ -3840,6 +3894,8 @@ public struct OAuthProvider: Codable, Equatable, Hashable, Sendable {
         self.help = help
         self.scopes = scopes
         self.grantedScope = grantedScope
+        self.multi = multi
+        self.accounts = accounts
     }
 
     public init(from decoder: Decoder) throws {
@@ -3855,6 +3911,8 @@ public struct OAuthProvider: Codable, Equatable, Hashable, Sendable {
         help = j.strings("help")
         scopes = j.list("scopes", of: OAuthScope.self)
         grantedScope = j.str("granted_scope", "")
+        multi = j.bool("multi", false)
+        accounts = j.list("accounts", of: OAuthAccount.self)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -3870,6 +3928,8 @@ public struct OAuthProvider: Codable, Equatable, Hashable, Sendable {
         try c.encode(help, forKey: AnyKey("help"))
         try c.encode(scopes, forKey: AnyKey("scopes"))
         try c.encode(grantedScope, forKey: AnyKey("granted_scope"))
+        try c.encode(multi, forKey: AnyKey("multi"))
+        try c.encode(accounts, forKey: AnyKey("accounts"))
     }
 }
 
@@ -4224,7 +4284,7 @@ public struct ShippingFormAnswer: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// A device-flow attempt. status: pending | connected | denied | expired | error | cancelled.
+/// A device-flow attempt. status: pending | connected | denied | expired | error | cancelled. When it ended connected on a server with several accounts: item = the vault item written, added = a new account, otherAccount = another account than the one being reconnected (an older server sends none).
 public struct OAuthFlow: Codable, Equatable, Hashable, Sendable {
     public var id: String
     public var provider: String
@@ -4234,8 +4294,11 @@ public struct OAuthFlow: Codable, Equatable, Hashable, Sendable {
     public var userCode: String
     public var verificationUri: String
     public var expiresIn: Int
+    public var item: String
+    public var added: Bool
+    public var otherAccount: Bool
 
-    public init(id: String, provider: String = "", status: String = "", message: String = "", account: String = "", userCode: String = "", verificationUri: String = "", expiresIn: Int = 0) {
+    public init(id: String, provider: String = "", status: String = "", message: String = "", account: String = "", userCode: String = "", verificationUri: String = "", expiresIn: Int = 0, item: String = "", added: Bool = false, otherAccount: Bool = false) {
         self.id = id
         self.provider = provider
         self.status = status
@@ -4244,6 +4307,9 @@ public struct OAuthFlow: Codable, Equatable, Hashable, Sendable {
         self.userCode = userCode
         self.verificationUri = verificationUri
         self.expiresIn = expiresIn
+        self.item = item
+        self.added = added
+        self.otherAccount = otherAccount
     }
 
     public init(from decoder: Decoder) throws {
@@ -4256,6 +4322,9 @@ public struct OAuthFlow: Codable, Equatable, Hashable, Sendable {
         userCode = j.str("user_code", "")
         verificationUri = j.str("verification_uri", "")
         expiresIn = j.int("expires_in", 0)
+        item = j.str("item", "")
+        added = j.bool("added", false)
+        otherAccount = j.bool("other_account", false)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -4268,6 +4337,9 @@ public struct OAuthFlow: Codable, Equatable, Hashable, Sendable {
         try c.encode(userCode, forKey: AnyKey("user_code"))
         try c.encode(verificationUri, forKey: AnyKey("verification_uri"))
         try c.encode(expiresIn, forKey: AnyKey("expires_in"))
+        try c.encode(item, forKey: AnyKey("item"))
+        try c.encode(added, forKey: AnyKey("added"))
+        try c.encode(otherAccount, forKey: AnyKey("other_account"))
     }
 }
 
@@ -4356,7 +4428,6 @@ public struct Placement: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// GET /api/vault items (never a secret). kind: login | email | api.
 /// A site Kelo's browser holds a sign-in for (GET /api/vault: `browser` of a login, `browser_sites`): how, when and last used. No cookies.
 public struct BrowserSignIn: Codable, Equatable, Hashable, Sendable {
     public var site: String
@@ -4396,7 +4467,10 @@ public struct BrowserProfile: Codable, Equatable, Hashable, Sendable {
     public var sites: [BrowserSignIn]
 
     public init(id: String = "", label: String = "", createdAt: Double? = nil, sites: [BrowserSignIn] = []) {
-        self.id = id; self.label = label; self.createdAt = createdAt; self.sites = sites
+        self.id = id
+        self.label = label
+        self.createdAt = createdAt
+        self.sites = sites
     }
 
     public init(from decoder: Decoder) throws {
@@ -4416,6 +4490,7 @@ public struct BrowserProfile: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+/// GET /api/vault items (never a secret). kind: login | email | api.
 public struct VaultEntry: Codable, Equatable, Hashable, Sendable {
     public var name: String
     public var label: String
@@ -4434,7 +4509,6 @@ public struct VaultEntry: Codable, Equatable, Hashable, Sendable {
     public var browser: BrowserSignIn?
 
     public init(name: String, label: String = "", kind: String = "", hosts: [String] = [], endpoint: String = "", hasSecret: Bool = false, autoAllow: Bool = false, lastUsed: Double? = nil, usernameHint: String? = nil, placement: Placement = Placement(), lastResult: String? = nil, lastResultAt: Double? = nil, lastResultDetail: String = "", scheduleGrants: [ScheduleGrant] = [], browser: BrowserSignIn? = nil) {
-        self.browser = browser
         self.name = name
         self.label = label
         self.kind = kind
@@ -4449,6 +4523,7 @@ public struct VaultEntry: Codable, Equatable, Hashable, Sendable {
         self.lastResultAt = lastResultAt
         self.lastResultDetail = lastResultDetail
         self.scheduleGrants = scheduleGrants
+        self.browser = browser
     }
 
     public init(from decoder: Decoder) throws {
@@ -5390,6 +5465,166 @@ public struct CliStatus: Codable, Equatable, Hashable, Sendable {
         try c.encode(updateAvailable, forKey: AnyKey("update_available"))
         try c.encodeIfPresent(latestVersion, forKey: AnyKey("latest_version"))
         try c.encode(updatable, forKey: AnyKey("updatable"))
+    }
+}
+
+/// Claude / Antigravity on the Kelo server (the `download` of a GET /api/providers row and GET /api/providers/{name}/download). state: absent | downloading | removing | ready | failed | unavailable | local; any other: show `message`. startedAt 0 = unknown. warning / loginRemoved: the result of the last delete.
+public struct CliDownload: Codable, Equatable, Hashable, Sendable {
+    public var state: String
+    public var step: String?
+    public var canManage: Bool
+    public var message: String
+    public var error: String?
+    public var size: Int64?
+    public var took: Double?
+    public var startedAt: Double?
+    public var product: String
+    public var warning: String?
+    public var restart: Bool
+    public var cancelLate: Bool
+    public var loginRemoved: Bool
+
+    public init(state: String = "absent", step: String? = nil, canManage: Bool = false, message: String = "", error: String? = nil, size: Int64? = nil, took: Double? = nil, startedAt: Double? = nil, product: String = "", warning: String? = nil, restart: Bool = false, cancelLate: Bool = false, loginRemoved: Bool = false) {
+        self.state = state
+        self.step = step
+        self.canManage = canManage
+        self.message = message
+        self.error = error
+        self.size = size
+        self.took = took
+        self.startedAt = startedAt
+        self.product = product
+        self.warning = warning
+        self.restart = restart
+        self.cancelLate = cancelLate
+        self.loginRemoved = loginRemoved
+    }
+
+    public init(from decoder: Decoder) throws {
+        let j = try Lenient(decoder)
+        state = j.str("state", "absent")
+        step = j.optStr("step")
+        canManage = j.bool("can_manage", false)
+        message = j.str("message", "")
+        error = j.optStr("error")
+        size = j.optInt64("size")
+        took = j.optDouble("took")
+        startedAt = j.optDouble("started_at")
+        product = j.str("product", "")
+        warning = j.optStr("warning")
+        restart = j.bool("restart", false)
+        cancelLate = j.bool("cancel_late", false)
+        loginRemoved = j.bool("login_removed", false)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: AnyKey.self)
+        try c.encode(state, forKey: AnyKey("state"))
+        try c.encodeIfPresent(step, forKey: AnyKey("step"))
+        try c.encode(canManage, forKey: AnyKey("can_manage"))
+        try c.encode(message, forKey: AnyKey("message"))
+        try c.encodeIfPresent(error, forKey: AnyKey("error"))
+        try c.encodeIfPresent(size, forKey: AnyKey("size"))
+        try c.encodeIfPresent(took, forKey: AnyKey("took"))
+        try c.encodeIfPresent(startedAt, forKey: AnyKey("started_at"))
+        try c.encode(product, forKey: AnyKey("product"))
+        try c.encodeIfPresent(warning, forKey: AnyKey("warning"))
+        try c.encode(restart, forKey: AnyKey("restart"))
+        try c.encode(cancelLate, forKey: AnyKey("cancel_late"))
+        try c.encode(loginRemoved, forKey: AnyKey("login_removed"))
+    }
+}
+
+/// GET /api/server-update/work item (update_work.py WorkItem.public). kind: chat | schedule | background | job | approval | payment; state: running | waiting_owner | starts; at: epoch seconds; of: the run that asked (an approval).
+public struct WorkItem: Codable, Equatable, Hashable, Sendable {
+    public var kind: String
+    public var name: String
+    public var state: String
+    public var at: Double?
+    public var ref: String
+    public var of: String
+
+    public init(kind: String = "", name: String = "", state: String = "", at: Double? = nil, ref: String = "", of: String = "") {
+        self.kind = kind
+        self.name = name
+        self.state = state
+        self.at = at
+        self.ref = ref
+        self.of = of
+    }
+
+    public init(from decoder: Decoder) throws {
+        let j = try Lenient(decoder)
+        kind = j.str("kind", "")
+        name = j.str("name", "")
+        state = j.str("state", "")
+        at = j.optDouble("at")
+        ref = j.str("ref", "")
+        of = j.str("of", "")
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: AnyKey.self)
+        try c.encode(kind, forKey: AnyKey("kind"))
+        try c.encode(name, forKey: AnyKey("name"))
+        try c.encode(state, forKey: AnyKey("state"))
+        try c.encodeIfPresent(at, forKey: AnyKey("at"))
+        try c.encode(ref, forKey: AnyKey("ref"))
+        try c.encode(of, forKey: AnyKey("of"))
+    }
+}
+
+/// GET /api/server-update/work: {items, within} (owner only; the running work the restart would cut).
+public struct WorkList: Codable, Equatable, Hashable, Sendable {
+    public var items: [WorkItem]
+    public var within: Double
+
+    public init(items: [WorkItem] = [], within: Double = 0) {
+        self.items = items
+        self.within = within
+    }
+
+    public init(from decoder: Decoder) throws {
+        let j = try Lenient(decoder)
+        items = j.list("items", of: WorkItem.self)
+        within = j.double("within", 0)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: AnyKey.self)
+        try c.encode(items, forKey: AnyKey("items"))
+        try c.encode(within, forKey: AnyKey("within"))
+    }
+}
+
+/// DELETE /api/providers/{name}/download: {ok, fallback_cleared, background_cleared, download}.
+public struct CliDeleteResult: Codable, Equatable, Hashable, Sendable {
+    public var ok: Bool
+    public var fallbackCleared: Bool
+    public var backgroundCleared: Bool
+    public var download: CliDownload?
+
+    public init(ok: Bool = false, fallbackCleared: Bool = false, backgroundCleared: Bool = false, download: CliDownload? = nil) {
+        self.ok = ok
+        self.fallbackCleared = fallbackCleared
+        self.backgroundCleared = backgroundCleared
+        self.download = download
+    }
+
+    public init(from decoder: Decoder) throws {
+        let j = try Lenient(decoder)
+        ok = j.bool("ok", false)
+        fallbackCleared = j.bool("fallback_cleared", false)
+        backgroundCleared = j.bool("background_cleared", false)
+        download = j.decode("download", as: CliDownload.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: AnyKey.self)
+        try c.encode(ok, forKey: AnyKey("ok"))
+        try c.encode(fallbackCleared, forKey: AnyKey("fallback_cleared"))
+        try c.encode(backgroundCleared, forKey: AnyKey("background_cleared"))
+        try c.encodeIfPresent(download, forKey: AnyKey("download"))
     }
 }
 

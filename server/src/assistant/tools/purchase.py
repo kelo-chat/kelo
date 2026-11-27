@@ -38,13 +38,45 @@ from ..agent.fence import data
 from ..i18n import N_, t
 from ..wallet import CARD_TTL, EXPLAIN, CardDeliveries, CardSecret, Decision, Wallet, WalletError, money_text
 from .browser import EXTRA_AUTH_NOTE, PURCHASE_WINDOW_SECONDS, BrowserPolicyError, BrowserSession, browser_owner
-from .. import order_check, pay_terms
+from .. import amount_reading, order_check, pay_terms
 from ..pay_preapprovals import COVER_SOURCES, SOURCE_ALLOW, SOURCE_PREAPPROVAL, Preapprovals
-from .checkout import DESCRIBE_JS, Reviews, amount_over, origin_of, read_page, total_shown
+from .checkout import (DESCRIBE_JS, Reviews, amount_over, doc_of, lines_floor, not_pinned, origin_of, path_failed, read_page,
+                       total_shown, visible_controls)
 from .page_tree import ref_selector
 from .sites import registrable as site_key, same_site
 
-CARD_NUMBER = re.compile(r"(?:\d[ -]?){13,19}")   # a run of 13-19 digits (spaces/dashes allowed) looks like a card number
+# a card number: digits in the printed shapes of a card (13-19 digits with single spaces or dashes between groups), caught wherever it
+# stands, also when other digits follow it ("4111 1111 1111 1111 5000", two numbers in a row); a longer digit run that is NOT in a
+# card's printed shape (a receipt, ticket or tracking number of 20 digits and more in groups of five) is not one.
+_DIGIT_RUN = re.compile(r"\d(?:[ -]?\d)*")
+
+
+class _CardShapes:
+    """`search(text)`: a match-like truthy value when `text` holds a card number, else None (the call sites read it like a regex).
+    A card number's printed shapes, by its groups: one block of 13-19 digits; groups of four with a shorter last group (4-4-4-4,
+    4-4-4-4-3, 4-4-4-1...); the 4-6-5 / 4-6-4 shape. Each digit run is split at its single spaces or dashes, and every run of
+    consecutive groups is tried, so a card number with more digits after it is still found."""
+
+    @staticmethod
+    def _card(groups: list[str]) -> bool:
+        n = sum(len(g) for g in groups)
+        if not 13 <= n <= 19:
+            return False
+        sizes = [len(g) for g in groups]
+        return (len(sizes) == 1 or all(x == 4 for x in sizes[:-1]) and 1 <= sizes[-1] <= 4
+                or sizes in ([4, 6, 5], [4, 6, 4]))
+
+    def search(self, text: str) -> str | None:
+        for m in _DIGIT_RUN.finditer(str(text or "")):
+            groups = re.split(r"[ -]", m.group(0))
+            for i in range(len(groups)):
+                for j in range(i + 1, len(groups) + 1):
+                    if self._card(groups[i:j]):
+                        return " ".join(groups[i:j])
+        return None
+
+
+CARD_NUMBER = _CardShapes()
 MAX_SUMMARY = 400
 APPROVAL_WAIT = 300.0   # how long the app's approval card waits (server.APPROVAL_TIMEOUT_SECONDS); a card slot lives that long plus CARD_TTL
 DECLINED = ("The user did NOT approve this payment (they said no, or did not answer in time). Do NOT click pay, order, book or confirm and do not call checkout_submit, "
@@ -147,6 +179,9 @@ def purchase_tools(session: BrowserSession | None, wallet: Wallet | None = None,
     decided: dict[tuple[str, str], tuple[Decision, Any, str]] = {}
     # (device, call id) -> the P3 cover found for the checkout_review being decided: (source, preapproval / allow id)
     covers: dict[tuple[str, str], tuple[str, str]] = {}
+    # (device, call id) -> the second reading of the amount due (amount_reading.py) that did not confirm the total a covered
+    # checkout_review stated: that payment asks the owner, whatever covered it
+    disputed: dict[tuple[str, str], amount_reading.Reading] = {}
 
     def card_of(args: dict[str, Any]) -> dict[str, Any] | None:
         """The card named in `card`; with neither a card nor another payment way named, the card a task's purchase permission
@@ -217,6 +252,8 @@ def purchase_tools(session: BrowserSession | None, wallet: Wallet | None = None,
         order = orders.current() if orders is not None else None
         if order is not None and order.paid:
             return Decision(False, "order_again"), None, ""   # one payment per order: another one always asks
+        if (reading := disputed.get((browser_owner.get(), current_call.get()))) is not None:
+            return Decision(False, "amount_reading"), None, reading.explain()   # the owner decides on the card, whatever covers it
         cover = covers.get((browser_owner.get(), current_call.get()))
         if cover is not None:   # the owner's pre-approval or schedule allow (phase P3): the same stops as a task's permission
             if card is not None and not card["server_copy"]:
@@ -249,6 +286,39 @@ def purchase_tools(session: BrowserSession | None, wallet: Wallet | None = None,
         decided[(browser_owner.get(), current_call.get())] = verdict
         return verdict[0].auto
 
+    def confirm_validate(args: dict[str, Any]) -> str | None:
+        """confirm_purchase: `validate`, and one case of the default-card guess (card_of) is not taken: a payment a task's standing
+        permission would cover with no card, naming no card and no payment way, whose default card is kept on the phone only. That
+        guess would turn the covered payment into a phone_needed card although the page may charge something else (the site's own
+        balance). Every other use of the default card stays as documented (a chat purchase shows it on the card; a server copy pays)."""
+        if (problem := validate(args)) is not None:
+            return problem
+        if str(args.get("card") or "").strip() or str(args.get("pay_with") or "").strip() or grants is None:
+            return None
+        guess = card_of(args)
+        if guess is None or guess["server_copy"]:
+            return None
+        host, amount, cur = money_args(args)
+        return NO_PAY_WAY_CONFIRM if grants.purchase_check(host, amount, cur, str(args.get("summary") or "")).grant is not None else None
+
+    async def auto_confirm(args: dict[str, Any]) -> bool:
+        """confirm_purchase's auto-approval: what auto() covers (a task's permission, an auto-pay rule) only when the second reading of
+        the amount (amount_reading.py) finds the stated total on the tab's page. That path has no check at the press, so it is read
+        again whatever the page's structure; no page to read, no model, another or no total: the owner decides on the card."""
+        if not auto(args):
+            return False
+        owner = browser_owner.get()
+        for k in [k for k in disputed if k[0] == owner]:   # a new payment of this tab: its earlier second readings are done with
+            del disputed[k]
+        order = amount_reading.Order.of_confirm(args, money_args(args)[2])
+        probe = await read_page(session, inside=True) if session is not None else None
+        reading = await amount_reading.read(ask, probe.text if probe is not None else "", order)   # no page: nothing confirms it
+        if reading.agrees(order):
+            return True
+        disputed[(owner, current_call.get())] = reading
+        auto(args)   # the decision the card, its answer and a Deny then read (judge: amount_reading)
+        return False
+
     def declined(args: dict[str, Any]) -> str:
         verdict = decided.get((browser_owner.get(), current_call.get()))
         ended = orders.end() if orders is not None else None   # a Deny ends the order: its steps ask again
@@ -277,6 +347,8 @@ def purchase_tools(session: BrowserSession | None, wallet: Wallet | None = None,
                                            "currency": cur, "amount_text": money(amount, cur), "items": clean_items(args.get("items")),
                                            "shipping": shipping_of(args), "coupon": " ".join(str(args.get("coupon") or "").split())[:60],
                                            "order": {"what": order.what} if order is not None else None}}
+        if (reading := disputed.get((browser_owner.get(), current_call.get()))) is not None:   # every app shows amount_text as the total
+            out["payment"]["amount_text"] = read_again_lines(reading, out["payment"]["amount_text"])[1]
         card = card_of(args)
         decision = judge(args)[0]
         if not decision.auto and decision.reason != "no_card":
@@ -300,6 +372,8 @@ def purchase_tools(session: BrowserSession | None, wallet: Wallet | None = None,
         host, amount, cur = money_args(args)
         pay = str(args.get("pay_with") or "").strip()[:60]
         line = t("Pay on {host}: {summary} · Total {amount}", host=host, summary=str(args.get('summary')).strip(), amount=money(amount, cur))
+        if (reading := disputed.get((browser_owner.get(), current_call.get()))) is not None:
+            line = read_again_lines(reading, money(amount, cur))[0] + " · " + line   # both amounts first: the notification is cut at its end
         card = card_of(args)
         if wallet and card:
             line += " · " + t("Card: {card}", card=card['label'])
@@ -512,8 +586,8 @@ def purchase_tools(session: BrowserSession | None, wallet: Wallet | None = None,
             "coupon": {"type": "string", "description": "a coupon or code applied, if any"},
             **({"card": {"type": "string", "description": "a wallet card's nickname (default card if neither card nor pay_with)"}} if wallet else {})},
          "required": ["summary", "amount", "site"]},
-        confirm, requires_approval=True, describe=describe, validate=validate, declined=declined,
-        auto_approve=auto if (wallet or grants is not None) else None, approval_extra=approval_extra,
+        confirm, requires_approval=True, describe=describe, validate=confirm_validate, declined=declined,
+        auto_approve=auto_confirm if (wallet or grants is not None) else None, approval_extra=approval_extra,
     )]
     if session is not None:
         if pay_ledger is None:
@@ -532,7 +606,7 @@ def purchase_tools(session: BrowserSession | None, wallet: Wallet | None = None,
         tools.extend(_checkout_tools(session, reviews if reviews is not None else Reviews(), confirm=confirm, validate=validate, auto=auto,
                                      describe=describe, declined=declined, approval_extra=approval_extra, money_args=money_args,
                                      ledger=pay_ledger, ask=ask, source_of=source_of, preapprovals=preapprovals, covers=covers,
-                                     pay_label=pay_label, link=link_review, pressed=press_review))
+                                     pay_label=pay_label, link=link_review, pressed=press_review, disputed=disputed))
     if ledger is not None and session is not None:
         tools.append(_result_tool(session, ledger, notify=notify, timezone=timezone, clock=clock, attempts=pay_ledger.attempts))
     if wallet is None:
@@ -677,8 +751,31 @@ def _owner_request() -> str:
     return str((current_turn.get() or {}).get("request") or "")
 
 
+# a payment that names no way to pay: the wallet's default card is not taken as a guess where it would decide on its own (a ready
+# checkout_review; a confirm_purchase a task's standing permission covers). The page may charge the site's own balance, and a default
+# card kept on the phone would turn that covered payment into a card (p-lotto-replay-fixes)
+NO_PAY_WAY = ("Nothing was approved: name how this order is paid. payment_method: the payment way the page uses, in words (the site's "
+              "own balance or points, a card or account saved on the site, a transfer); or card: a wallet card's nickname (wallet_cards "
+              "lists them). Then call it again with the same terms.")
+NO_PAY_WAY_CONFIRM = NO_PAY_WAY.replace("payment_method:", "pay_with:")
+
+
 # the line a payment card of a scheduled run adds: what its Allow also covers (phase P3)
 SCHEDULE_ALLOW_NOTE = N_("Allow also covers this schedule's later orders from this shop with this payment method")
+# a covered payment whose total the second reading (amount_reading.py) did not confirm: the card's line (also the notification's
+# text) and its total, with both amounts
+READ_AGAIN_FOUND = N_("Total {stated}, but a second reading of the page found {second}")
+READ_AGAIN_NONE = N_("Total {stated}, but a second reading found no total on the page")
+TOTAL_READ_AGAIN = N_("{stated} (read again: {second})")
+TOTAL_NOT_READ_AGAIN = N_("{stated} (read again: no total found)")
+
+
+def read_again_lines(reading: amount_reading.Reading, stated: str) -> tuple[str, str]:
+    """(the card's line, the card's total) for a second reading that did not confirm the stated total; `stated` is that total as text."""
+    if reading.total_minor is None:
+        return t(READ_AGAIN_NONE, stated=stated), t(TOTAL_NOT_READ_AGAIN, stated=stated)
+    second = money(reading.total_minor / 10 ** pay_terms.exponent(reading.currency), reading.currency)
+    return t(READ_AGAIN_FOUND, stated=stated, second=second), t(TOTAL_READ_AGAIN, stated=stated, second=second)
 
 
 # what the model is told for each way the press is refused: nothing was paid, and what to do
@@ -714,7 +811,8 @@ def _checkout_tools(session: BrowserSession, store: Reviews, *, confirm: Any, va
                     approval_extra: Any, money_args: Any, ledger: pay_terms.PayLedger, ask: Any, source_of: Any,
                     preapprovals: Preapprovals | None = None, covers: dict[tuple[str, str], tuple[str, str]] | None = None,
                     pay_label: Any = None, link: Callable[..., None] = lambda *a, **k: None,
-                    pressed: Callable[[str], None] = lambda rid: None) -> list[Tool]:
+                    pressed: Callable[[str], None] = lambda rid: None,
+                    disputed: dict[tuple[str, str], amount_reading.Reading] | None = None) -> list[Tool]:
     """The two tools that replace the final pay click. `link(review_id, replaces=...)`: ties the approval to the payment record that
     confirm just wrote (PaymentLedger.link). `pressed(review_id)`: the press of that approval starts: its payment record now waits for
     its check (PaymentLedger.pressed).
@@ -725,10 +823,17 @@ def _checkout_tools(session: BrowserSession, store: Reviews, *, confirm: Any, va
     Phase P3 (`preapprovals`, pay_preapprovals.py): a one-order pre-approval the order check matched, or a schedule's payment allow
     (same origin, same payment method), covers the payment with no card; `covers` hands that to the purchase judge.
     checkout_submit re-reads the live page and refuses (nothing pressed) when the approval no longer covers it, then presses the control
-    recorded at the review. P2 hook: the attempt journal row is written between the re-check and the press."""
-    found: dict[tuple[str, str], tuple[Any, str, str]] = {}   # (device, call id) -> (page probe, control role, control label)
+    recorded at the review. P2 hook: the attempt journal row is written between the re-check and the press.
+    A ready review that would be covered with no card, on a page with no total element, first gets the SECOND READING of its amount
+    (amount_reading.py); when it does not confirm the stated total, `disputed` holds it and the owner is asked on the payment card."""
+    # (device, call id) -> (page probe, control role, control label, frame_key of the frame the control is in; "" = the page itself)
+    found: dict[tuple[str, str], tuple[Any, str, str, str]] = {}
+    # (device, call id) of a review whose total is 0 and the page does not show 0 as a number (a page may say "free" in words; no word
+    # list reads it): the owner approves it on a card, whatever standing permission there is, and checkout_submit takes that approval
+    unshown: set[tuple[str, str]] = set()
     attempts = ledger.attempts
     covers = covers if covers is not None else {}
+    disputed = disputed if disputed is not None else {}
 
     def open_attempt() -> dict[str, Any] | None:
         return attempts.open(browser_owner.get(), _task_key(), any_task=_job_tab())
@@ -745,13 +850,18 @@ def _checkout_tools(session: BrowserSession, store: Reviews, *, confirm: Any, va
         return browser_owner.get(), current_call.get()
 
     async def describe_ref(ref: str) -> dict[str, str] | None:
+        """The role and label of the control a ref names, and `doc`: which document of the page it is in (checkout.doc_of), so the
+        pin looks there only (a control of the same name in another document does not make it ambiguous)."""
         try:
             page = await session.page()
             owner = await session.frame_for(page, ref)
-            got = await owner.locator(ref_selector(ref)).first.evaluate(DESCRIBE_JS, timeout=3000)
+            found = owner.locator(ref_selector(ref)).first
+            got = await found.evaluate(DESCRIBE_JS, timeout=3000)
+            handle = await found.element_handle(timeout=3000)
+            doc = await doc_of(page, await handle.owner_frame()) if handle is not None else None
         except Exception:  # noqa: BLE001 - a ref that cannot be read is refused below
             return None
-        return got if isinstance(got, dict) and got.get("label") else None
+        return {**got, "doc": doc} if isinstance(got, dict) and got.get("label") else None
 
     def is_ready(args: dict[str, Any]) -> bool:
         return str(args.get("status") or "draft") == "ready"
@@ -800,16 +910,23 @@ def _checkout_tools(session: BrowserSession, store: Reviews, *, confirm: Any, va
         total = _amount(args.get("total"))
         if total is None or total < 0:
             return None   # validate names the missing total
-        probe = await read_page(session)
+        probe = await read_page(session, inside=True)
         if probe is None:
             return "The page could not be read. Open the checkout page and read it, then call checkout_review again."
-        if total and not total_shown(probe.text, total):
-            return (f"The page shows no total of {args.get('total')}. Read the page and call checkout_review with the total it shows "
-                    "(copy it as written), or stop if the page does not show the order's total yet.")
+        unshown.discard(key())
+        for k in [k for k in disputed if k[0] == key()[0]]:   # a new review of this tab: its earlier second readings are done with
+            del disputed[k]
+        if not total_shown(probe.text, total):
+            if total:
+                return (f"The page shows no total of {args.get('total')}. Read the page and call checkout_review with the total it shows "
+                        "(copy it as written), or stop if the page does not show the order's total yet.")
+            if len(unshown) > 50:
+                unshown.clear()
+            unshown.add(key())   # a total of 0 the page does not show as a number: not refused, not covered silently (gate_args)
         if not is_ready(args):   # a draft records the terms; no control is needed yet
             if len(found) > 50:
                 found.clear()
-            found[key()] = (probe, "", "")
+            found[key()] = (probe, "", "", "")
             return None
         ref = str(args.get("ref") or "").strip()
         if ref:
@@ -820,18 +937,19 @@ def _checkout_tools(session: BrowserSession, store: Reviews, *, confirm: Any, va
             submits = [c for c in probe.controls if c.get("submit") and c.get("pay_form")] or [c for c in probe.controls if c.get("submit")] \
                 or probe.controls
             if not submits:
-                return ("No pay control was found by the page's structure (a submit button of the checkout form, or a button next to the "
-                        "order total). Pass `ref`: the ref of the pay control from your last reading. If the pay button is inside the "
-                        "payment provider's frame, the user finishes the payment themselves.")
+                return await not_pinned(session, "No pay control was found by the page's structure (a submit button of the checkout form, "
+                                        "or a button next to the order total). Pass `ref`: the ref of the pay control from your last reading.")
             chosen = submits[-1]
         want = {"role": str(chosen.get("role") or ""), "label": str(chosen.get("label") or "")}
-        pinned = await read_page(session, want)
+        pinned = await read_page(session, want, inside=True, doc=chosen.get("doc"))
         if pinned is None or pinned.marked is not True:
-            return ("The pay control could not be pinned down: more than one control has the same role and name, or it is not "
-                    "visible. Pass `ref` of the one that pays, after reading the page again.")
+            return await not_pinned(session, "The pay control could not be pinned down: more than one control has the same role and name, "
+                                    "or it is not visible, or it is in a frame of another site. Pass `ref` of the one that pays, after "
+                                    "reading the page again.", ref=bool(ref))
+        path_failed(session, False)
         if len(found) > 50:
             found.clear()
-        found[key()] = (probe, want["role"], want["label"])
+        found[key()] = (probe, want["role"], want["label"], pinned.frame)
         return None
 
     def terms_of(args: dict[str, Any]) -> tuple[pay_terms.Terms | None, str]:
@@ -842,9 +960,14 @@ def _checkout_tools(session: BrowserSession, store: Reviews, *, confirm: Any, va
         if str(args.get("status") or "draft") not in ("draft", "ready"):
             return "status must be draft (record the terms and run the order check) or ready (ask for the payment approval)"
         if _amount(args.get("total")) is None or _amount(args.get("total")) < 0:   # type: ignore[operator]
-            return "total is required: the order's total the page shows, as a number (0 if it is free)"
+            return ("total is required: the order's total the page shows, as a number (0 if it is free; when the page says it is free "
+                    "in words, the owner approves it on a card)")
         if not isinstance(args.get("items"), list) or not args["items"]:
             return "items is required: every line of the order as the page shows it, [{name, qty, unit_price, variants, obligations}]"
+        floor = lines_floor(args["items"])
+        if floor is not None and _amount(args["total"]) < floor - 0.005 and not str(args.get("coupon") or "").strip():   # type: ignore[operator]
+            return (f"the total {args.get('total')} is less than the order's lines add up to ({floor:g}). Read the page again and state "
+                    "the total due as it shows it; list a discount as a line with a minus sign (-2,000), or name it in coupon")
         if args.get("merchant") is not None and not str(args.get("merchant")).strip():
             return "merchant must name the shop or leave it out"
         if key() not in found:
@@ -855,6 +978,8 @@ def _checkout_tools(session: BrowserSession, store: Reviews, *, confirm: Any, va
         if (problem := validate(_confirm_args(args))) is not None:
             return problem
         if is_ready(args):
+            if not str(args.get("card") or "").strip() and not str(args.get("payment_method") or "").strip():
+                return NO_PAY_WAY   # never the wallet's default card as a guess (card_of)
             if (a := open_attempt()) is not None:
                 return BLOCK_REVIEW.format(state=a["state"])
             sid = schedule_run()
@@ -901,7 +1026,10 @@ def _checkout_tools(session: BrowserSession, store: Reviews, *, confirm: Any, va
         terms, _ = terms_of(args)
         assert terms is not None
         prior = prior_cover(args)
-        probe, role, label = found.pop(key())
+        replaced = None
+        if prior is not None and key() in disputed:   # the second reading did not confirm the total: the owner's card decides
+            replaced, prior = prior, None
+        probe, role, label, frame = found.pop(key())
         owner, task = browser_owner.get(), _task_key()
         latest = ledger.latest(owner, task)
         if prior is not None:   # only the total (or the payment way) changed and it is within what the owner approved: no new ask
@@ -924,14 +1052,21 @@ def _checkout_tools(session: BrowserSession, store: Reviews, *, confirm: Any, va
                 if source == SOURCE_PREAPPROVAL and (row := preapprovals.get(cover[1])) is not None:   # type: ignore[union-attr]
                     expires = float(row["expires_at"])
             pid = ledger.add_approval(terms, tid, owner, task, source, card, bool(card) and source == "card", expires)
-            link(pid)
+            link(pid, replaces=str(replaced["id"]) if replaced is not None else "")
+            if replaced is not None:
+                ledger.set_state(replaced["id"], "revoked")   # one live approval per order: the new row replaces it
             sid = schedule_run()
             if (source == "card" and sid and preapprovals is not None and preapprovals.enabled() and pay_label is not None):
                 # the owner's Allow on a scheduled task's payment card also covers its later purchases: same shop, same payment method
                 preapprovals.allow_add(sid, terms.merchant_origin, pay_label(_confirm_args(args)), terms.currency, card or "")
         host, total, cur = money_args(_confirm_args(args))
-        store.add(owner, host, probe, role, label, total, cur, rid=pid).approved = True
-        return (json.dumps({"review_id": pid, "approved": True}) + f"\nRecorded pay control: {role} {label!r} on {probe.path}. "
+        rv = store.add(owner, host, probe, role, label, total, cur, rid=pid, frame=frame)
+        rv.approved, rv.total_unshown = True, key() in unshown
+        unshown.discard(key())
+        disputed.pop(key(), None)
+        session.await_press(await visible_controls(session))   # pressed by checkout_submit only; what the page shows now is not its finish
+        where = f"{probe.path} (in a frame of the page)" if frame else probe.path
+        return (json.dumps({"review_id": pid, "approved": True}) + f"\nRecorded pay control: {role} {label!r} on {where}. "
                 f"Pay with checkout_submit(review_id={pid!r}); never with a plain click. " + out)
 
     async def review(args: dict[str, Any]) -> str:
@@ -945,27 +1080,54 @@ def _checkout_tools(session: BrowserSession, store: Reviews, *, confirm: Any, va
         prior = ledger.live_approval(browser_owner.get(), _task_key())
         return prior if terms is not None and prior is not None and pay_terms.covers_terms(prior, terms, ledger.clock()) else None
 
+    async def amount_confirmed(args: dict[str, Any], fn: Any) -> bool:
+        """A ready review that would be covered with no card: True when the page has a total element (the structure decides at the
+        press: checkout_submit, amount_over) or the second reading (amount_reading.py) finds the same total; otherwise it is recorded
+        in `disputed`, the purchase judge records why it asks (judge: amount_reading), and False: the owner decides on the card."""
+        if key() not in found:
+            return False
+        probe = found[key()][0]
+        if probe.totals:
+            return True
+        terms, _ = terms_of(args)
+        if terms is None:
+            return False
+        reading = await amount_reading.read(ask, probe.text, terms)
+        if reading.agrees(terms):
+            return True
+        disputed[key()] = reading
+        covers.pop(key(), None)
+        fn(_confirm_args(args))   # the decision the card, its answer and a Deny then read
+        return False
+
     def gate_args(fn: Any) -> Any:
         # a draft asks for nothing (the approval comes with ready); a ready inside an earlier approval's amounts asks nothing again;
-        # a ready the owner's pre-approval or this schedule's allow covers is decided by the purchase judge (covers)
-        def gate(args: dict[str, Any]) -> bool:
-            if not is_ready(args) or prior_cover(args) is not None:
+        # a ready the owner's pre-approval or this schedule's allow covers is decided by the purchase judge (covers); every ready that
+        # would go with no card is first checked by the second reading of its amount when the page has no total element
+        async def gate(args: dict[str, Any]) -> bool:
+            if is_ready(args) and key() in unshown:
+                return False   # a total of 0 the page does not show as a number: the owner approves it on a card
+            if not is_ready(args):
                 return True
-            set_cover(args)
-            return bool(fn(_confirm_args(args)))
+            if prior_cover(args) is None:
+                set_cover(args)
+                if not fn(_confirm_args(args)):
+                    return False
+            return await amount_confirmed(args, fn)
         return gate
 
     async def describe_review(args: dict[str, Any]) -> str:
-        line = await describe(_confirm_args(args))
+        line = await describe(_confirm_args(args))   # a disputed amount's both amounts come first (describe)
         if preapprovals is not None and schedule_run() and preapprovals.enabled():   # the owner is told what Allow also covers
             line += " · " + t(SCHEDULE_ALLOW_NOTE)
         return line
 
     def review_extra(approval_id: str, args: dict[str, Any]) -> dict[str, Any]:
-        return approval_extra(approval_id, _confirm_args(args))
+        return approval_extra(approval_id, _confirm_args(args))   # a disputed amount's total shows both amounts (approval_extra)
 
     item = {"type": "object", "properties": {
-        "name": {"type": "string"}, "qty": {"type": "integer"}, "unit_price": {"type": "string"},
+        "name": {"type": "string"}, "qty": {"type": "integer"},
+        "unit_price": {"type": "string"},
         "variants": {"type": "array", "items": {"type": "string"}, "description": "size, colour, plan: every choice made for the line"},
         "obligations": {"type": "array", "items": {"type": "string"}, "description": "what the line commits to (a subscription, a deposit)"}},
         "required": ["name"]}
@@ -981,7 +1143,7 @@ def _checkout_tools(session: BrowserSession, store: Reviews, *, confirm: Any, va
             "status": {"type": "string", "enum": ["draft", "ready"]},
             "site": {"type": "string", "description": "the shop's address"},
             "merchant": {"type": "string", "description": "the shop's name"},
-            "items": {"type": "array", "description": "each line of the order as the page shows it", "items": item},
+            "items": {"type": "array", "description": "each line as the page writes it (never translated)", "items": item},
             "total": {"type": "number", "description": "the total the page shows (what is due now, with shipping and tax)"},
             "currency": {"type": "string", "description": "ISO 4217 code of the page's currency (never guessed from a symbol)"},
             "conditional_total": {"type": "number", "description": "the most that may be charged later under conditions (a deposit, a fee), if any"},
@@ -991,7 +1153,7 @@ def _checkout_tools(session: BrowserSession, store: Reviews, *, confirm: Any, va
             "cancellation": {"type": "string", "description": "the cancellation or return terms as the page shows them"},
             "other_obligations": {"type": "array", "items": {"type": "string"}, "description": "any other commitment the order makes"},
             "payment_method": {"type": "string", "description": "the payment way in words, never a card number"},
-            "card": {"type": "string", "description": "a wallet card's nickname (default card if neither card nor payment_method)"},
+            "card": {"type": "string", "description": "a wallet card's nickname (ready needs card or payment_method)"},
             "ship_to": {"type": "string", "description": "the address the order goes to as the page shows it (kept only as a digest)"},
             "coupon": {"type": "string", "description": "a coupon or code applied, if any"},
             "ref": {"type": "string", "description": "only for ready, when the pay control is not the checkout form's submit button: its ref"}},
@@ -1023,7 +1185,7 @@ def _checkout_tools(session: BrowserSession, store: Reviews, *, confirm: Any, va
         if approval is None:
             return Ours("Nothing was paid: no payment approval is recorded for that review. Call checkout_review again.")
         changed = Ours("Nothing was paid: the page changed: review again (call checkout_review once more with what the page shows now)")
-        probe = await read_page(session, {"role": rv.role, "label": rv.label})
+        probe = await read_page(session, {"role": rv.role, "label": rv.label}, inside=True, doc=rv.frame)   # the document it was pinned in
         if probe is None:
             return changed
         origin = origin_of(probe.url)
@@ -1036,14 +1198,16 @@ def _checkout_tools(session: BrowserSession, store: Reviews, *, confirm: Any, va
             return refused(code)
         if preapprovals is not None and not preapprovals.still_valid(approval):   # removed, revoked or switched off since the review
             return refused(pay_terms.PREAPPROVAL)
-        if probe.path != rv.path or probe.marked is not True or (rv.total and not total_shown(probe.text, rv.total) and over is None):
+        if probe.path != rv.path or probe.marked is not True or probe.frame != rv.frame or (not total_shown(probe.text, rv.total) and over is None and not rv.total_unshown):
             return changed
         aid = attempts.reserve(approval, browser_owner.get(), _task_key())   # the journal row comes before the press
         pressed(approval["id"])
+        session.mark_pressed()   # from here the purchase window may finish this payment (a confirmation the press brings up)
         if preapprovals is not None and approval["source"] == SOURCE_PREAPPROVAL:
             preapprovals.mark_used(approval["approval_id"])   # one order
         try:
-            text = await session.click(probe.target)
+            # in the frame it was pinned in at the review (inside_frames), else where the page has it
+            text = await (session.click(probe.target, frame=probe.owner) if probe.owner is not None else session.click(probe.target))
         except BaseException:
             attempts.settle(aid, "unknown", "the press was started and then failed or was cut off: nobody saw whether it went through")
             rv.used = True

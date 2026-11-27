@@ -200,7 +200,7 @@ def _where(c: Challenge, host: str) -> str:
 def try_note(c: Challenge, host: str, left: int) -> str:
     """What the agent is told while it may still try the check itself (`left` of CHECK_TRIES tries remain)."""
     return (f"{_where(c, host)} You may try it yourself in this page ({left} of {CHECK_TRIES} tries left; each page reading that still "
-            "shows it uses one): use browser_human_check to see a picture and click or type in the check, or your other browser steps. "
+            "shows it uses one): use browser_human_check to see a picture and click, drag or type in the check, or your other browser steps. "
             "No outside solving services, and never change or work around the page's scripts. If it is a kind you cannot do, call "
             "browser_human_check with action hand_over. After the last try it goes to the user by itself.]")
 

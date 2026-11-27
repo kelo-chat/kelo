@@ -25,6 +25,7 @@ import chat.kelo.desktop.pages.WorkPane
 import chat.kelo.desktop.ui.KeloFrame
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
@@ -38,6 +39,7 @@ import javax.imageio.ImageIO
  */
 @OptIn(ExperimentalTestApi::class)
 class GrantsPagesTest {
+    @get:Rule val timeout = uiTestTimeout()
     private val shots = parityShots().also { it.mkdirs() }
 
     /** A window of [w]×[h] dp with [page] on a fresh mock in [lang] (`ask`: KELO_MOCK_WALLET=ask). */

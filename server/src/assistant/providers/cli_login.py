@@ -33,9 +33,14 @@ from urllib.parse import parse_qs, urlsplit
 
 from ..hosting import processes
 from ..hosting.terminal import Pty
+import logging
+
 from ..i18n import t
 from . import cli_manage
+from .cli_remote import NOT_INSTALLED, SIGN_IN_NOT_STARTED
 from .types import ProviderError
+
+log = logging.getLogger(__name__)
 
 TTL = 600.0            # a started sign-in is kept this long, then the CLI is stopped
 URL_TIMEOUT = 40.0     # waiting for the CLI to print its address
@@ -156,11 +161,11 @@ class CliLogin:
         if self.provider == cli_manage.CLAUDE:
             path = cli_manage.find_command(["claude"], "CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND")
             if not path:
-                raise ProviderError(t("The CLI is not installed"), status=503)
+                raise ProviderError(t(NOT_INSTALLED), status=503)
             return [path, "auth", "login"]
         path = cli_manage.find_command(["agy"], "AGY_COMMAND")
         if not path:
-            raise ProviderError(t("The CLI is not installed"), status=503)
+            raise ProviderError(t(NOT_INSTALLED), status=503)
         return [path]
 
     def _child_env(self) -> dict[str, str]:
@@ -253,15 +258,18 @@ class CliLogin:
                 if self.provider == cli_manage.AGY:
                     menu = await self._wait_for(s, lambda: "login method" in clean(s.p.buf).lower(), self.url_timeout)
                     if not menu:                  # never press a key in a screen that is not the sign-in menu
-                        raise ProviderError(t("The CLI did not show its sign-in screen. Try again in a moment"), status=502)
+                        log.warning("%s: no sign-in menu on the screen", self.provider)
+                        raise ProviderError(t(SIGN_IN_NOT_STARTED), status=502)
                     await asyncio.sleep(0.3)
                     await self._write(s, "\r")    # 1. Google OAuth (the first choice)
                 got = await self._wait_for(s, lambda: find_url(self.provider, s.p.buf) is not None, self.url_timeout)
                 if not got:
-                    raise ProviderError(t("The CLI did not give a sign-in address. Try again in a moment"), status=502)
+                    log.warning("%s: no sign-in address on the screen", self.provider)
+                    raise ProviderError(t(SIGN_IN_NOT_STARTED), status=502)
             except OSError as e:
                 self._stop(s)
-                raise ProviderError(t("Could not run the CLI ({error})", error=type(e).__name__), status=502) from None
+                log.warning("%s: the sign-in could not run: %s", self.provider, type(e).__name__)
+                raise ProviderError(t(SIGN_IN_NOT_STARTED), status=502) from None
             except BaseException:
                 self._stop(s)
                 raise

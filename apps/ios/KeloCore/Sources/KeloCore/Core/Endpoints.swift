@@ -145,8 +145,12 @@ extension KeloApi {
     // ---- connectors and keychain -------------------------------------------------------------------------------------------------
     public func connectors() async throws -> [Connector] { try await get("/api/connectors") }
     public func oauthProviders() async throws -> [OAuthProvider] { try await get("/api/oauth/providers") }
-    public func startDeviceFlow(_ provider: String, scope: String) async throws -> OAuthFlow {
-        try await post("/api/oauth/\(KeloApi.seg(provider))/start", body: ["scope": .string(scope)])
+    /// `item`: the account being signed in again (a service with several accounts); "" adds one, or connects the first. It is sent only
+    /// when set, so every other start sends the same body as before.
+    public func startDeviceFlow(_ provider: String, scope: String, item: String = "") async throws -> OAuthFlow {
+        var body: [String: JSON] = ["scope": .string(scope)]
+        if !item.isEmpty { body["item"] = .string(item) }
+        return try await post("/api/oauth/\(KeloApi.seg(provider))/start", body: .object(body))
     }
     public func deviceFlow(_ flowId: String) async throws -> OAuthFlow { try await get("/api/oauth/flows/\(KeloApi.seg(flowId))") }
     public func cancelDeviceFlow(_ flowId: String) async throws { try await request("DELETE", "/api/oauth/flows/\(KeloApi.seg(flowId))") }

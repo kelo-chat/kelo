@@ -231,7 +231,10 @@ approved by the owner"); `GET /api/skills` lists every skill with its `source` (
 
 - **Only what the owner approved is used.** Kelo can propose a new custom skill or a change to one (the on-demand `propose_skill`
   tool), and the owner can ask for a draft from a finished task or background job ("Save as skill" on its page; the draft has the
-  sections When to use / Steps / Pitfalls / How to check it worked, no code, secrets removed). Either way the text waits in
+  sections When to use / Steps / Pitfalls / How to check it worked, no code, secrets removed). The button shows only on a finished run
+  that Kelo judged worth keeping as a skill (one short background-model request the first time the run's page is opened,
+  `skill_worth.py`); when Kelo cannot judge (no model, the one request failed, an old run whose steps were not kept) the
+  button shows as before; asking in the chat works for any run. Either way the text waits in
   My → Records next to the learned preferences, shown in full (a change as a diff), until the owner approves or discards it.
   Approving writes exactly that text: it is kept as the skill's approved copy in `<state>/custom_skills/.approved/<id>/` (a custom
   skill is used only while its folder matches that copy), and where it came from is noted in `<state>/custom_skills/.kelo-sources.json`

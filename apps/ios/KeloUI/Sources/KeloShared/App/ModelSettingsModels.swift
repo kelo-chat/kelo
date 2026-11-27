@@ -227,6 +227,8 @@ import KeloCore
     private(set) var signOutDetail = ""
     /// A provider whose CLI is not installed on the server: the page asks once whether to install it.
     private(set) var askInstall: ModelProvider?
+    /// Claude / Antigravity: the download confirm to show (asked once per provider pick, see `ask`).
+    private(set) var askDownload: ModelProvider?
     let gate: ConsentGate
 
     @ObservationIgnored let api: KeloApi
@@ -235,16 +237,23 @@ import KeloCore
     @ObservationIgnored private var started = false
     @ObservationIgnored private var effortTouched = false
     @ObservationIgnored private var asked: Set<String> = []
+    @ObservationIgnored private var downloadAsked: Set<String> = []
     @ObservationIgnored var providersLoad: Task<Void, Never>?
     @ObservationIgnored var mainLoad: Task<Void, Never>?
     @ObservationIgnored var fbLoad: Task<Void, Never>?
     @ObservationIgnored var bgLoad: Task<Void, Never>?
     @ObservationIgnored let jobs = Jobs()
+    /// Claude / Antigravity download, cancel, delete and follow (set at the end of `init`: its callbacks use this model).
+    @ObservationIgnored private(set) var downloads: CliDownloadFlow!
 
-    init(api: KeloApi, cache: ScreenCache, prefs: Prefs, host: any ProfileHost) {
+    init(api: KeloApi, cache: ScreenCache, prefs: Prefs, host: any ProfileHost, pollSeconds: Double = CliUpdateRules.pollSeconds) {
         self.api = api; self.cache = cache; self.host = host
         gate = ConsentGate(api: api, prefs: prefs)
         prefill()
+        downloads = CliDownloadFlow(api: api,
+                                    onView: { [weak self] n, d in self?.setDownload(n, d) },
+                                    onEnded: { [weak self] in await self?.loadProviders() },
+                                    pollSeconds: pollSeconds)
     }
 
     var current: ModelProvider? { providers.first { $0.name == provider } }
@@ -262,6 +271,15 @@ import KeloCore
     func setBgCustom(_ v: Bool) { bgCustom = v }
     func setEffort(_ v: String) { effort = v; effortTouched = true }
     func clearAskInstall() { askInstall = nil }
+    func clearAskDownload() { askDownload = nil }
+    /// The page went away: its download follows and its download actions end (the server's job goes on; the next open follows it).
+    func leave() { downloads.stop() }
+    /// The Download button (or Try again) in a CLI box: the confirm opens for that provider.
+    func askToDownload(_ p: ModelProvider) { showDownloadAsk(p) }
+    /// The confirm for `p` opens: the running work is read first when the server restarts on this download (the dialog waits for it).
+    private func showDownloadAsk(_ p: ModelProvider) { askDownload = p; downloads.askFor(p.name, p.download) }
+    /// The confirm is shown: asked, and its running-work look is for the same provider (`NotAsked` at once when nothing is read).
+    var downloadConfirmReady: Bool { askDownload != nil && downloads.work?.name == askDownload?.name }
 
     // ---- loading ---------------------------------------------------------------------------------------------------------------------
 
@@ -287,10 +305,16 @@ import KeloCore
 
     /// Opening the page: the providers, the three lists, the background model's last failure, the consent still to ask.
     func start() async {
-        guard !started else { return }
+        guard !started else {
+            // the page opened again: its running downloads are followed again (one follow per CLI; the confirm does not come back)
+            downloads.followRunning(providers)
+            return
+        }
         started = true
         let p = host.profile ?? Profile()
         await loadProviders()
+        offerDownload()
+        downloads.followRunning(providers)
         loadModels(provider)
         if !fb.provider.isEmpty { loadFallbackModels(fb.provider) }
         if !bg.provider.isEmpty { loadBackgroundModels(bg.provider) }
@@ -311,6 +335,23 @@ import KeloCore
         }
         providersLoad = task
         await task.value
+    }
+
+    /// The saved main service is a CLI that can be downloaded here: the confirm opens once, at the page's start.
+    private func offerDownload() {
+        guard !downloadAsked.contains(provider), let p = current, CliDownloadRules.offered(p.download) else { return }
+        downloadAsked.insert(provider)
+        showDownloadAsk(p)
+    }
+
+    /// A picker moved from `before` to `after`: the confirm opens once per explicit pick when that CLI can be downloaded here.
+    private func ask(_ before: String, _ after: String) {
+        let p = providers.first { $0.name == after }
+        if CliDownloadRules.askOnPick(before: before, after: after, p), let p { downloadAsked.insert(after); showDownloadAsk(p) }
+    }
+
+    private func setDownload(_ name: String, _ d: CliDownload) {
+        if let i = providers.firstIndex(where: { $0.name == name }) { providers[i].download = d }
     }
 
     /// The selected service's CLI is missing on the server and can be installed: asked once per service.
@@ -391,6 +432,7 @@ import KeloCore
     }
 
     private func applyProvider(_ v: String) {
+        let before = provider
         let (next, cleared) = ModelRules.afterMainChange(ModelChoice(v, model), fb)
         fb = next
         fbNote = cleared
@@ -401,19 +443,46 @@ import KeloCore
             models = ModelCatalog.keptList(cache, v, as: ModelList.self)   // that provider's own last list, never the previous one's
         }
         provider = v
+        ask(before, v)
         loadModels(v)
     }
 
     func pickFallback(_ picked: String) {
         gate.request(providers.first { $0.name == picked }) { [self] in
             fbNote = false
-            if picked != fb.provider { fb = ModelChoice(picked, ""); fbCustom = false; loadFallbackModels(picked) }
+            let before = fb.provider
+            if picked != fb.provider { fb = ModelChoice(picked, ""); fbCustom = false; loadFallbackModels(picked); ask(before, picked) }
         }
     }
 
     func pickBackground(_ picked: String) {
         gate.request(providers.first { $0.name == picked }) { [self] in
-            if picked != bg.provider { bg = ModelChoice(picked, ""); bgCustom = false; loadBackgroundModels(picked) }
+            let before = bg.provider
+            if picked != bg.provider { bg = ModelChoice(picked, ""); bgCustom = false; loadBackgroundModels(picked); ask(before, picked) }
+        }
+    }
+
+    // ---- Claude / Antigravity download (card 4) ------------------------------------------------------------------------------------------
+
+    /// The confirm's Yes: the download starts now (a 428 asks for the agreement first, then starts again).
+    func startDownload(_ p: ModelProvider) {
+        askDownload = nil; err = ""
+        downloads.start(p.name) { [self] n in
+            if var needed = providers.first(where: { $0.name == n }) { needed.consent = nil; gate.request(needed) { [self] in startDownload(needed) } }
+        }
+    }
+
+    func cancelDownload(_ p: ModelProvider) { err = ""; downloads.cancel(p.name) }
+
+    /// Delete the downloaded CLI; `withLogin` also removes its sign-in (the dialog's checkbox, off unless ticked).
+    func deleteDownload(_ p: ModelProvider, withLogin: Bool) {
+        err = ""
+        downloads.delete(p.name, withLogin: withLogin, mainModel: L(R.string.cli_download_delete_main)) { [self] r in
+            if r.fallbackCleared && fb.provider == p.name { fb = .none }
+            if let prof = try? await api.profile() {
+                host.setProfile(prof)
+                bg = ModelChoice(prof.backgroundProvider, prof.backgroundModel)
+            }
         }
     }
 

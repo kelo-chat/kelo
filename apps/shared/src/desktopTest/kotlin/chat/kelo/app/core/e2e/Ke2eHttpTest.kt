@@ -100,6 +100,8 @@ class Ke2eHttpTest {
         assertEquals("/api/goals?x=1", head.path)
         assertEquals("Bearer device-token-secret", head.headers["authorization"])
         assertEquals("android/0.9.0+404700", head.headers["x-kelo-app"])
+        assertEquals("all", head.headers["x-kelo-app-lines"])          // sealed HTTP: inside the inner head
+        assertNull(outer.getHeader("X-Kelo-App-Lines"))                // never outside
         assertTrue(head.headers["content-type"]!!.startsWith("application/json"))
         assertEquals("""{"title":"secret goal"}""", body.toString(Charsets.UTF_8))
         // the inner answer's headers reach the version check
@@ -221,6 +223,7 @@ class Ke2eHttpTest {
         val texts = CopyOnWriteArrayList<String>()
         val binaries = CopyOnWriteArrayList<ByteString>()
         var serverPath = ""
+        var serverLines: String? = null
         var serverChannel: WsChannel? = null
         plain = null
         server.dispatcher = object : Dispatcher() {
@@ -234,6 +237,7 @@ class Ke2eHttpTest {
                         if (ch == null) {
                             val opened = Ke2eRequest.open(bytes.toByteArray(), keys)
                             serverPath = opened.head.path
+                            serverLines = opened.head.headers["x-kelo-app-lines"]
                             serverChannel = opened.webSocket().also { c ->
                                 webSocket.send(c.sealText("""{"s":101,"h":{}}""").toByteString())
                             }
@@ -259,6 +263,7 @@ class Ke2eHttpTest {
         socket.close(1000, null)
         assertTrue(closed.await(10, TimeUnit.SECONDS))   // both sides closed before the stand-in shuts down
         assertEquals("/api/browser/sessions/t1/live?ticket=abc", serverPath)
+        assertEquals("all", serverLines)                               // sealed WebSocket: its own head line
         assertEquals(listOf("""{"type":"frame"}"""), texts)
         assertArrayEquals(byteArrayOf(-1, -40, 1), binaries.single().toByteArray())
     }

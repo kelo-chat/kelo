@@ -153,11 +153,13 @@ class VaultViewModel(private val sessions: Sessions) : ViewModel() {
     }
 
     /** Removes a login or key; [onGone] runs when it is removed. */
+    /** Removes a login or key; [onGone] runs when it is removed. The data question is titled with the item's label, like the iPhone. */
     fun deleteItem(name: String, onGone: () -> Unit) {
+        val label = _state.value.info?.let { v -> (v.items + v.pending).firstOrNull { it.name == name }?.label }.orEmpty()
         viewModelScope.launch {
             try {
                 val answer = sessions.requireApi().delete<JsonElement>("/api/credentials/${KeloApi.segment(name)}")
-                sessions.askToForget(name, ConnectorCalls.dataOf(answer), fallbackName = name)   // what a connector left, if any
+                sessions.askToForget(name, ConnectorCalls.dataOf(answer), fallbackName = name, name = label)   // what a connector left, if any
                 load(); onGone()
             } catch (e: ApiError) {
                 _state.update { it.copy(itemError = e.detail) }

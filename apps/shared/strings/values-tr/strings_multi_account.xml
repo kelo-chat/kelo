@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- tr text for strings_multi_account.xml (edit freely, keep the names) -->
+<resources>
+    <string name="device_add_account">Başka bir %1$s hesabı ekle</string>
+    <string name="device_account_problem">Bu hesabın oturumu artık çalışmıyor. Lütfen yeniden oturum aç.</string>
+    <string name="device_sign_in_again">Yeniden oturum aç</string>
+    <string name="device_disconnect_account_confirm">%1$s bağlantısı kesilsin mi? Bu hesap için kayıtlı token silinecek.\n%2$s tarafındaki erişimi ayrıca %2$s ayarlarında “Yetkili uygulamalar” bölümünden kaldırabilirsin.</string>
+    <string name="device_other_account">Farklı bir hesapla (%1$s) oturum açtın, bu yüzden yeni bir hesap olarak eklendi.</string>
+    <string name="device_account_renewed">%1$s zaten bağlıydı, bu yüzden yalnızca oturumu yenilendi.</string>
+</resources>

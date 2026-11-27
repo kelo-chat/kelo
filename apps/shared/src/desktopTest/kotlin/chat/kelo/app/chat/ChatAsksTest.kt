@@ -12,9 +12,10 @@ class ChatAsksTest {
     private fun pa(
         id: String, at: Double = 1.0, source: String = "worker", worker: String? = "w1", unattended: Boolean = true,
         canRemember: Boolean = true, canRememberSchedule: Boolean = false, kind: String = "", check: CheckInfo? = null,
+        site: String = "shop.example.com",
     ) = PendingApproval(
         TurnEvent.ApprovalRequest(id, "browser_click", JsonObject(emptyMap()), "Book it", "Click", kind = kind, check = check),
-        "shop.example.com", canRemember, at, unattended, 7L, canRememberSchedule, source, worker, "Find tickets",
+        site, canRemember, at, unattended, 7L, canRememberSchedule, source, worker, "Find tickets",
     )
 
     @Test fun theServersNewFieldsAreReadAndAnOlderServerStillWorks() {
@@ -25,6 +26,13 @@ class ChatAsksTest {
         assertEquals("worker", p.source); assertEquals("w9", p.workerId); assertEquals("Job", p.title)
         val old = PendingApproval.parse(Json.parseToJsonElement("""{"type":"approval_request","approval_id":"a2","name":"send"}""") as JsonObject)!!
         assertEquals("", old.source); assertNull(old.workerId); assertEquals("", old.title)
+    }
+
+    @Test fun endedSiteIsTheSiteOrNullWhenThereIsNone() {
+        assertEquals("shop.example.com", ChatAsks.endedSite(pa("a")))
+        assertEquals("ramen-a.com", ChatAsks.endedSite(pa("a", site = " ramen-a.com ")))
+        assertNull(ChatAsks.endedSite(pa("a", site = "")))
+        assertNull(ChatAsks.endedSite(pa("a", site = "   ")))
     }
 
     @Test fun originSaysWhatAsked() {

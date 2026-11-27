@@ -4,7 +4,6 @@ import chat.kelo.app.res.*
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -29,7 +28,7 @@ import org.junit.rules.TemporaryFolder
  * saying the hours were learned, with the "adjust automatically" switch. Saved as hours-*.png in build/parity ($KELO_SHOTS).
  */
 class HoursShotsTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = timedComposeRule()
     @get:Rule val tmp = TemporaryFolder()
     private val mocks = mutableListOf<MockServer>()
     private val start = androidx.compose.runtime.mutableStateOf<String?>(null)

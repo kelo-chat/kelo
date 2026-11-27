@@ -4,11 +4,16 @@ import KeloShared
 
 /// Connect a service by typing a short code on its own page (GitHub, Microsoft: the OAuth device flow). The app shows the code, the
 /// user types it on the service, and the token goes straight into the keychain. When the server offers a web sign-in (GitHub with
-/// an OAuth app), the sign-in page opens in the system browser instead (Android connectors/DeviceConnect.kt).
+/// an OAuth app), the sign-in page opens in the system browser instead (Android connectors/DeviceConnect.kt). A service with several
+/// accounts (Microsoft) lists each account with its own disconnect and offers adding another (Android connectors/DeviceConnect.kt).
 struct DeviceConnectPanel: View {
     let provider: String
     let api: KeloApi
     let onChanged: () -> Void
+    /// The chat card asked to add another account: the code form opens although one is connected.
+    let addAccount: Bool
+    /// Runs when this panel's own sign-in added a NEW account (the chat card's "Notify agent" waits for it while adding an account).
+    let onSignedIn: () -> Void
     @Environment(\.openURL) private var openURL
     @Environment(\.kelo) private var c
     @Environment(\.forgetReporter) private var forgetReporter
@@ -18,10 +23,11 @@ struct DeviceConnectPanel: View {
     @State private var copied = false
     @State private var byCode = false
     @State private var confirming = false
+    @State private var removing: OAuthAccount?
 
-    init(provider: String, api: KeloApi, onChanged: @escaping () -> Void) {
-        self.provider = provider; self.api = api; self.onChanged = onChanged
-        _model = State(initialValue: DeviceConnectModel(api: api, provider: provider))
+    init(provider: String, api: KeloApi, onChanged: @escaping () -> Void, addAccount: Bool = false, onSignedIn: @escaping () -> Void = {}) {
+        self.provider = provider; self.api = api; self.onChanged = onChanged; self.addAccount = addAccount; self.onSignedIn = onSignedIn
+        _model = State(initialValue: DeviceConnectModel(api: api, provider: provider, addAccount: addAccount))
     }
 
     private var flow: OAuthFlow? { model.flow }
@@ -32,19 +38,24 @@ struct DeviceConnectPanel: View {
         }
         .reloadOnReturn(provider) { await model.returned() }
         // follow the attempt with short requests; it goes on at the server even if this screen is left
-        .task(id: flow?.pending == true ? flow?.id : nil) { await model.follow(connected: onChanged) }
+        .task(id: flow?.pending == true ? flow?.id : nil) { await model.follow(connected: { onChanged(); if DeviceAccountRules.addedAccount(model.flow) { onSignedIn() } }) }
     }
 
     @ViewBuilder private func content(_ provider: OAuthProvider) -> some View {
         let name = provider.name
+        let step = DevicePanelStep.of(provider: provider, flow: flow, byCode: byCode, editingClientId: editId, adding: model.adding)
         VStack(alignment: .leading, spacing: 10) {
-            switch DevicePanelStep.of(provider: provider, flow: flow, byCode: byCode, editingClientId: editId) {
+            switch step {
             case .connected:
-                ShieldTitle(text: L(R.string.connector_connected_name, name))
-                MutedText(L(R.string.device_connected_note, provider.account.isEmpty ? name : provider.account), small: true)
-                LinkButton(L(R.string.connector_disconnect), danger: true) { confirming = true }
-                if !provider.settingsUrl.isEmpty {
-                    LinkButton(L(R.string.device_manage, name)) { _ = SystemBrowser.open(provider.settingsUrl, openURL: openURL) }
+                if DeviceAccountRules.listMode(provider) {
+                    accounts(provider)
+                } else {
+                    ShieldTitle(text: L(R.string.connector_connected_name, name))
+                    MutedText(L(R.string.device_connected_note, provider.account.isEmpty ? name : provider.account), small: true)
+                    LinkButton(L(R.string.connector_disconnect), danger: true) { confirming = true }
+                    if !provider.settingsUrl.isEmpty {
+                        LinkButton(L(R.string.device_manage, name)) { _ = SystemBrowser.open(provider.settingsUrl, openURL: openURL) }
+                    }
                 }
             case .waitingForCode:
                 waiting(name)
@@ -68,7 +79,10 @@ struct DeviceConnectPanel: View {
             case .startCode:
                 endedLine
                 scopePicker(provider)
-                PrimaryButton(model.busy ? L(R.string.device_preparing) : L(R.string.device_connect, name), enabled: !model.busy) {
+                PrimaryButton(model.busy ? L(R.string.device_preparing)
+                              : (!model.wanted.isEmpty && provider.connected ? L(R.string.device_sign_in_again)
+                                 : (model.adding && provider.connected ? L(R.string.device_add_account, name) : L(R.string.device_connect, name))),
+                              enabled: !model.busy) {
                     copied = false
                     model.startCode()
                 }
@@ -76,10 +90,46 @@ struct DeviceConnectPanel: View {
                 if provider.web { LinkButton(L(R.string.device_sign_in_link, name)) { byCode = false } }
             }
             if !model.err.isEmpty { ErrorText(model.err, small: true) }
+            if step.canGoBack(provider) { LinkButton(L(R.string.cancel)) { model.clearFlow() } }
             if provider.id == "github" { OperatorSettings(provider: "github", api: api, onSaved: { Task { await model.load() } }) }
         }
         .keloConfirm(L(R.string.device_disconnect_confirm, name), isPresented: $confirming, yes: L(R.string.connector_disconnect)) {
             model.disconnect(item: provider.item, name: name, changed: onChanged, report: forgetReporter)
+        }
+        .removeAlert($removing, title: { L(R.string.device_disconnect_account_confirm, DeviceAccountRules.title($0, service: name), name) }) {
+            model.disconnect(item: $0.item, name: name, changed: onChanged, report: forgetReporter)
+        }
+    }
+
+    /// Every connected account of a service with several (Microsoft): its address, the permission it was given or that its sign-in
+    /// stopped working, and its own disconnect; then adding another (Android DeviceConnect.kt DeviceAccounts). The chat card has its own
+    /// "Notify agent".
+    @ViewBuilder private func accounts(_ p: OAuthProvider) -> some View {
+        let name = p.name
+        switch DeviceAccountRules.flowNote(flow, wanted: model.wanted) {
+        case .otherAccount(let address)?: MutedText(L(R.string.device_other_account, address), small: true)
+        case .renewed(let address)?: MutedText(L(R.string.device_account_renewed, address), small: true)
+        case nil: EmptyView()
+        }
+        ForEach(DeviceAccountRules.accounts(p), id: \.item) { a in
+            VStack(alignment: .leading, spacing: 4) {
+                ShieldTitle(text: DeviceAccountRules.title(a, service: name))
+                if a.problem {
+                    ErrorText(L(R.string.device_account_problem), small: true)
+                    SecondaryButton(L(R.string.device_sign_in_again), enabled: !model.busy) {
+                        copied = false
+                        model.reconnect(a)
+                    }
+                } else if let label = DeviceAccountRules.scopeLabel(p, a) {
+                    MutedText(label, small: true)
+                }
+                LinkButton(L(R.string.connector_disconnect), danger: true) { removing = a }
+            }
+        }
+        MutedText(L(R.string.device_connected_note, name), small: true)
+        SecondaryButton(L(R.string.device_add_account, name), enabled: !model.busy) { model.beginAdd() }
+        if !p.settingsUrl.isEmpty {
+            LinkButton(L(R.string.device_manage, name)) { _ = SystemBrowser.open(p.settingsUrl, openURL: openURL) }
         }
     }
 

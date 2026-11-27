@@ -24,6 +24,16 @@ class ChatReducerTest {
                        facts: JsonObject = JsonObject(emptyMap())) =
         TurnEvent.ToolResult(id, name, output, isError, approved, facts = facts)
 
+    @Test fun aConnectCardKeepsThatItsSignInAddedAnAccount() {
+        val items = run(started("c", "connect_service", "outlook_mail"),
+            result("c", "connect_service", output = "shown", facts = buildJsonObject { put("add_account", true) }),
+            started("d", "connect_service", "notion"), result("d", "connect_service", output = "shown"))
+        val card = items.filterIsInstance<ChatItem.Connect>().first()
+        val after = ChatReducer.connectSignedIn(items, card.key).filterIsInstance<ChatItem.Connect>()
+        assertEquals(listOf(true, false), after.map { it.signedIn })
+        assertTrue(after[0].addAccount)   // still the add card; its step is remembered, not its flow
+    }
+
     @Test fun textJoinsTheLastAssistantMessage() {
         val items = run(TurnEvent.Text("안녕"), TurnEvent.Text("하세요"))
         assertEquals(listOf("안녕하세요"), items.map { (it as ChatItem.Msg).text })
@@ -69,6 +79,16 @@ class ChatReducerTest {
         assertTrue(failed.none { it is ChatItem.Connect })
         val noService = run(started("c", "connect_service"), result("c", "connect_service"))
         assertTrue(noService.none { it is ChatItem.Connect })
+    }
+
+    @Test fun aCardAskedToAddAnotherAccountOpensInThatModeAlthoughOneIsConnected() {
+        val add = run(started("c", "connect_service", "outlook_mail"),
+            result("c", "connect_service", output = "shown", facts = buildJsonObject { put("add_account", true) }))
+        val card = add.last() as ChatItem.Connect
+        assertEquals("outlook_mail", card.service)
+        assertTrue(card.addAccount)
+        val plain = run(started("c", "connect_service", "outlook_mail"), result("c", "connect_service", output = "shown"))
+        assertFalse((plain.last() as ChatItem.Connect).addAccount)
     }
 
     @Test fun vaultCardUnlessRefused() {

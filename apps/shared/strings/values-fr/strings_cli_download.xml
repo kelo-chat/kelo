@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- fr text for strings_cli_download.xml (generated from values/strings_cli_download.xml by tools/strings_sync.py; edit freely, keep the names) -->
+<resources>
+    <string name="cli_download_title">Télécharger %1$s ?</string>
+    <string name="cli_download_body">%1$s sera téléchargé sur votre serveur Kelo. Une fois le téléchargement terminé, connectez-vous une fois pour l’utiliser.</string>
+    <string name="cli_download_last_size">Dernière taille sur ce serveur : %1$s</string>
+    <string name="cli_download_last_time">La dernière fois, cela a pris %1$s</string>
+    <plurals name="cli_download_minutes">
+        <item quantity="one">%d min</item>
+        <item quantity="many">%d min</item>
+        <item quantity="other">%d min</item>
+    </plurals>
+    <string name="cli_download_yes">Télécharger</string>
+    <string name="cli_download_button">Télécharger</string>
+    <string name="cli_download_step_preparing">Préparation…</string>
+    <string name="cli_download_step_building">Téléchargement…</string>
+    <string name="cli_download_step_starting">Démarrage…</string>
+    <string name="cli_download_elapsed">%1$s jusqu’ici</string>
+    <string name="cli_download_cancel">Annuler le téléchargement</string>
+    <string name="cli_download_retry">Réessayer</string>
+    <string name="cli_download_failed">Le téléchargement ne s\'est pas terminé.</string>
+    <string name="cli_download_cancel_late">Le téléchargement était déjà terminé, il n\'a donc pas été annulé.</string>
+    <string name="cli_download_delete">Supprimer le téléchargement</string>
+    <string name="cli_download_removing">Suppression en cours…</string>
+    <string name="cli_download_delete_confirm">Supprimer %1$s de votre serveur Kelo ?</string>
+    <string name="cli_download_delete_login">Supprimer aussi la connexion</string>
+    <string name="cli_download_delete_login_kept">Votre connexion est conservée, cela fonctionnera donc immédiatement si vous le téléchargez à nouveau.</string>
+    <string name="cli_download_delete_login_gone">Vous devrez vous reconnecter après l’avoir téléchargé à nouveau.</string>
+    <string name="cli_download_delete_main">C’est votre modèle principal. Choisissez d’abord un autre modèle principal.</string>
+    <string name="cli_download_restart_note">Votre serveur Kelo redémarre une fois à la fin de ce téléchargement. Les discussions et les données restent.</string>
+    <string name="cli_download_work_title">En cours maintenant, le redémarrage l’interrompt :</string>
+    <string name="cli_download_work_after">Les tâches de fond et les exécutions automatiques reprennent d’elles-mêmes ensuite, une réponse de discussion obtient un bouton Continuer, et une demande d’approbation ouverte est reposée.</string>
+    <string name="cli_download_work_unknown">Impossible de lire ce qui tourne actuellement sur le serveur.</string>
+    <string name="cli_download_work_chat">Réponse de discussion</string>
+    <string name="cli_download_work_schedule">Exécution automatique</string>
+    <string name="cli_download_work_background">Tâche de fond</string>
+    <string name="cli_download_work_job">Tâche de fond</string>
+    <string name="cli_download_work_approval">Demande d’approbation</string>
+    <string name="cli_download_work_payment">Paiement</string>
+    <string name="cli_download_work_running">en cours depuis %1$s</string>
+    <string name="cli_download_work_waiting">en attente de votre réponse depuis %1$s</string>
+    <string name="cli_download_work_starts">démarre à %1$s</string>
+    <string name="cli_download_yes_anyway">Télécharger quand même</string>
+    <string name="cli_download_step_restarting">Redémarrage du serveur Kelo…</string>
+</resources>

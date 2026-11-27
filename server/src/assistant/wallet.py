@@ -64,6 +64,7 @@ REASONS = {
     "task_used_up": N_("This task already made the purchases allowed for it"),
     "task_other_card": N_("This task may pay only with another card"),
     "order_again": N_("This order already made its payment"),
+    "amount_reading": N_("A second reading of the page did not confirm the total"),   # amount_reading.py: the owner decides
 }
 
 # The same reasons for the model, precise enough to repeat to the user (it must not guess about the user's settings).
@@ -90,6 +91,8 @@ EXPLAIN = {
     "order_again": ("this order already made its one payment; another payment in the same order always needs the user's approval, "
                     "also with auto-pay"),
     "no_card": "no wallet card is used, and a payment without one always needs the user's approval (unless the task was allowed to buy)",
+    "amount_reading": ("a second, separate reading of the page did not find the total you stated, so whatever covered the payment, "
+                       "the user decides on the card"),
 }
 
 SCHEMA = """

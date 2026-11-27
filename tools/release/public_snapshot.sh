@@ -3,6 +3,8 @@
 # commit per release, tagged by app and version, nothing unreleased): public_snapshot.sh OUT COMMIT. Never pushes. Then: rsync OUT
 # into a kelo-chat/kelo checkout (keep its README.md, README.ko.md, docs/media), commit "Release …", tag android-X / ios-X /
 # windows-X / macos-X / release-X (never v*: those tags start the image and release workflows), push.
+# It stops (exit 1) when the public commit would not track a file of the tree (e.g. apps/android/kelo/app/google-services.json,
+# ignored by a stale .gitignore exception).
 set -eu
 setopt null_glob   # the test globs below may match nothing in an older commit
 out="$1"; commit="${2:-main}"; repo="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
@@ -39,4 +41,23 @@ for base in tests server/tests; do
 done
 [ -f pyproject.toml ] && sed -i '' '/^kelo-server = /d' pyproject.toml
 grep -rlI "192\.168\.0\.101" . | while read -r f; do sed -i '' 's/192\.168\.0\.101/192.168.1.50/g' "$f"; done || true
+# --- the public commit must TRACK every file of this tree, above all the Android app's Firebase client config (docs/verify-builds.md,
+# "The Firebase file"): tools/build/android-reproducible.sh and tools/verify/android-verify.sh only see tracked files of the public tag.
+# The tree's own .gitignore is what the public `git add -A` obeys, so add the tree to a throw-away index and look at what got in.
+firebase=apps/android/kelo/app/google-services.json
+probe="$(mktemp -d)"
+git init -q "$probe"
+git --git-dir="$probe/.git" --work-tree=. add -A >/dev/null 2>&1 || { rm -rf "$probe"; echo "public_snapshot: git add -A of the tree failed" >&2; exit 1; }
+dropped="$(git --git-dir="$probe/.git" --work-tree=. ls-files -o -i --exclude-standard)"
+if [ -f "$firebase" ] || git -C "$repo" cat-file -e "$commit:$firebase" 2>/dev/null; then
+  git --git-dir="$probe/.git" --work-tree=. ls-files --error-unmatch -- "$firebase" >/dev/null 2>&1 \
+    || dropped="${dropped:+$dropped
+}$firebase"
+fi
+rm -rf "$probe"
+if [ -n "$dropped" ]; then
+  echo "public_snapshot: the public commit would NOT track these files (the tree's .gitignore ignores them; fix the .gitignore exception):" >&2
+  print -r -- "$dropped" | sort -u | sed 's/^/  /' >&2
+  exit 1
+fi
 echo "exported $commit: $(find . -type f | wc -l | tr -d ' ') files"

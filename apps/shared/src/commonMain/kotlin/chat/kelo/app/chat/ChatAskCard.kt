@@ -42,7 +42,8 @@ fun ChatAskCard(ask: ChatAsk, onSolve: () -> Unit = {}, onAnswer: (Boolean, Bool
                         AskEnd.SOLVED -> string(if (a.isVerification) Res.string.handover_verify_done else Res.string.handover_solved)
                         AskEnd.SKIPPED -> string(Res.string.handover_skipped, a.site.ifBlank { string(Res.string.handover_this_site) })
                         AskEnd.PROGRESSED -> string(Res.string.handover_progressed)
-                        else -> string(Res.string.chat_ask_resolved, what, askEndText(end))
+                        else -> ChatAsks.endedSite(a)?.let { string(Res.string.chat_ask_resolved_site, what, it, askEndText(end)) }
+                            ?: string(Res.string.chat_ask_resolved, what, askEndText(end))
                     },
                     muted = end == AskEnd.GONE || end == AskEnd.DENIED || end == AskEnd.SKIPPED,
                 )

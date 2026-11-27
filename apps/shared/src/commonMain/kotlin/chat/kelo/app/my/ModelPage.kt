@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import chat.kelo.app.LocalAppServices
+import chat.kelo.app.chat.CliDownloadRules
 import chat.kelo.app.chat.ModelCatalog
 import chat.kelo.app.chat.ModelChoice
 import chat.kelo.app.chat.ModelList
@@ -76,9 +77,13 @@ fun ModelPage(profile: Profile, onProfile: (Profile) -> Unit, onBack: () -> Unit
         endpointNameTaken = string(Res.string.endpoint_name_taken),
         endpointTooMany = string(Res.string.endpoint_too_many),
         endpointInUse = string(Res.string.endpoint_in_use),
+        cliDeleteMain = string(Res.string.cli_download_delete_main),
     )
     val vm = rememberViewModel { ModelSettingsViewModel(sessions, profile, texts) }
     val s by vm.state.collectAsStateWithLifecycle()
+    val pollNow by vm.downloads.now.collectAsStateWithLifecycle()     // moves with every poll: the elapsed line follows it
+    val downloadProblem by vm.downloads.problem.collectAsStateWithLifecycle()
+    val work by vm.downloads.work.collectAsStateWithLifecycle()          // a restart's running work: the confirm waits for it
     val gate = chat.kelo.app.chat.rememberConsentGate()
     var confirmRemoveKey by remember { mutableStateOf(false) }
     var showAddEndpoint by remember { mutableStateOf(false) }
@@ -101,8 +106,9 @@ fun ModelPage(profile: Profile, onProfile: (Profile) -> Unit, onBack: () -> Unit
     // an unofficial provider without the user's agreement: ask, then save again
     LaunchedEffect(s.consentFor) {
         val needed = s.consentFor ?: return@LaunchedEffect
+        val thenDownload = s.consentThenDownload
         vm.consentHandled()
-        gate.request(needed.asInfo().copy(consent = null)) { save() }
+        gate.request(needed.asInfo().copy(consent = null)) { if (thenDownload) vm.startDownload(needed) else save() }
     }
 
     // a saved choice that is unofficial and not agreed to (set up before the question existed): asked once, kept either way
@@ -202,10 +208,31 @@ fun ModelPage(profile: Profile, onProfile: (Profile) -> Unit, onBack: () -> Unit
                 }
             }
             chat.kelo.app.chat.ChatsGoLine(provider, current?.company)
-            current?.cli?.let { cli ->
-                CliBox(cli, s.installing, s.installMessage, onInstall = { vm.install(current) }, signInHere = current.signin,
-                    updating = s.updating == current.name, updateOutcome = s.updateOutcome?.takeIf { it.first == current.name }?.second,
-                    onUpdate = { vm.updateCli(current) })
+            val download = current?.download
+            if (download != null) {
+                chat.kelo.app.chat.CliDownloadBox(
+                    download = download,
+                    displayName = current.displayName,
+                    cli = current.cli,
+                    now = pollNow,
+                    error = chat.kelo.app.chat.CliDownloadFlow.textFor(downloadProblem, current.name),
+                    onDownload = { vm.askDownload(current) },
+                    onCancel = { vm.cancelDownload(current) },
+                    onDelete = { withLogin -> vm.deleteDownload(current, withLogin = withLogin, onProfile = onProfile) },
+                    installing = s.installing,
+                    installMsg = s.installMessage,
+                    onInstall = { vm.install(current) },
+                    signInHere = current.signin,
+                    updating = s.updating == current.name,
+                    updateOutcome = s.updateOutcome?.takeIf { it.first == current.name }?.second,
+                    onUpdate = { vm.updateCli(current) },
+                )
+            } else {
+                current?.cli?.let { cli ->
+                    CliBox(cli, s.installing, s.installMessage, onInstall = { vm.install(current) }, signInHere = current.signin,
+                        updating = s.updating == current.name, updateOutcome = s.updateOutcome?.takeIf { it.first == current.name }?.second,
+                        onUpdate = { vm.updateCli(current) })
+                }
             }
             if (current != null && chat.kelo.app.chat.SignInRules.offered(current.signin, current.signedIn)) {
                 KeyBox(first = current.cli == null) {
@@ -387,6 +414,10 @@ fun ModelPage(profile: Profile, onProfile: (Profile) -> Unit, onBack: () -> Unit
                 providers.map { it.asInfo() }, fb, noneLabel = string(Res.string.model_sheet_no_fallback), exclude = provider, gate = gate,
                 onChange = vm::pickFallback,
             )
+            // one box per CLI on this page: the main box above, then the fallback's, then the background's (a CLI already boxed is not again)
+            val boxedAbove = listOf(provider)
+            val fallbackBox = chat.kelo.app.chat.CliDownloadRules.pickedBoxShown(boxedAbove, fb.provider)
+            if (fallbackBox) PickedDownloadBox(providers.find { it.name == fb.provider }, pollNow, downloadProblem, vm, onProfile)
             if (s.fallbackCleared) MutedText(string(Res.string.model_sheet_fallback_cleared), small = true)
             // background work (look-back, memory, journal, ...): any provider, the main one too; empty = the main model
             Text(string(Res.string.model_background_title), style = MaterialTheme.typography.titleSmall, color = c.ink)
@@ -395,15 +426,26 @@ fun ModelPage(profile: Profile, onProfile: (Profile) -> Unit, onBack: () -> Unit
                 providers.map { it.asInfo() }, bg, noneLabel = string(Res.string.model_background_same), gate = gate,
                 onChange = vm::pickBackground,
             )
+            if (chat.kelo.app.chat.CliDownloadRules.pickedBoxShown(if (fallbackBox) boxedAbove + fb.provider else boxedAbove, bg.provider)) PickedDownloadBox(providers.find { it.name == bg.provider }, pollNow, downloadProblem, vm, onProfile)
             UsageLogic.fallbackShown(s.backgroundState, bg.provider, bg.model)?.let { f ->
                 MutedText(string(Res.string.model_background_fell_back, shortDateTime(f.at, appLocale())), small = true)
             }
-            PrimaryButton(string(Res.string.save), onClick = save, enabled = !s.saving)
+            PrimaryButton(string(Res.string.save), onClick = save, enabled = !s.saving)   // a refusal is said under it (s.error)
             if (s.error.isNotEmpty()) ErrorText(s.error, small = true)
         }
     }
 
     chat.kelo.app.chat.ConsentDialog(gate)
+    s.askDownload?.let { p ->
+        if (work?.first == p.name) {
+            chat.kelo.app.chat.CliDownloadDialog(
+                p = p,
+                onYes = { vm.startDownload(p) },
+                onDismiss = vm::dismissDownload,
+                work = work!!.second,
+            )
+        }
+    }
     s.askInstall?.let { p ->
         ConfirmDialog(
             text = string(Res.string.model_cli_install_confirm, p.displayName),
@@ -436,8 +478,11 @@ fun ModelPage(profile: Profile, onProfile: (Profile) -> Unit, onBack: () -> Unit
 private fun CliBox(cli: CliStatus, installing: Boolean, installMsg: String, onInstall: () -> Unit, signInHere: Boolean = false,
                    updating: Boolean = false, updateOutcome: CliUpdateRules.Outcome? = null, onUpdate: () -> Unit = {}) {
     KeyBox {
+        // a sidecar that does not answer: the server's one sentence alone (its hint says why); otherwise the state's line and the hint
+        val hintOnly = !installing && CliDownloadRules.hintOnly(cli)
         MutedText(
             when {
+                hintOnly -> cli.hint
                 installing -> string(Res.string.model_cli_installing)
                 !cli.installed -> string(if (cli.remote) Res.string.model_cli_unreachable else Res.string.model_cli_not_installed)
                 cli.loggedIn == false -> string(Res.string.model_cli_login_needed)
@@ -449,7 +494,7 @@ private fun CliBox(cli: CliStatus, installing: Boolean, installMsg: String, onIn
         if (!cli.installed && cli.installable && !installing) SecondaryButton(string(Res.string.model_cli_install), onClick = onInstall)
         // the terminal hint only when the app cannot sign it in itself (the 로그인 box below does it)
         val signInBelow = signInHere && cli.installed && cli.loggedIn != true
-        if ((!cli.installed || cli.loggedIn != true) && !installing && cli.hint.isNotEmpty() && !signInBelow) MutedText(cli.hint, small = true)
+        if (!hintOnly && (!cli.installed || cli.loggedIn != true) && !installing && cli.hint.isNotEmpty() && !signInBelow) MutedText(cli.hint, small = true)
         if (cli.installed && (!cli.version.isNullOrEmpty() || !cli.updateHint.isNullOrEmpty())) {
             val parts = listOfNotNull(
                 cli.version?.takeIf { it.isNotEmpty() }?.let { string(Res.string.model_cli_version, it) },
@@ -474,3 +519,20 @@ private fun CliBox(cli: CliStatus, installing: Boolean, installMsg: String, onIn
 private fun shortDateTime(epochSeconds: Double, locale: java.util.Locale): String =
     java.time.format.DateTimeFormatter.ofLocalizedDateTime(java.time.format.FormatStyle.SHORT).withLocale(locale)
         .format(java.time.Instant.ofEpochMilli((epochSeconds * 1000).toLong()).atZone(java.time.ZoneId.systemDefault()))
+
+
+/** The download box under the fallback or background picker (the main provider's box above has the sign-in and the CLI status). */
+@Composable
+private fun PickedDownloadBox(p: ProviderDetail?, now: Double, problem: Pair<String, String>?, vm: ModelSettingsViewModel, onProfile: (Profile) -> Unit) {
+    val download = p?.download ?: return
+    chat.kelo.app.chat.CliDownloadBox(
+        download = download,
+        displayName = p.displayName,
+        cli = null,
+        now = now,
+        error = chat.kelo.app.chat.CliDownloadFlow.textFor(problem, p.name),
+        onDownload = { vm.askDownload(p) },
+        onCancel = { vm.cancelDownload(p) },
+        onDelete = { withLogin -> vm.deleteDownload(p, withLogin = withLogin, onProfile = onProfile) },
+    )
+}

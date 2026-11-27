@@ -430,21 +430,28 @@ def _args_short(raw: Any) -> str:
     return ", ".join(keep)[:STEP_ARG_CHARS]
 
 
-def run_outline(title: str, messages: list[Mapping[str, Any]], answer: str) -> str:
-    """What the draft is written from: the request, the tool steps (names and short arguments only) and the final answer. Tool
-    results are left out (they hold page and mail text)."""
+def step_lines(messages: list[Mapping[str, Any]]) -> list[str]:
+    """The tool steps of a run as "- name(short arguments)" lines (react, quick_replies and find_tools left out), oldest first."""
     steps: list[str] = []
-    asked: list[str] = []
     for m in messages:
-        role = m.get("role")
-        if role == "user" and isinstance(m.get("content"), str) and not asked:
-            asked.append(plain(m["content"])[:1500])
-        if role == "assistant":
+        if m.get("role") == "assistant":
             for c in m.get("tool_calls") or []:
                 fn = (c or {}).get("function") or {}
                 name = str(fn.get("name") or "")
                 if name and name not in ("react", "quick_replies", "find_tools"):
                     steps.append(f"- {name}({_args_short(fn.get('arguments'))})")
+    return steps
+
+
+def run_outline(title: str, messages: list[Mapping[str, Any]], answer: str) -> str:
+    """What the draft is written from: the request, the tool steps (names and short arguments only) and the final answer. Tool
+    results are left out (they hold page and mail text)."""
+    asked: list[str] = []
+    for m in messages:
+        role = m.get("role")
+        if role == "user" and isinstance(m.get("content"), str) and not asked:
+            asked.append(plain(m["content"])[:1500])
+    steps = step_lines(messages)
     parts = [f"Task: {plain(title)[:300]}"]
     if asked:
         parts.append("The user asked:\n" + asked[0])
@@ -520,4 +527,4 @@ async def draft_from_run(proposals: SkillProposals, stream_fn: Callable[..., Any
 
 
 __all__ = ["DRAFT_PROMPT", "ProposalError", "SECTIONS", "SkillProposals", "compose_draft", "diff_lines", "draft_from_run", "drop_code",
-           "run_outline", "scrub", "skill_md", "skill_tools"]
+           "run_outline", "scrub", "skill_md", "skill_tools", "step_lines"]

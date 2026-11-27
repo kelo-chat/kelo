@@ -1541,6 +1541,96 @@
   {
    "body": [],
    "deps": [
+    "require_auth"
+   ],
+   "headers": [],
+   "kind": "APIRoute",
+   "methods": [
+    "GET"
+   ],
+   "name": "get_download",
+   "path": "/api/providers/{name}/download",
+   "path_params": [
+    {
+     "alias": "name",
+     "default": null,
+     "kind": "Path",
+     "name": "name",
+     "required": true,
+     "type": "str"
+    }
+   ],
+   "query": [],
+   "response_class": "JSONResponse",
+   "schema": true,
+   "status": null
+  },
+  {
+   "body": [],
+   "deps": [
+    "require_owner"
+   ],
+   "headers": [],
+   "kind": "APIRoute",
+   "methods": [
+    "POST"
+   ],
+   "name": "post_download",
+   "path": "/api/providers/{name}/download",
+   "path_params": [
+    {
+     "alias": "name",
+     "default": null,
+     "kind": "Path",
+     "name": "name",
+     "required": true,
+     "type": "str"
+    }
+   ],
+   "query": [],
+   "response_class": "JSONResponse",
+   "schema": true,
+   "status": null
+  },
+  {
+   "body": [],
+   "deps": [
+    "require_owner"
+   ],
+   "headers": [],
+   "kind": "APIRoute",
+   "methods": [
+    "DELETE"
+   ],
+   "name": "delete_download",
+   "path": "/api/providers/{name}/download",
+   "path_params": [
+    {
+     "alias": "name",
+     "default": null,
+     "kind": "Path",
+     "name": "name",
+     "required": true,
+     "type": "str"
+    }
+   ],
+   "query": [
+    {
+     "alias": "login",
+     "default": null,
+     "kind": "Query",
+     "name": "login",
+     "required": false,
+     "type": "str | None"
+    }
+   ],
+   "response_class": "JSONResponse",
+   "schema": true,
+   "status": null
+  },
+  {
+   "body": [],
+   "deps": [
     "require_owner"
    ],
    "headers": [],
@@ -13536,6 +13626,96 @@
      "name": "within",
      "required": false,
      "type": "float"
+    }
+   ],
+   "response_class": "JSONResponse",
+   "schema": true,
+   "status": null
+  },
+  {
+   "body": [],
+   "deps": [
+    "require_auth"
+   ],
+   "headers": [],
+   "kind": "APIRoute",
+   "methods": [
+    "GET"
+   ],
+   "name": "get_download",
+   "path": "/api/providers/{name}/download",
+   "path_params": [
+    {
+     "alias": "name",
+     "default": null,
+     "kind": "Path",
+     "name": "name",
+     "required": true,
+     "type": "str"
+    }
+   ],
+   "query": [],
+   "response_class": "JSONResponse",
+   "schema": true,
+   "status": null
+  },
+  {
+   "body": [],
+   "deps": [
+    "require_owner"
+   ],
+   "headers": [],
+   "kind": "APIRoute",
+   "methods": [
+    "POST"
+   ],
+   "name": "post_download",
+   "path": "/api/providers/{name}/download",
+   "path_params": [
+    {
+     "alias": "name",
+     "default": null,
+     "kind": "Path",
+     "name": "name",
+     "required": true,
+     "type": "str"
+    }
+   ],
+   "query": [],
+   "response_class": "JSONResponse",
+   "schema": true,
+   "status": null
+  },
+  {
+   "body": [],
+   "deps": [
+    "require_owner"
+   ],
+   "headers": [],
+   "kind": "APIRoute",
+   "methods": [
+    "DELETE"
+   ],
+   "name": "delete_download",
+   "path": "/api/providers/{name}/download",
+   "path_params": [
+    {
+     "alias": "name",
+     "default": null,
+     "kind": "Path",
+     "name": "name",
+     "required": true,
+     "type": "str"
+    }
+   ],
+   "query": [
+    {
+     "alias": "login",
+     "default": null,
+     "kind": "Query",
+     "name": "login",
+     "required": false,
+     "type": "str | None"
     }
    ],
    "response_class": "JSONResponse",

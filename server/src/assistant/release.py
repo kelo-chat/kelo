@@ -30,8 +30,11 @@ What a server trusts (updater_service.py, and `assistant update` when the copy r
   - its label org.opencontainers.image.version (part of the signed image) must equal the manifest's version, so a manifest cannot
     relabel an older signed release as a newer one, and a version older than the running one is never installed by an update
     (`assistant rollback` is the only way down);
-  - `compose_level` above the one in this computer's compose.yml (`x-kelo-compose-level`) means the release needs newer setup files:
-    the update is refused with a message to run the installer again.
+  - `setup_level` (0.10.9 and later) is the compose level the release's images need, compared with this computer's compose.yml
+    (`x-kelo-compose-level`). When it is higher, the updater upgrades the setup files itself (setup_files.py), or refuses when that
+    cannot be done safely. The level is read by compose_level(): a trailing "# comment" is allowed; at release time a missing or
+    unreadable key is an error.
+  - `compose_level` is the gate for updaters older than 0.10.9 (LEGACY_GATE_LEVEL, 1): it lets them take the release.
 """
 
 from __future__ import annotations
@@ -96,6 +99,7 @@ class Release:
     min_app: dict[str, str] = field(default_factory=dict)
     notes: dict[str, str] = field(default_factory=dict)
     compose_level: int = 1
+    setup_level: int | None = None
 
     def note(self, lang: str | None) -> str:
         """The notes in the user's language (its base language, then English, then any)."""
@@ -120,7 +124,8 @@ class Release:
     def to_json(self) -> dict[str, Any]:
         return {"schema": SCHEMA, "version": self.version, "channel": self.channel, "date": self.date, "registry": self.registry,
                 "images": {c: {"repo": i.repo, "digest": i.digest} for c, i in sorted(self.images.items())},
-                "min_app": dict(sorted(self.min_app.items())), "compose_level": self.compose_level, "notes": dict(sorted(self.notes.items()))}
+                "min_app": dict(sorted(self.min_app.items())), "compose_level": self.compose_level,
+                **({"setup_level": self.setup_level} if self.setup_level is not None else {}), "notes": dict(sorted(self.notes.items()))}
 
 
 def check_registry(registry: str) -> str:
@@ -198,7 +203,10 @@ def parse(raw: Any, registry: str = DEFAULT_REGISTRY) -> Release:
     level = raw.get("compose_level", 1)
     if not isinstance(level, int) or isinstance(level, bool) or not 1 <= level <= 1000:
         raise ReleaseError("the release's setup file level is not readable")
-    return Release(version, channel, date, registry, images, dict(min_app), {k: v.strip()[:NOTES_MAX] for k, v in notes.items()}, level)
+    setup = raw.get("setup_level")
+    if setup is not None and (not isinstance(setup, int) or isinstance(setup, bool) or not 1 <= setup <= 1000):
+        raise ReleaseError("the release's setup level is not readable")
+    return Release(version, channel, date, registry, images, dict(min_app), {k: v.strip()[:NOTES_MAX] for k, v in notes.items()}, level, setup)
 
 
 def from_latest(latest: Any, registry: str = DEFAULT_REGISTRY) -> Release:
@@ -338,19 +346,50 @@ class Verifier:
 
 def build_manifest(version: str, digests: dict[str, str], *, registry: str = DEFAULT_REGISTRY, channel: str = DEFAULT_CHANNEL,
                    date: str = "", min_app: dict[str, str] | None = None, notes: dict[str, str] | None = None,
-                   compose_level: int = 1) -> dict[str, Any]:
+                   compose_level: int = 1, setup_level: int | None = None) -> dict[str, Any]:
     """The manifest for a release (tools/release_manifest.py in the workflow); checked with parse() before it is returned."""
     registry = check_registry(registry)
     raw = {"schema": SCHEMA, "version": version.lstrip("v"), "channel": channel, "date": date, "registry": registry,
            "images": {c: {"repo": f"{registry}/{c}", "digest": d} for c, d in sorted(digests.items())},
            "min_app": dict(min_app or {}), "compose_level": compose_level, "notes": dict(notes or {})}
+    if setup_level is not None:
+        raw["setup_level"] = setup_level
     return parse(raw, registry).to_json()
 
 
-def compose_level(text: str) -> int:
-    """`x-kelo-compose-level: N` from a compose.yml (1 when it is not there)."""
-    m = re.search(r"^x-kelo-compose-level:\s*(\d+)\s*$", text, re.M)
-    return int(m.group(1)) if m else 1
+COMPOSE_LEVEL_KEY = "x-kelo-compose-level"
+# compose_level in a release row is the gate for updaters older than 0.10.9: they read every compose.yml as level 1 (their parser
+# stopped at the line's trailing comment), so 1 lets them take a release and the new updater then upgrades the setup files itself
+# (setup_files.py); a value above 1 stops them. The level the release's images need is setup_level (read by 0.10.9 and later).
+LEGACY_GATE_LEVEL = 1
+
+
+def needed_level(release: Release) -> int:
+    """The compose level a release needs: its setup_level, or for rows written before 0.10.9 its compose_level."""
+    return release.setup_level if release.setup_level is not None else release.compose_level
+
+# the top-level key (column 0; YAML allows blanks before the colon), and the full line: one plain number, then optionally blanks + `# comment`
+_COMPOSE_LEVEL_KEY = re.compile(r"^x-kelo-compose-level[ \t]*:", re.M)
+_COMPOSE_LEVEL_LINE = re.compile(r"^x-kelo-compose-level[ \t]*:[ \t]+(\d+)(?:[ \t]+#[^\n]*)?[ \t\r]*$", re.M)
+
+
+def compose_level(text: str, *, default: int | None = None) -> int:
+    """`x-kelo-compose-level: N` from a compose.yml: a top-level key, a trailing `# comment` allowed (compose.yml has one).
+
+    A file without the key is level `default` when one is given (a compose.yml from before levels existed, read by the updater);
+    without a default it is an error (the release workflow: a release never guesses its level). A key that is there but is not one
+    plain number from 1 to 1000, or that is there twice, is always an error."""
+    keys = _COMPOSE_LEVEL_KEY.findall(text)
+    if not keys:
+        if default is None:
+            raise ReleaseError(f"compose.yml has no {COMPOSE_LEVEL_KEY}")
+        return default
+    if len(keys) > 1:
+        raise ReleaseError(f"compose.yml names {COMPOSE_LEVEL_KEY} more than once")
+    found = _COMPOSE_LEVEL_LINE.findall(text)
+    if len(found) != 1 or not 1 <= int(found[0]) <= 1000:
+        raise ReleaseError(f"compose.yml's {COMPOSE_LEVEL_KEY} is not one number from 1 to 1000")
+    return int(found[0])
 
 
 def cosign_command() -> list[str]:

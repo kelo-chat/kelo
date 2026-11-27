@@ -7,6 +7,9 @@ import KeloCore
     public init() {}
     private var live: [UUID: Task<Void, Never>] = [:]
 
+    /// Cancels every job that runs now (the page left): their results are not applied.
+    public func cancelAll() { live.values.forEach { $0.cancel() }; live = [:] }
+
     @discardableResult
     public func run(_ body: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
         let id = UUID()

@@ -11,13 +11,19 @@ SHIPPING API blocks in api/wallet.py, followups.py, workers.py, watchers.py) as 
 Android app reads them (apps/android/kelo/app/src/main/java/chat/kelo/app/**/*Models.kt).
 
 Run: python3 apps/ios/tools/gen_models.py apps/ios/KeloCore/Sources/KeloCore/Models/ApiModels.swift
+     python3 apps/ios/tools/gen_models.py --check   # exit 1 when ApiModels.swift is not what the table writes (server suite, CI)
 
 Field spec: "swiftName:type[=default][@json_key]". Types: S I L D B (String Int Int64 Double Bool), a trailing ? for optional, a
 trailing ! for required; C a country code (String, read in upper case); [S] list of strings, [Model] list of models, {S:S} / {S:L} / {S:Model} maps, [S]? a list that may be absent (nil), Model / Model? nested. The json key
-defaults to the snake_case of the Swift name.
+defaults to the snake_case of the Swift name. A field may be a pair (spec, doc): the doc becomes the field's /// line.
+ApiModels.swift is only ever written by this script: a new field or model goes into the table, never into the Swift file.
 """
 import re
 import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+OUT_REL = Path("apps/ios/KeloCore/Sources/KeloCore/Models/ApiModels.swift")
 
 MODELS = {
     # ---- core ------------------------------------------------------------------------------------------------------------------
@@ -29,11 +35,12 @@ MODELS = {
     "DeviceList": ("GET /api/devices.", ["devices:[Device]", "current:L?"]),
     "PairStart": ("POST /api/devices/pair. link is \"https://host/#pair=CODE\" (missing only when the server knows no address).", [
         "code:S", "expiresIn:I", "link:S?"]),
-    "About": ("GET /api/about. appUpdate: a newer released app that works with this server (docs/version-notices.md); nil = none.", ["version:S", "build:S", "appUpdate:S?@app_update"]),
+    "About": ("GET /api/about. appUpdate: a newer released app that works with this server (docs/version-notices.md); nil = none.", ["version:S", "build:S", "appUpdate:S?@app_update",
+        ("serverUpdate:S?@server_update", "A newer server release this caller may install (`server_update`; nil = none).")]),
     "SeenAnswer": ("POST /api/tasks/seen, /api/notifications/seen.", ["ok:B", "marked:I", "unseen:I"]),
     # ---- chat ------------------------------------------------------------------------------------------------------------------
     "StoredMessage": ("GET /api/messages items. images: the screenshots Kelo showed with an agent reply (server chat_images.py).", [
-        "id:L!", "role:S", "content:S", "createdAt:D", "images:[ChatImage]"]),
+        "id:L!", "role:S", "content:S", "createdAt:D", "images:[ChatImage]", "via:S"]),
     "ChatImage": ("A screenshot Kelo showed in the chat: the turn event {\"type\": \"image\", \"image_id\", ...} and GET /api/messages \"images\". url is the server's own (/api/chat-images/{id}), read with the signed-in API; width and height in pixels (0 when unknown).", [
         "id:S", "url:S", "width:I", "height:I", "caption:S"]),
     "MessageFile": ("A file the user sent with a message (server chat_attachments.py): the turn event user_message \"attachments\" and GET /api/messages \"attachments\". kind image | video | audio | document; url and thumb are the server's own (/api/uploads/{name}/file, .../thumb; thumb null until the server has one), read with the signed-in API.", [
@@ -51,7 +58,8 @@ MODELS = {
     "AgentStatus": ("GET /api/agent/status, polled every few seconds in the foreground. tone: the profile's (nil = older server).", [
         "busy:B", "status:S?", "taskId:L?", "turnId:S?", "title:S?", "source:S?", "controller:S?", "controlledBy:S?",
         "running:[RunningRun]", "pendingApprovals:I", "openFollowups:I", "agentName:S?", "unseenTasks:I", "unseenNotifications:I",
-        "avatarVersion:L=-1", "secretRequests:I", "secretKinds:{S:L}@secret_request_kinds", "tone:S?", "briefingRev:S?", "locked:B", "lastReplyFailed:B@last_reply_failed"]),
+        "avatarVersion:L=-1", "secretRequests:I", "secretKinds:{S:L}@secret_request_kinds", "tone:S?", "briefingRev:S?", "locked:B",
+        ("lastReplyFailed:B@last_reply_failed", "The newest chat reply failed: the character shows the error face until a later reply works (false from an older server).")]),
     "TaskBrief": ("GET /api/tasks?limit=1 items, only what tells a finished run from a failed one nobody has looked at.", [
         "id:L", "status:S", "seen:B=true"]),
     "TasksBrief": ("GET /api/tasks?limit=1.", ["items:[TaskBrief]"]),
@@ -70,7 +78,8 @@ MODELS = {
         "unattended:B", "canRemember:B", "kind:S", "place:S@where", "via:S", "edited:B", "result:S"]),
     "TaskDetail": ("GET /api/tasks/{id}: the task with its answer and the approvals it asked for.", [
         "id:L!", "turnId:S", "title:S", "status:S", "result:S", "source:S", "startedAt:D", "finishedAt:D?", "liveStatus:S?",
-        "answer:S", "error:S", "inputTokens:L", "outputTokens:L", "approvals:[ApprovalRecord]", "parentId:L?", "workerId:S?"]),
+        "answer:S", "error:S", "inputTokens:L", "outputTokens:L", "approvals:[ApprovalRecord]", "parentId:L?", "workerId:S?",
+        "reusable:B?", "reusablePending:B"]),
     "ApprovalHistory": ("GET /api/approvals/history.", ["items:[ApprovalRecord]", "nextBefore:D?"]),
     "ApprovalRule": ("A standing \"allow on this site\" rule. kind: browser_action | login.", [
         "id:L!", "kind:S", "kindLabel:S", "site:S", "createdAt:D", "uses:I", "lastUsed:D?"]),
@@ -82,7 +91,9 @@ MODELS = {
         "id:L!", "name:S", "prompt:S", "kind:S=\"cron\"", "cron:S?", "runAt:S?", "everyMinutes:I?", "startAt:S?", "windowMinutes:I",
         "timezone:S", "enabled:B=true", "description:S", "nextRun:S?", "nextRunTs:D?", "createdAt:D?", "updatedAt:D?",
         "createdBy:S=\"user\"", "goalId:L?", "lastRun:LastRun?", "failureCount:I", "disabledReason:S?", "running:B", "paused:B",
-        "pausedReason:S?", "blockLine:S?", "pausedAt:D?", "archivedAt:D?", "purgeAt:D?"]),
+        "pausedReason:S?",
+        ("blockLine:S?", "One sentence from the server when a run is blocked (a connector, a site's sign-in or check, the phone); tried again later (`block_line`)."),
+        "pausedAt:D?", "archivedAt:D?", "purgeAt:D?"]),
     "ScheduleList": ("GET /api/schedules?goal_id=.", ["items:[Schedule]", "timezone:S"]),
     "ScheduleRun": ("One run of a schedule. status: running | done | quiet | failed | stopped | skipped | paused.", [
         "id:L", "scheduleId:L?", "startedAt:D", "finishedAt:D?", "status:S", "result:S", "taskId:L?", "error:S?"]),
@@ -124,7 +135,8 @@ MODELS = {
         "provider:S=\"auto\"", "here:BriefingPlaceInfo?", "keys:{S:B}",
         "providers:[WeatherProviderInfo]"]),
     "BriefingSettings": ("GET /api/briefing. time_mode: auto (start of the day's hours, or the morning's first open) | fixed; quiet_days: short | skip.", [
-        "enabled:B=true", "timeMode:S=\"auto\"", "fixedTime:S=\"07:30\"", "offsetMin:I", "earlyOpen:B=true", "sections:{S:B}",
+        "enabled:B=true", "timeMode:S=\"auto\"", "fixedTime:S=\"07:30\"",
+        ("earliest:S?", "The earliest fixed time the server takes (the start of the contact hours); nil from an older server."), "offsetMin:I", "earlyOpen:B=true", "sections:{S:B}",
         "quietDays:S=\"short\"", "nextAt:D?", "weather:BriefingWeatherSettings"]),
     "SourceAccount": ("One account the briefing and the heads-ups can read (GET /api/briefing/sources). kind: calendar | mail; problem: the quiet line when it could not be read.", [
         "id:S", "kind:S=\"calendar\"", "provider:S", "name:S", "address:S", "label:S", "on:B=true", "problem:S?"]),
@@ -179,16 +191,21 @@ MODELS = {
     "BrowserTab": ("One browser tab the agent keeps. kind: owner | device | schedule | task; status: working | idle | failed | ended; source: browser | device (\"\" from an older server).", [
         "id:S!", "label:S", "kind:S", "title:S", "url:S", "host:S", "source:S=\"\"", "status:S=\"idle\"", "statusText:S", "lastActivity:D?",
         "taskId:L?", "controller:S=\"agent\"", "controlledBy:S?", "viewers:I", "thumbnail:S?", "thumbnailWidth:I",
-        "thumbnailHeight:I", "endedAt:D?"]),
+        "thumbnailHeight:I", "endedAt:D?",
+        ("browser:S", "\"work\" for a tab of Kelo's work browser (scheduled and background jobs), \"main\" or \"\" (an older server) for the owner's own browser."),
+        ("tabs:[LiveTab]", "The tabs of this task's window (an older server: none).")]),
+    "LiveTab": ("One tab of a task's window (GET /api/browser/sessions items carry them as \"tabs\").", ["id:S", "title:S", "url:S", "active:B"]),
     "BrowserTabs": ("GET /api/browser/sessions?thumbnails=true.", ["available:B", "items:[BrowserTab]"]),
     "LiveTicket": ("POST /api/browser/sessions/{id}/live-ticket: one use, 30 s, this tab and this device only.", [
         "ticket:S", "expiresIn:I=30"]),
-    "ControlAnswer": ("POST /api/browser/sessions/{id}/control {take}.", ["id:S", "controller:S", "controlledBy:S?", "youControl:B"]),
+    "ControlAnswer": ("POST /api/browser/sessions/{id}/control {take}.", ["id:S", "controller:S", "controlledBy:S?", "youControl:B",
+        ("hold:S", "\"button\" | \"handover\" | \"\" (an older server); holderAway: the holder has no live connection"), "holderAway:B"]),
     # ---- workers ---------------------------------------------------------------------------------------------------------------
+    "PickedUp": ("A job the server picked up by itself after it was cut (`picked_up`): when, and why (\"restart\" | \"browser\").", ["at:D", "why:S"]),
     "Worker": ("A background job the agent handed off (GET /api/workers). kind: browser | research | general; status: running | needs_input | blocked | waiting | done | failed | stopped | interrupted; waiting = scheduled to retry at wake_at (epoch seconds, null otherwise); waiting_for: login | control | user | retry.", [
         "id:S!", "kind:S", "title:S", "status:S", "parentTaskId:L?", "taskId:L?", "turnId:S?", "tab:S?", "startedAt:D",
         "updatedAt:D", "finishedAt:D?", "steps:I", "maxSteps:I", "deadlineAt:D?", "wakeAt:D?", "waitingFor:S?", "login:S?", "reason:S?",
-        "statusText:S?", "lastUrl:S?", "thumbnail:S?"]),
+        "statusText:S?", "lastUrl:S?", "thumbnail:S?", "pickedUp:PickedUp?"]),
     "WorkerList": ("GET /api/workers?limit=50&status=&parent_task_id=.", ["items:[Worker]", "running:I", "limit:I"]),
     "WorkerReport": ("A job's report.", ["status:S", "summary:S", "details:S", "keepTab:B", "at:D?"]),
     "WorkerLine": ("One of a job's last steps.", ["at:D", "text:S"]),
@@ -196,7 +213,7 @@ MODELS = {
         "id:S!", "kind:S", "title:S", "status:S", "parentTaskId:L?", "taskId:L?", "turnId:S?", "tab:S?", "startedAt:D",
         "updatedAt:D", "finishedAt:D?", "steps:I", "maxSteps:I", "deadlineAt:D?", "wakeAt:D?", "waitingFor:S?", "login:S?", "reason:S?",
         "statusText:S?", "lastUrl:S?", "thumbnail:S?", "task:S", "url:S?", "files:[S]", "report:WorkerReport?",
-        "lines:[WorkerLine]", "segments:I", "inputTokens:L", "outputTokens:L", "error:S?", "keepTab:B"]),
+        "lines:[WorkerLine]", "segments:I", "inputTokens:L", "outputTokens:L", "error:S?", "keepTab:B", "reusable:B?", "reusablePending:B"]),
     "WorkerAnswer": ("POST /api/workers/{id}/resume|stop|message. delivered: delivered | resumed | queued.", [
         "ok:B", "delivered:S?", "worker:Worker?"]),
     # ---- journal, reflection, avatar, notifications ------------------------------------------------------------------------------
@@ -226,9 +243,15 @@ MODELS = {
     "MailAccount": ("A connected mail account.", ["name:S!", "provider:S", "label:S", "address:S"]),
     "MailProviders": ("GET /api/mail/providers.", ["providers:[MailProvider]", "accounts:[MailAccount]", "googleWeb:B"]),
     "OAuthScope": ("A scope choice of a device-flow provider.", ["id:S!", "label:S", "detail:S"]),
-    "OAuthProvider": ("GET /api/oauth/providers items: a service connected by a code typed on its own page.", [
+    "OAuthAccount": ("GET /api/oauth/providers accounts[]: one connected account of a service with several (Microsoft). It is shown by "
+                     "its address; item is the vault item a disconnect or a reconnect names (never shown); problem: the service refused "
+                     "its token, sign in again.", [
+        "item:S!", "name:S", "address:S", "grantedScope:S", "problem:B"]),
+    "OAuthProvider": ("GET /api/oauth/providers items: a service connected by a code typed on its own page. multi: it can hold several "
+                      "accounts (Microsoft); accounts: every connected one, the first first. A server from before several accounts sends "
+                      "neither.", [
         "id:S!", "item:S", "name:S", "hasClientId:B", "connected:B", "account:S", "settingsUrl:S", "web:B", "help:[S]",
-        "scopes:[OAuthScope]", "grantedScope:S"]),
+        "scopes:[OAuthScope]", "grantedScope:S", "multi:B", "accounts:[OAuthAccount]"]),
     # ---- addresses and shipping (address.py, shipping.py) -------------------------------------------------------------------
     "AddressCountry": ("GET /api/address/countries items. `name` is English: the app shows the country in its own language for `code`.", [
         "code:C!", "name:S"]),
@@ -252,18 +275,26 @@ MODELS = {
         "profiles:[ShippingProfile]"]),
     "ShippingFormAnswer": ("POST /api/shipping-forms/{form_id}: `profile` is the saved one (nil when not saved); `formatted` the address in its country's format.", [
         "ok:B", "profile:ShippingProfile?", "formatted:S"]),
-    "OAuthFlow": ("A device-flow attempt. status: pending | connected | denied | expired | error | cancelled.", [
-        "id:S!", "provider:S", "status:S", "message:S", "account:S", "userCode:S", "verificationUri:S", "expiresIn:I"]),
+    "OAuthFlow": ("A device-flow attempt. status: pending | connected | denied | expired | error | cancelled. When it ended connected on a "
+                  "server with several accounts: item = the vault item written, added = a new account, otherAccount = another account than "
+                  "the one being reconnected (an older server sends none).", [
+        "id:S!", "provider:S", "status:S", "message:S", "account:S", "userCode:S", "verificationUri:S", "expiresIn:I",
+        "item:S", "added:B", "otherAccount:B"]),
     "OAuthApp": ("GET /api/oauth-apps/{provider}: the operator's OAuth app (the secret is never sent back).", [
         "clientId:S", "hasSecret:B", "isBroker:B", "callback:S"]),
     "UrlAnswer": ("An answer that is one address to open.", ["url:S"]),
     "NameAnswer": ("An answer that is one keychain name.", ["name:S"]),
     # ---- keychain (vault) ------------------------------------------------------------------------------------------------------
     "Placement": ("Where a key goes in a request.", ["type:S?", "header:S?", "param:S?", "via:S?"]),
+    "BrowserSignIn": ("A site Kelo's browser holds a sign-in for (GET /api/vault: `browser` of a login, `browser_sites`): how, when and last used. No cookies.", [
+        "site:S", "how:S", "signedAt:D?", "lastUsed:D?"]),
+    "BrowserProfile": ("A named browser profile (brief C2d): its id, its name and the sites it is signed in to. Never a cookie or a value.", [
+        "id:S", "label:S", "createdAt:D?", "sites:[BrowserSignIn]"]),
     "VaultEntry": ("GET /api/vault items (never a secret). kind: login | email | api.", [
         "name:S!", "label:S", "kind:S", "hosts:[S]", "endpoint:S", "hasSecret:B", "autoAllow:B", "lastUsed:D?", "usernameHint:S?",
-        "placement:Placement", "lastResult:S?", "lastResultAt:D?", "lastResultDetail:S", "scheduleGrants:[ScheduleGrant]"]),
-    "VaultState": ("GET /api/vault.", ["locked:B", "mailCodesAuto:B=true", "items:[VaultEntry]", "pending:[VaultEntry]", "enteredOnce:[S]", "verifying:[S]"]),
+        "placement:Placement", "lastResult:S?", "lastResultAt:D?", "lastResultDetail:S", "scheduleGrants:[ScheduleGrant]", "browser:BrowserSignIn?"]),
+    "VaultState": ("GET /api/vault.", ["locked:B", "mailCodesAuto:B=true", "items:[VaultEntry]", "pending:[VaultEntry]", "enteredOnce:[S]", "verifying:[S]",
+        "browserSites:[BrowserSignIn]", "browserProfiles:[BrowserProfile]"]),
     "VaultLogRow": ("GET /api/vault/log items.", ["ts:D", "item:S", "action:S", "detail:S", "ok:B=true"]),
     "NewLogin": ("POST /api/vault/logins.", ["name:S"]),
     # ---- wallet ----------------------------------------------------------------------------------------------------------------
@@ -309,6 +340,18 @@ MODELS = {
         "removed:[S]", "skipped:[S]", "freed:L", "groups:[CleanupGroup]", "total:L"]),
     "CliStatus": ("A provider's command-line tool.", [
         "installed:B", "installable:B", "loggedIn:B?", "hint:S", "remote:B", "version:S?", "updateHint:S?", "updateAvailable:B", "latestVersion:S?", "updatable:B"]),
+    "CliDownload": ("Claude / Antigravity on the Kelo server (the `download` of a GET /api/providers row and GET /api/providers/{name}/download). "
+                    "state: absent | downloading | removing | ready | failed | unavailable | local; any other: show `message`. "
+                    "startedAt 0 = unknown. warning / loginRemoved: the result of the last delete.", [
+        "state:S=\"absent\"", "step:S?", "canManage:B", "message:S", "error:S?", "size:L?", "took:D?", "startedAt:D?", "product:S",
+        "warning:S?", "restart:B", "cancelLate:B", "loginRemoved:B"]),
+    "WorkItem": ("GET /api/server-update/work item (update_work.py WorkItem.public). kind: chat | schedule | background | job | approval | "
+                 "payment; state: running | waiting_owner | starts; at: epoch seconds; of: the run that asked (an approval).", [
+        "kind:S", "name:S", "state:S", "at:D?", "ref:S", "of:S"]),
+    "WorkList": ("GET /api/server-update/work: {items, within} (owner only; the running work the restart would cut).", [
+        "items:[WorkItem]", "within:D"]),
+    "CliDeleteResult": ("DELETE /api/providers/{name}/download: {ok, fallback_cleared, background_cleared, download}.", [
+        "ok:B", "fallbackCleared:B", "backgroundCleared:B", "download:CliDownload?"]),
     "ActionItem": ("GET /api/did items (the unified timeline: at, title, site, outcome; kind action | task | browser | reply) and the older "
                    "GET /api/actions items (ts, line, state; kind send | change | delete). /api/did items carry no id.", [
         "id:L", "at:D", "ts:D", "runId:S", "taskId:L?", "turnId:S", "source:S", "sourceName:S", "title:S", "line:S", "site:S?",
@@ -337,14 +380,18 @@ NO_INIT = {  # models nothing builds by hand (neither the app nor its tests): de
     "About", "AddressCountries", "AddressForm", "ApprovalAnswer", "ApprovalHistory", "ApprovalRecord", "ApprovalRule",
     "AvatarSaved", "BriefingAhead", "BriefingItem", "BriefingNote", "BriefingPlace", "BriefingSources", "BriefingWeather",
     "BrowserTabs", "BrowserTabsBrief", "CalDavAccount", "CalDavAccounts", "CleanupGroup", "CleanupItem", "CleanupResult",
-    "ControlAnswer", "Device", "DeviceList", "DryRun", "DryRunAnswer", "FollowupSettings", "JournalEntry", "JournalGap",
+    "ControlAnswer", "Device", "DeviceList", "DryRunAnswer", "FollowupSettings", "JournalEntry", "JournalGap",
     "JournalMonth", "LiveTicket", "MailProviders", "NameAnswer", "NewLogin", "NotificationPage", "OAuthApp", "PairStart",
     "PauseState", "PaymentPinList", "PinSaved", "PushRegistered", "Resources", "RuleList", "RunStarted", "RunningRun",
     "ScheduleGrantList", "ScheduleRun", "ScheduleRuns", "SeenAnswer", "ShippingFormAnswer", "ShippingProfiles",
-    "SourceAccount", "StoredMessage", "TaskDetail", "TaskGrantApply", "TaskGrantAsk", "TaskGrantChange", "TaskGrantLogin", "TaskGrantPurchase",
+    "SourceAccount", "TaskDetail", "TaskGrantApply", "TaskGrantAsk", "TaskGrantChange", "TaskGrantLogin", "TaskGrantPurchase",
     "TaskGrantSend", "TasksBrief", "UploadText", "UrlAnswer", "VaultLogRow", "VaultState", "WalletLimits",
-    "WalletNotifications", "WatcherEvent", "WatcherEvents", "WeatherProviderInfo", "WorkerAnswer", "WorkerDetail",
+    "WalletNotifications", "WatcherEvents", "WeatherProviderInfo", "WorkerAnswer", "WorkerDetail",
     "WorkerLine", "WorkerReport", "WorkersBrief",
+}
+
+ENCODE_IF_SET = {  # "Model.field" strings written by encode(to:) only when not empty (a message kept on the phone says nothing it was not told)
+    "StoredMessage.via",
 }
 
 SWIFT = {"S": ("String", '""'), "I": ("Int", "0"), "L": ("Int64", "0"), "D": ("Double", "0"), "B": ("Bool", "false")}
@@ -401,9 +448,21 @@ def field_code(name, typ, default, key):
 
 
 def model(name, doc, fields):
-    parsed = [field_code(*parse_field(f)) + (parse_field(f)[0],) for f in fields]
+    parsed, docs = [], {}
+    for f in fields:
+        spec, fdoc = f if isinstance(f, tuple) else (f, None)
+        fname, typ, default, key = parse_field(spec)
+        st, d, dec, enc = field_code(fname, typ, default, key)
+        if f"{name}.{fname}" in ENCODE_IF_SET:
+            if st != "String":
+                raise SystemExit(f"{name}.{fname}: ENCODE_IF_SET is for String fields")
+            enc = f"if !{fname}.isEmpty {{ {enc} }}"
+        parsed.append((st, d, dec, enc, fname))
+        docs[fname] = fdoc
     out = [f"/// {doc}", f"public struct {name}: Codable, Equatable, Hashable, Sendable {{"]
     for st, d, dec, enc, fname in parsed:
+        if docs[fname]:
+            out.append(f"    /// {docs[fname]}")
         out.append(f"    public var {fname}: {st}")
     out.append("")
     if name not in NO_INIT:
@@ -429,8 +488,12 @@ def model(name, doc, fields):
 
 
 def main():
-    if len(sys.argv) != 2 or sys.argv[1].startswith("-"):
+    args = sys.argv[1:]
+    check = "--check" in args
+    paths = [a for a in args if a != "--check"]
+    if len(paths) > 1 or any(a.startswith("-") for a in paths):
         raise SystemExit(__doc__)
+    out = Path(paths[0]) if paths else ROOT / OUT_REL
     parts = [
         "// GENERATED by apps/ios/tools/gen_models.py from its model table: do not edit by hand.",
         "// Regenerate: python3 apps/ios/tools/gen_models.py apps/ios/KeloCore/Sources/KeloCore/Models/ApiModels.swift",
@@ -442,9 +505,15 @@ def main():
     for name, (doc, fields) in MODELS.items():
         parts.append(model(name, doc, fields))
         parts.append("")
-    with open(sys.argv[1], "w") as f:
-        f.write("\n".join(parts))
-    print(f"wrote {len(MODELS)} models to {sys.argv[1]}")
+    text = "\n".join(parts)
+    if check:
+        if not out.exists() or out.read_text() != text:
+            print(f"{out} is out of date: change the table in apps/ios/tools/gen_models.py (never the Swift file) and run "
+                  f"python3 apps/ios/tools/gen_models.py", file=sys.stderr)
+            sys.exit(1)
+        return
+    out.write_text(text)
+    print(f"wrote {len(MODELS)} models to {out}")
 
 
 main()

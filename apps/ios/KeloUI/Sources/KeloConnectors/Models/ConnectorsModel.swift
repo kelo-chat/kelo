@@ -58,16 +58,21 @@ final class ConnectorsModel {
 }
 
 /// One connected service's permission (GET /api/oauth/providers: its `granted_scope` among its `scopes`); nothing when not known.
+/// None for a service with several accounts: each account's block in the panel says its own.
 @MainActor @Observable
 final class DeviceScopesModel {
     private(set) var granted: OAuthScope?
+    /// The service's provider row, once read (the detail page's header "Disconnect" waits for it).
+    private(set) var device: OAuthProvider?
     @ObservationIgnored private let api: KeloApi
 
     init(api: KeloApi) { self.api = api }
 
     func load(provider: String) async {
         guard let l = try? await api.oauthProviders(), !Task.isCancelled else { return }
-        granted = ConnectorRules.grantedScope(l.first { $0.id == provider })
+        let p = l.first { $0.id == provider }
+        device = p
+        granted = DeviceAccountRules.detailScope(p)
     }
 }
 
@@ -75,6 +80,9 @@ final class DeviceScopesModel {
 @MainActor @Observable
 final class ConnectorInfoModel {
     private(set) var info: ConnectorInfo?
+    /// The server's list came back without this id; `failed`: the list could not be read. Either one is said in one line (Android ConnectPanel).
+    private(set) var missing = false
+    private(set) var failed = false
     @ObservationIgnored private let api: KeloApi
     @ObservationIgnored private let service: String
     @ObservationIgnored private var loading: Task<Void, Never>?
@@ -84,8 +92,15 @@ final class ConnectorInfoModel {
     func load() async {
         loading?.cancel()
         let task = Task { @MainActor [self] in
-            guard let l = try? await api.connectorList(), !Task.isCancelled else { return }
+            let l: [ConnectorInfo]
+            do { l = try await api.connectorList() } catch {
+                if !Task.isCancelled { failed = true }
+                return
+            }
+            guard !Task.isCancelled else { return }
+            failed = false
             info = l.first { $0.id == service }
+            missing = info == nil
         }
         loading = task
         await task.value

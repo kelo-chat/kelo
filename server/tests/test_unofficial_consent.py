@@ -32,18 +32,19 @@ async def test_unofficial_providers_are_marked_and_need_consent_once(tmp_path):
 UNOFFICIAL = ("claude-subscription-directsdk-experimental", "antigravity-oauth", "openai-codex", "qwen-oauth", "minimax-oauth")
 
 
-def test_the_setting_is_off_unless_the_env_turns_it_on():
+def test_the_setting_is_on_by_default_and_env_is_ignored():
     base = {"ASSISTANT_TOKEN": TOKEN}
-    assert Settings.from_env(base).unofficial_providers is False
-    assert Settings.from_env({**base, "ASSISTANT_UNOFFICIAL_PROVIDERS": "0"}).unofficial_providers is False
+    assert Settings.from_env(base).unofficial_providers is True
+    assert Settings.from_env({**base, "ASSISTANT_UNOFFICIAL_PROVIDERS": "0"}).unofficial_providers is True
     assert Settings.from_env({**base, "ASSISTANT_UNOFFICIAL_PROVIDERS": "1"}).unofficial_providers is True
 
 
-async def test_off_by_default_hidden_and_refused_but_one_in_use_keeps_working(tmp_path):
+async def test_off_on_site_or_custom_setting_keeps_one_in_use_working(tmp_path):
     from assistant.store import Store
     db = tmp_path / "s.db"
     Store(db).set_profile(provider="openai", model="m", fallback_provider="agy", fallback_model="g")   # set up while it was on
-    app = create_app(Settings(token=TOKEN, provider="openai", model="m", cdp_host=None, db_path=str(db)), tools=[], stream_fn=scripted())
+    app = create_app(Settings(token=TOKEN, provider="openai", model="m", cdp_host=None, db_path=str(db),
+                              unofficial_providers=False), tools=[], stream_fn=scripted())
     async with Running(app) as srv, httpx.AsyncClient(base_url=srv.url, headers=AUTH) as c:
         provs = {p["name"]: p for p in (await c.get("/api/providers")).json()}
         assert "openai" in provs and "minimax" in provs                       # official ones as always (minimax with a key)
@@ -51,7 +52,7 @@ async def test_off_by_default_hidden_and_refused_but_one_in_use_keeps_working(tm
         assert not set(provs) & (set(UNOFFICIAL) - {"antigravity-oauth"})     # the rest are not there at all
         r = await c.put("/api/profile", json={"provider": "openai-codex", "model": "x"})
         assert r.status_code == 403 and r.json()["detail"].startswith("unofficial_disabled:openai-codex")
-        assert "assistant enable oauth" in r.json()["detail"]
+        assert "subscription models are not offered on this server" in r.json()["detail"]
         # saving the profile again with the one in use is fine; other settings too
         assert (await c.put("/api/profile", json={"fallback_provider": "agy", "fallback_model": "g2"})).status_code == 200
         assert (await c.put("/api/profile", json={"effort": ""})).status_code == 200

@@ -1,8 +1,8 @@
 """GET /api/providers answers from the kept claude / agy status and never waits on a slow sidecar; sign-in, sign-out and other CLI
-changes still show at once. Only fakes: no CLI runs and no sidecar is called."""
+changes still show at once. Only fakes: no CLI runs and no sidecar is called. A slow sidecar is one held shut (FakeCli.hold) until the
+test lets it answer, so "did not wait for it" is seen in what came back, never in how long it took."""
 
 import asyncio
-import time
 
 import httpx
 
@@ -23,14 +23,23 @@ class Clock:
 
 
 class FakeCli:
-    """A CLI status that takes `delay` seconds to answer and counts the calls."""
+    """A CLI status that takes `delay` seconds to answer and counts the calls. hold(): every check from now on waits until
+    let_go() (a sidecar too busy to answer: nothing that waits for it can come back before the test lets it)."""
 
     def __init__(self, delay=0.0, **st):
-        self.delay, self.calls = delay, 0
+        self.delay, self.calls, self.held = delay, 0, None
         self.st = {"installed": True, "installable": False, "logged_in": True, "account": "a@b.c", "version": "1.0", "hint": "", **st}
+
+    def hold(self):
+        self.held = asyncio.Event()
+
+    def let_go(self):
+        self.held.set()
 
     async def __call__(self, name, **_):
         self.calls += 1
+        if self.held is not None:
+            await self.held.wait()
         if self.delay:
             await asyncio.sleep(self.delay)
         return dict(self.st)
@@ -39,6 +48,14 @@ class FakeCli:
 async def settle():
     for _ in range(5):
         await asyncio.sleep(0)
+
+
+async def answered_at_once(look):
+    """Starts `look` and lets the loop turn a few times: it is done only if it never waited for a check (a held one never ends)."""
+    task = asyncio.ensure_future(look)
+    await settle()
+    assert task.done(), "it waited for the sidecar"
+    return task.result()
 
 
 # ---- the cache itself
@@ -63,22 +80,21 @@ async def test_a_slow_sidecar_is_never_waited_for_once_something_is_known():
     fake, clock = FakeCli(), Clock()
     cache = CliStatusCache(fake, ttl=45, clock=clock)
     await cache.get("agy")
-    fake.delay = 5.0                           # the machine is busy now
+    fake.hold()                                # the machine is busy now: no check answers
     clock.now += 100
-    t0 = time.perf_counter()
     for _ in range(5):
-        st = await cache.get("agy")
-    assert time.perf_counter() - t0 < 0.2 and st["installed"] is True
+        st = await answered_at_once(cache.get("agy"))
+    assert st["installed"] is True
     await settle()
     assert fake.calls == 2                     # one background check, not one per look
     await cache.close()
 
 
 async def test_nothing_known_and_a_slow_sidecar_waits_at_most_the_cold_wait():
-    cache = CliStatusCache(FakeCli(delay=5.0), cold_wait=0.2)
-    t0 = time.perf_counter()
-    st = await cache.get("claude")
-    assert time.perf_counter() - t0 < 1.0
+    fake = FakeCli()
+    fake.hold()                                # the check never answers: only the cold wait ends the look
+    cache = CliStatusCache(fake, cold_wait=0)
+    st = await answered_at_once(cache.get("claude"))
     assert st["checking"] is True and st["checked_at"] is None and st["logged_in"] is None and st["installable"] is False
     await cache.close()
 
@@ -115,11 +131,11 @@ async def test_the_saved_copy_is_served_after_a_restart_and_checked_again():
     await first.get("agy")
     await first.close()
     assert saved["agy"]["st"]["logged_in"] is True
-    fake.delay, fake.st["version"] = 5.0, "9.9"
+    fake.hold()
+    fake.st["version"] = "9.9"
     second = CliStatusCache(fake, load=saved.get, save=saved.__setitem__)
-    t0 = time.perf_counter()
-    st = await second.get("agy")
-    assert time.perf_counter() - t0 < 0.2 and st["version"] == "1.0" and st["checked_at"] == saved["agy"]["checked_at"]
+    st = await answered_at_once(second.get("agy"))
+    assert st["version"] == "1.0" and st["checked_at"] == saved["agy"]["checked_at"]
     await second.close()
 
 
@@ -129,13 +145,13 @@ async def test_hints_are_written_in_each_requests_language():
 
     cache = CliStatusCache(sidecar)
     en = await cache.get(cli_manage.CLAUDE)
-    assert en["update_hint"] == "Update to the latest: assistant update --cli claude" and "hint_kind" not in en
+    assert en["update_hint"] == "Claude can't be updated from the app here." and "hint_kind" not in en
     tok = i18n.use("ko")
     try:
         ko = await cache.get(cli_manage.CLAUDE)
     finally:
         i18n.reset(tok)
-    assert ko["update_hint"] == "최신으로 업데이트: assistant update --cli claude"
+    assert ko["update_hint"] == "여기서는 앱으로 Claude을(를) 업데이트할 수 없어요."
     await cache.close()
 
 
@@ -154,17 +170,17 @@ async def test_providers_answer_at_once_with_a_slow_sidecar_and_say_when_each_cl
         rows = {p["name"]: p for p in (await c.get("/api/providers")).json()}
         for name in (cli_manage.CLAUDE, cli_manage.AGY):
             assert rows[name]["cli"]["checked_at"] and rows[name]["signed_in"] is True and rows[name]["cli"]["installed"] is True
-        fake.delay = 5.0                                     # the sidecar slows right down ...
+        fake.hold()                                          # the sidecar stops answering ...
+        app.state.cli_statuses.cold_wait = None              # (a look that waited for it would never come back)
         for name in (cli_manage.CLAUDE, cli_manage.AGY):     # ... and the kept answers are old
             app.state.cli_statuses._entries[name]["at"] -= 3600
-        t0 = time.perf_counter()
-        for _ in range(3):
-            assert (await c.get("/api/providers")).status_code == 200
-        assert time.perf_counter() - t0 < 1.0
         calls = fake.calls
-        await asyncio.sleep(0.1)
-        assert fake.calls == calls                           # one background check per CLI at a time
-        fake.delay = 0.0
+        try:
+            for _ in range(3):
+                assert (await c.get("/api/providers")).status_code == 200
+            assert fake.calls == calls + 2                   # one background check per CLI at a time, still held
+        finally:
+            fake.let_go()                                    # (also when it failed: the server's stop waits for its requests)
 
 
 async def test_sign_out_and_sign_in_show_at_once(tmp_path, monkeypatch):
@@ -193,10 +209,15 @@ async def test_a_restarted_server_starts_from_the_saved_status(tmp_path, monkeyp
     fake = FakeCli()
     monkeypatch.setattr(cli_manage, "cli_status", fake)
     async with Running(app_for(tmp_path)) as srv, httpx.AsyncClient(base_url=srv.url, headers=AUTH) as c:
-        await c.get("/api/providers")
-    fake.delay = 5.0
-    async with Running(app_for(tmp_path)) as srv, httpx.AsyncClient(base_url=srv.url, headers=AUTH) as c:
-        t0 = time.perf_counter()
-        row = next(p for p in (await c.get("/api/providers")).json() if p["name"] == cli_manage.CLAUDE)
-        assert time.perf_counter() - t0 < 1.0 and row["signed_in"] is True and row["cli"]["checked_at"]
-        fake.delay = 0.0
+        first = next(p for p in (await c.get("/api/providers")).json() if p["name"] == cli_manage.CLAUDE)
+    fake.hold()                                              # after the restart the sidecar does not answer
+    calls = fake.calls
+    app = app_for(tmp_path)
+    app.state.cli_statuses.cold_wait = None                  # a look that waited for the check would never come back
+    async with Running(app) as srv, httpx.AsyncClient(base_url=srv.url, headers=AUTH) as c:
+        try:
+            row = next(p for p in (await c.get("/api/providers")).json() if p["name"] == cli_manage.CLAUDE)
+            assert row["signed_in"] is True and row["cli"]["checked_at"] == first["cli"]["checked_at"]
+            assert fake.calls == calls + 2                   # checked again behind it (one per CLI), still held
+        finally:
+            fake.let_go()                                    # (also when it failed: the server's stop waits for its requests)

@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- nl text for strings_cli_download.xml (generated from values/strings_cli_download.xml by tools/strings_sync.py; edit freely, keep the names) -->
+<resources>
+    <string name="cli_download_title">%1$s downloaden?</string>
+    <string name="cli_download_body">%1$s wordt gedownload naar je Kelo-server. Na het downloaden meld je je eenmalig aan om het te gebruiken.</string>
+    <string name="cli_download_last_size">Vorige grootte op deze server: %1$s</string>
+    <string name="cli_download_last_time">Vorige keer duurde het %1$s</string>
+    <plurals name="cli_download_minutes">
+        <item quantity="one">%d min</item>
+        <item quantity="other">%d min</item>
+    </plurals>
+    <string name="cli_download_yes">Downloaden</string>
+    <string name="cli_download_button">Downloaden</string>
+    <string name="cli_download_step_preparing">Voorbereiden…</string>
+    <string name="cli_download_step_building">Downloaden…</string>
+    <string name="cli_download_step_starting">Starten…</string>
+    <string name="cli_download_elapsed">Tot nu toe %1$s</string>
+    <string name="cli_download_cancel">Download annuleren</string>
+    <string name="cli_download_retry">Probeer opnieuw</string>
+    <string name="cli_download_failed">De download is niet voltooid.</string>
+    <string name="cli_download_cancel_late">De download was al klaar, dus is niet geannuleerd.</string>
+    <string name="cli_download_delete">Download verwijderen</string>
+    <string name="cli_download_removing">Wordt verwijderd…</string>
+    <string name="cli_download_delete_confirm">%1$s verwijderen van je Kelo-server?</string>
+    <string name="cli_download_delete_login">Ook de aanmelding verwijderen</string>
+    <string name="cli_download_delete_login_kept">Je aanmelding blijft bewaard, dus het werkt meteen als je het opnieuw downloadt.</string>
+    <string name="cli_download_delete_login_gone">Na het opnieuw downloaden moet je je opnieuw aanmelden.</string>
+    <string name="cli_download_delete_main">Dit is je hoofdmodel. Kies eerst een ander hoofdmodel.</string>
+    <string name="cli_download_restart_note">Je Kelo-server start één keer aan het eind van deze download opnieuw. Chats en gegevens blijven.</string>
+    <string name="cli_download_work_title">Nu bezig, de herstart breekt het af:</string>
+    <string name="cli_download_work_after">Achtergrondtaken en automatische runs gaan daarna vanzelf verder, een chatantwoord krijgt een Doorgaan-knop en een open goedkeuringsverzoek wordt opnieuw gevraagd.</string>
+    <string name="cli_download_work_unknown">Kon nu niet lezen wat er op de server gebeurt.</string>
+    <string name="cli_download_work_chat">Chatantwoord</string>
+    <string name="cli_download_work_schedule">Automatische run</string>
+    <string name="cli_download_work_background">Achtergrondtaak</string>
+    <string name="cli_download_work_job">Achtergrondjob</string>
+    <string name="cli_download_work_approval">Goedkeuringsverzoek</string>
+    <string name="cli_download_work_payment">Betaling</string>
+    <string name="cli_download_work_running">bezig sinds %1$s</string>
+    <string name="cli_download_work_waiting">wacht op jou sinds %1$s</string>
+    <string name="cli_download_work_starts">start om %1$s</string>
+    <string name="cli_download_yes_anyway">Toch downloaden</string>
+    <string name="cli_download_step_restarting">Kelo-server wordt opnieuw gestart…</string>
+</resources>

@@ -109,8 +109,9 @@ class ChatNewerTest {
         val from = synchronized(requests) { requests.size }
         vm.loadNewer()
         until("newer page") { !vm.state.value.loadingNewer && !vm.state.value.hasNewer }
-        // the server's views (GET /api/chat/views) are asked too on a load: only the messages are in this order
-        val order = synchronized(requests) { requests.drop(from).map { it.method + " " + it.path.orEmpty() }.filterNot { it.contains("/api/chat/views") } }
+        // only the message pages are in this order: a load also asks for the server's views (GET /api/chat/views), and the newest
+        // page's waiting cards (GET /api/approvals/pending, launched at its end) can reach the server after `from` on a slow machine
+        val order = synchronized(requests) { requests.drop(from).map { it.method + " " + it.path.orEmpty() }.filter { it.startsWith("GET /api/messages") } }
         assertEquals(listOf("GET /api/messages/around?id=32&n=50"), order)   // not the newest page
         assertEquals(listOf(30L, 31L, 32L, 33L, 34L), ids(vm))
         assertFalse(vm.state.value.hasNewer)   // a short page: the newest message is in

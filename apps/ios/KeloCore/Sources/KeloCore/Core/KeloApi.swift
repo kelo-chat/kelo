@@ -232,6 +232,7 @@ public final class KeloApi: Sendable {
         if !lang.isEmpty { r.setValue(lang, forHTTPHeaderField: AcceptLanguage.header) }
         if !appHeader.isEmpty { r.setValue(appHeader, forHTTPHeaderField: Versioning.appHeader) }
         if !channelHeader.isEmpty { r.setValue(channelHeader, forHTTPHeaderField: Versioning.channelHeader) }
+        r.setValue("all", forHTTPHeaderField: Versioning.linesHeader)
         return r
     }
 

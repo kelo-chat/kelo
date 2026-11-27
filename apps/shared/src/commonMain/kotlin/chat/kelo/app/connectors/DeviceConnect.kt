@@ -52,12 +52,18 @@ import chat.kelo.app.ui.theme.Kelo
  * Connect a service by typing a short code on its own page (GitHub, Microsoft). The app shows the code,
  * the user types it on the service, and the token goes straight into the vault. When the server offers a web sign-in
  * (GitHub with an OAuth app), "GitHub로 로그인" opens the service's sign-in page in the browser instead, and the panel
- * shows the new state when the user comes back to the app.
+ * shows the new state when the user comes back to the app. A service with several accounts (Microsoft) lists each account with its
+ * own disconnect and offers adding another; [addAccount] (the chat card) opens straight on adding one.
  */
 @Composable
-fun DeviceConnect(id: String, onChanged: () -> Unit, onNotify: ((String) -> Unit)?) {
+fun DeviceConnect(
+    id: String, onChanged: () -> Unit, onNotify: ((String) -> Unit)?, addAccount: Boolean = false, signedIn: Boolean = false,
+    onSignedIn: () -> Unit = {},
+) {
     val services = LocalAppServices.current
-    val vm = viewModel(key = "device-$id") { DeviceConnectViewModel(services.sessions, services.browser, id) }
+    // a rebuilt panel (the card scrolled out and back) starts on the list once the card's own sign-in added an account
+    val adding0 = DeviceAccountRules.startsAdding(addAccount, signedIn)
+    val vm = viewModel(key = "device-$id" + if (adding0) ":add" else "") { DeviceConnectViewModel(services.sessions, services.browser, id, addAccount = adding0) }
     val ui by vm.state.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
     val changed by rememberUpdatedState(onChanged)
@@ -65,9 +71,16 @@ fun DeviceConnect(id: String, onChanged: () -> Unit, onNotify: ((String) -> Unit
     var editId by remember { mutableStateOf(false) }
     var byCode by rememberSaveable(id) { mutableStateOf(false) }   // the sign-in button is offered first; the code is the fallback
     var confirming by remember { mutableStateOf(false) }
+    var removing by remember { mutableStateOf<OAuthAccount?>(null) }
 
     LocalReloadOnReturn.current(id) { vm.load() }
-    LaunchedEffect(vm) { vm.connected.collect { changed() } }
+    val added by rememberUpdatedState(onSignedIn)
+    LaunchedEffect(vm) {
+        vm.connected.collect {
+            changed()
+            if (DeviceAccountRules.addedAccount(vm.state.value.flow)) added()
+        }
+    }
 
     val provider = ui.provider
     if (provider == null) {
@@ -84,10 +97,29 @@ fun DeviceConnect(id: String, onChanged: () -> Unit, onNotify: ((String) -> Unit
             onDismiss = { confirming = false },
         )
     }
+    removing?.let { a ->
+        ConfirmDialog(
+            string(Res.string.device_disconnect_account_confirm, DeviceAccountRules.title(a, name), name),
+            string(Res.string.connector_disconnect),
+            onYes = { vm.disconnect(a, onChanged) },
+            onDismiss = { removing = null },
+        )
+    }
 
     val f = ui.flow
+    val step = DeviceAccountRules.step(provider, f, byCode, editId, ui.adding)
     // connected
-    if (provider.connected && (f == null || f.status == "connected")) {
+    if (step == DeviceStep.CONNECTED) {
+        if (DeviceAccountRules.listMode(provider)) {
+            DeviceAccounts(
+                provider, ui, onNotify, addAccount, signedIn,
+                onAdd = vm::beginAdd,
+                onReconnect = vm::reconnect,
+                onRemove = { removing = it },
+                onSettings = vm::openSettings,
+            )
+            return
+        }
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             ShieldTitle(string(Res.string.connector_connected_name, name))
             MutedText(string(Res.string.device_connected_note, provider.account.ifBlank { name }), small = true)
@@ -104,7 +136,7 @@ fun DeviceConnect(id: String, onChanged: () -> Unit, onNotify: ((String) -> Unit
     }
 
     // waiting for the code to be typed
-    if (f != null && f.pending) {
+    if (step == DeviceStep.WAITING && f != null) {
         val c = Kelo.colors
         val codeLabel = string(Res.string.device_code_label)
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -182,7 +214,12 @@ fun DeviceConnect(id: String, onChanged: () -> Unit, onNotify: ((String) -> Unit
         } else {
             ScopePicker()
             PrimaryButton(
-                if (ui.busy) string(Res.string.device_preparing) else string(Res.string.device_connect, name),
+                when {
+                    ui.busy -> string(Res.string.device_preparing)
+                    ui.wanted.isNotEmpty() && provider.connected -> string(Res.string.device_sign_in_again)
+                    ui.adding && provider.connected -> string(Res.string.device_add_account, name)
+                    else -> string(Res.string.device_connect, name)
+                },
                 enabled = !ui.busy,
                 onClick = vm::startCode,
             )
@@ -190,6 +227,47 @@ fun DeviceConnect(id: String, onChanged: () -> Unit, onNotify: ((String) -> Unit
             if (provider.web) LinkButton(string(Res.string.device_sign_in_link, name), onClick = { byCode = false })
         }
         ConnectErrorLine(ui.error)
+        if (DeviceAccountRules.canGoBack(provider, step)) LinkButton(string(Res.string.cancel), onClick = vm::clearFlow)
         if (provider.id == "github") OperatorSettings("github", onSaved = vm::load)
+    }
+}
+
+/**
+ * Every connected account of a service with several (Microsoft): its address, the permission it was given or that its sign-in stopped
+ * working, and its own disconnect; then adding another. The chat card's "Notify agent" waits for the card's own sign-in when it was
+ * asked to add an account.
+ */
+@Composable
+private fun DeviceAccounts(
+    provider: OAuthProvider, ui: DeviceConnectState, onNotify: ((String) -> Unit)?, addAccount: Boolean, signedIn: Boolean,
+    onAdd: () -> Unit, onReconnect: (OAuthAccount) -> Unit, onRemove: (OAuthAccount) -> Unit, onSettings: () -> Unit,
+) {
+    val name = provider.name
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        when (val note = DeviceAccountRules.flowNote(ui.flow, ui.wanted)) {
+            is FlowNote.OtherAccount -> MutedText(string(Res.string.device_other_account, note.address), small = true)
+            is FlowNote.Renewed -> MutedText(string(Res.string.device_account_renewed, note.address), small = true)
+            null -> {}
+        }
+        DeviceAccountRules.accounts(provider).forEach { a ->
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                ShieldTitle(DeviceAccountRules.title(a, name))
+                if (a.problem) {
+                    ErrorText(string(Res.string.device_account_problem), small = true)
+                    SecondaryButton(string(Res.string.device_sign_in_again), enabled = !ui.busy, onClick = { onReconnect(a) })
+                } else {
+                    DeviceAccountRules.scopeLabel(provider, a)?.let { MutedText(it, small = true) }
+                }
+                LinkButton(string(Res.string.connector_disconnect), onClick = { onRemove(a) }, danger = true)
+            }
+        }
+        MutedText(string(Res.string.device_connected_note, name), small = true)
+        if (onNotify != null && DeviceAccountRules.notify(addAccount, signedIn)) {
+            val text = string(Res.string.chat_connect_notify, name)
+            PrimaryButton(string(Res.string.notify_agent), onClick = { onNotify(text) })
+        }
+        SecondaryButton(string(Res.string.device_add_account, name), enabled = !ui.busy, onClick = onAdd)
+        if (provider.settingsUrl.isNotBlank()) LinkButton(string(Res.string.device_manage, name), onClick = onSettings)
+        ConnectErrorLine(ui.error)
     }
 }

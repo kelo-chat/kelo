@@ -370,7 +370,7 @@ def write_page(url: str) -> Path:
     return Path(name)
 
 
-def run_web(env_file: Path, *, start: bool = True, browser: str | None = None, clis: list[str] | None = None,
+def run_web(env_file: Path, *, start: bool = True, browser: str | None = None,
             profile: str | None = None, release: bool = False, open_browser: bool = True, page_file: bool = False,
             out: Callable[[str], None] = print, opener: Callable[[str], Any] = webbrowser.open, host: Any = None,
             port: int = 0) -> int:
@@ -380,7 +380,7 @@ def run_web(env_file: Path, *, start: bool = True, browser: str | None = None, c
     from .wizard import Wizard, detect_lang
 
     def run_wizard(ui: WebUI) -> int:
-        return Wizard(env_file, ui, start=start, browser=browser, clis=clis, profile=profile, release=release, host=host)()
+        return Wizard(env_file, ui, start=start, browser=browser, profile=profile, release=release, host=host)()
 
     url, srv = serve(run_wizard, lang=detect_lang(), port=port)
     page = write_page(url)

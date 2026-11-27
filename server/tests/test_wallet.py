@@ -25,6 +25,7 @@ from assistant.wallet import (
     DEFAULT_LIMITS, CardDeliveries, Wallet, WalletError, brand_of, check_cvc, check_expiry, check_number, luhn_ok, money_text, site_key,
 )
 from assistant.workers import current_turn
+from fixtures.second_reading import second_reading_agrees  # noqa: F401  (the second reading finds the stated total)
 
 from test_purchase import PUBLIC, ShopPage
 from test_server import AUTH, TOKEN, Running, scripted
@@ -542,7 +543,7 @@ async def test_fill_card_only_on_the_approved_site_inside_the_window(monkeypatch
     assert "no approved payment" in fill.validate({"card": card["label"]})                      # not before confirm_purchase
     assert "card number" in fill.validate({"card": VISA})
     assert "no card" in fill.validate({"card": "nothing"})
-    assert tools["confirm_purchase"].auto_approve({**ORDER, "card": card["label"]})       # what the loop does: rules first, then the handler
+    assert await tools["confirm_purchase"].auto_approve({**ORDER, "card": card["label"]})       # what the loop does: rules first, then the handler
     assert "APPROVED automatically" in await tools["confirm_purchase"].handler({**ORDER, "card": card["label"]})
     assert fill.validate({"card": card["label"]}) is None
     other = auto_card(wallet, number=MC, label="MC")

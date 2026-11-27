@@ -2,8 +2,8 @@
 # presses Update in the app. The ONLY Kelo container with the Docker socket. No AI, no model keys, no web or mail content; it listens
 # only on the internal network updater-net (compose.yml, profile `updater`) and answers only the main copy's server (UPDATER_TOKEN).
 #
-# What is inside: Python's standard library and six files of this project (no third-party Python packages), the Docker CLI with the
-# Compose plugin (to pull, tag and restart, exactly as `assistant update` does from a terminal), cosign (to check the signatures of
+# What is inside: Python's standard library and ten files of this project (no third-party Python packages), the Docker CLI with the
+# Compose and Buildx plugins (to pull, tag, build the Claude/agy sidecars and restart, exactly as `assistant update` does from a terminal), cosign (to check the signatures of
 # release images), and compose.yml (the setup file of the release it came with). Multi-arch: linux/amd64, linux/arm64.
 ARG DOCKER_CLI=docker:27.5.1-cli
 ARG COSIGN=ghcr.io/sigstore/cosign/cosign:v2.4.1
@@ -19,11 +19,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 # static Go binaries: they run on this Debian base as they are
 COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=dockercli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
+COPY --from=dockercli /usr/local/libexec/docker/cli-plugins/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
 COPY --from=cosign /ko-app/cosign /usr/local/bin/cosign
 COPY server/src/assistant/__init__.py server/src/assistant/cli.py server/src/assistant/instances.py server/src/assistant/updates.py server/src/assistant/release.py \
-     server/src/assistant/kelo_address.py server/src/assistant/updater_service.py /opt/kelo/assistant/
+     server/src/assistant/kelo_address.py server/src/assistant/updater_service.py server/src/assistant/update_gate.py \
+     server/src/assistant/installers.py server/src/assistant/setup_files.py server/src/assistant/cli_images.py /opt/kelo/assistant/
 COPY compose.yml /opt/kelo/compose.yml
-RUN python -c "import assistant.updater_service, assistant.kelo_address" && docker --version && docker compose version && cosign version >/dev/null
+COPY releases/compose-hashes.json /opt/kelo/compose-hashes.json
+# the build fails when a file the updater runs is missing: it imports every module the updater imports later, and runs GET /status
+RUN python -c "import subprocess, tempfile; import assistant.updater_service as us, assistant.kelo_address, assistant.update_gate, assistant.installers, assistant.setup_files, assistant.cli_images; st = us.Service(tempfile.mkdtemp(), token='x' * 16, run=lambda *a, **k: subprocess.CompletedProcess(a, 1, '', ''), host='build').status(); assert st['restart_after'] == 0.0, st" \
+    && docker --version && docker compose version && docker buildx version && cosign version >/dev/null
 # runs as the user that owns the Kelo folder (KELO_UID/KELO_GID, with the socket's group): compose.yml sets it
 EXPOSE 9400
 ENTRYPOINT ["/usr/bin/tini", "--", "python", "-m", "assistant.updater_service"]

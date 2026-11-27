@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- de text for strings_multi_account.xml (edit freely, keep the names) -->
+<resources>
+    <string name="device_add_account">Weiteres %1$s-Konto hinzufügen</string>
+    <string name="device_account_problem">Die Anmeldung dieses Kontos funktioniert nicht mehr. Bitte melde dich neu an.</string>
+    <string name="device_sign_in_again">Erneut anmelden</string>
+    <string name="device_disconnect_account_confirm">%1$s trennen? Der für dieses Konto gespeicherte Token wird gelöscht.\nDen Zugriff auf der Seite von %2$s kannst du separat unter „Autorisierte Apps“ in deinen %2$s-Einstellungen entfernen.</string>
+    <string name="device_other_account">Du hast dich als %1$s angemeldet, ein anderes Konto. Es wurde als neues Konto hinzugefügt.</string>
+    <string name="device_account_renewed">%1$s war schon verbunden, daher wurde nur die Anmeldung erneuert.</string>
+</resources>

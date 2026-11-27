@@ -459,11 +459,16 @@ private fun ConnectorDetailContent(
     }
 }
 
-/** 연결 끊기 for a connection that needs doing again (the panel then shows only how to connect). */
+/** 연결 끊기 for a connection that needs doing again (the panel then shows only how to connect). Not for a service whose panel lists
+ *  several accounts: each has its own disconnect there (DeviceAccountRules.headerDisconnect). */
 @Composable
 private fun BrokenDisconnect(x: Connector, onChanged: () -> Unit) {
     val sessions = LocalAppServices.current.sessions
     val vm = viewModel(key = "connector-detail") { ConnectorDetailViewModel(sessions) }
+    val ui by vm.state.collectAsStateWithLifecycle()
+    val via = x.via.ifBlank { x.id }
+    if (x.connect == "device") LaunchedEffect(via, x.item) { vm.loadGranted(via) }
+    if (!DeviceAccountRules.headerDisconnect(x.connect, via, ui.device)) return
     var asking by remember(x.id) { mutableStateOf(false) }
     LinkButton(string(Res.string.connector_disconnect), onClick = { asking = true }, danger = true)
     if (asking) {

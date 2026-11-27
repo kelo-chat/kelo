@@ -12,7 +12,10 @@ from .. import website
 from ..downloads import PLATFORMS as DOWNLOAD_PLATFORMS
 from ..testers import SignupError
 from fastapi import APIRouter
+from .body_limit import read_capped
 from .context import AppContext
+
+TESTER_FORM_MAX = 4096   # the most of the public tester sign-up form (POST /tester) that is read; more is 413
 
 
 def router(ctx: AppContext) -> APIRouter:
@@ -96,16 +99,7 @@ def router(ctx: AppContext) -> APIRouter:
     async def site_tester_post(request: Request) -> Response:
         if not google_web.is_broker():
             raise HTTPException(404, "not found")
-        content_len = request.headers.get("content-length")
-        if content_len:
-            try:
-                if int(content_len) > 4096:
-                    raise HTTPException(413, "request entity too large")
-            except ValueError:
-                pass
-        body = await request.body()
-        if len(body) > 4096:
-            raise HTTPException(413, "request entity too large")
+        body = await read_capped(request, TESTER_FORM_MAX, "request entity too large")
         try:
             form = urllib.parse.parse_qs(body.decode("utf-8"), keep_blank_values=True)
         except UnicodeDecodeError:

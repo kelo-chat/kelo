@@ -14,7 +14,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
@@ -53,7 +52,7 @@ import java.security.MessageDigest
  * dark) against a local mock (never kelo.chat). Screenshots: $KELO_SHOTS or build/parity as v18-update-*.png.
  */
 class UpdateTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = timedComposeRule()
     @get:Rule val tmp = TemporaryFolder()
     private var web: MockWebServer? = null
     private var mock: MockServer? = null

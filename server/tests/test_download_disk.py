@@ -103,3 +103,55 @@ def test_the_download_disk_text_is_translated_in_every_language():
     for lang in langs:
         got = json.loads((folder / f"{lang}.json").read_text(encoding="utf-8")).get(DISK_STOP_TEXT, "")
         assert got and got != DISK_STOP_TEXT and "{name}" in got, lang
+
+
+# ---- follow-ups (Kelo Bot review 11-22): a running download's known size stays its own; a cancel the browser did not take is sent again --
+def test_a_later_download_of_known_size_counts_what_an_earlier_one_still_has_to_write(tmp_path):
+    area = DownloadArea(tmp_path, free_bytes=Disk(DISK_KEEP_FREE_BYTES + 300 * MB))
+    a = area.begin("owner", {"guid": "g-55555555", "url": "https://x.example/a.zip", "suggestedFilename": "a.zip"})
+    assert area.progress({"guid": "g-55555555", "state": "inProgress", "receivedBytes": 0, "totalBytes": 200 * MB}) is None
+    b = area.begin("task:w1", {"guid": "g-66666666", "url": "https://x.example/b.zip", "suggestedFilename": "b.zip"})
+    got = area.progress({"guid": "g-66666666", "state": "inProgress", "receivedBytes": 0, "totalBytes": 200 * MB})
+    assert got is b and b.state == "canceled" and b.disk_full        # 200 + 200 MB still to write, 300 MB above the margin
+    assert area.progress({"guid": "g-55555555", "state": "inProgress", "receivedBytes": 50 * MB, "totalBytes": 200 * MB}) is None
+    assert a.state == "in_progress"                                   # the earlier download goes on
+
+
+def test_a_later_download_never_stops_an_earlier_one_and_a_finished_one_holds_nothing(tmp_path):
+    area = DownloadArea(tmp_path, free_bytes=Disk(DISK_KEEP_FREE_BYTES + 300 * MB))
+    area.begin("owner", {"guid": "g-55555555", "url": "https://x.example/a.zip", "suggestedFilename": "a.zip"})
+    assert area.progress({"guid": "g-55555555", "state": "inProgress", "receivedBytes": 0, "totalBytes": 200 * MB}) is None
+    area.begin("owner", {"guid": "g-66666666", "url": "https://x.example/b.zip", "suggestedFilename": "b.zip"})
+    assert area.progress({"guid": "g-66666666", "state": "inProgress", "receivedBytes": 0, "totalBytes": 100 * MB}) is None  # fits after a
+    assert area.progress({"guid": "g-55555555", "state": "inProgress", "receivedBytes": 10 * MB, "totalBytes": 200 * MB}) is None
+    assert area.progress({"guid": "g-55555555", "state": "completed", "receivedBytes": 200 * MB, "totalBytes": 200 * MB}) is None
+    area.begin("owner", {"guid": "g-77777777", "url": "https://x.example/c.zip", "suggestedFilename": "c.zip"})
+    assert area.progress({"guid": "g-77777777", "state": "inProgress", "receivedBytes": 0, "totalBytes": 150 * MB}) is None  # a is done
+
+
+async def test_a_cancel_the_browser_did_not_take_is_sent_again_on_its_next_progress_event(tmp_path):
+    disk = Disk(DISK_KEEP_FREE_BYTES + 500 * MB)
+    s = BrowserSession(connect=None)
+    s.downloads = DownloadArea(tmp_path, free_bytes=disk)
+    sent, fails = [], [True]
+
+    class BCdp:   # the browser: the first cancel fails (a busy or briefly lost DevTools session), the next one is taken
+        async def send(self, m, p=None):
+            sent.append((m, p))
+            if m == "Browser.cancelDownload" and fails and fails.pop(0):
+                raise RuntimeError("Browser.cancelDownload failed")
+
+    s._dl_cdp = BCdp()
+    s._targets = {"owner": ("FRAME0", "CTX")}
+    s._download_began({"guid": "g-88888888", "frameId": "FRAME0", "url": "https://x.example/big.zip", "suggestedFilename": "big.zip"})
+    disk.free = DISK_KEEP_FREE_BYTES - 1
+    s._download_moved({"guid": "g-88888888", "state": "inProgress", "receivedBytes": 10 * MB, "totalBytes": 0})
+    await asyncio.sleep(0)                                                       # that cancel failed
+    s._download_moved({"guid": "g-88888888", "state": "inProgress", "receivedBytes": 20 * MB, "totalBytes": 0})   # still writing
+    await asyncio.sleep(0)
+    s._download_moved({"guid": "g-88888888", "state": "inProgress", "receivedBytes": 21 * MB, "totalBytes": 0})   # late, cancel taken
+    s._download_moved({"guid": "g-88888888", "state": "canceled", "receivedBytes": 21 * MB, "totalBytes": 0})
+    await asyncio.sleep(0)
+    assert sent == [("Browser.cancelDownload", {"guid": "g-88888888"})] * 2
+    assert len(s._notes.get("owner", [])) == 1                                   # the tab is told once
+    assert [r["state"] for r in s.downloads.list("owner")] == ["canceled"]

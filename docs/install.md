@@ -150,6 +150,11 @@ night?" (default no). Installer options: `--auto-update` / `--no-auto-update` (`
 and agy containers are built here either way: their CLIs are never published). `KELO_REGISTRY` points at another registry
 (default `ghcr.io/kelo-chat`).
 
+A Claude or agy download (`kelo instance cli <name> download claude|agy`, or the app) can restart the copy's server once, the first time
+it gets a runner token. The server is recreated in its own step, which is never cut. Do not turn the updater off while that step is
+restarting the server (`assistant updater status` shows it). If it happens anyway, bring the main copy back with
+`docker compose up -d server` in the Kelo folder; the copy then starts with the token its server has.
+
 `assistant updater setup` writes into `.env`, printing no secret:
 
 | Setting | What it is |
@@ -169,6 +174,10 @@ update with `kelo update` on the server machine.
 Running work is never cut silently. The nightly update does not restart while work runs or is about to start (a running reply, background job or open approval card, a payment in progress, or an automatic run due before the update's usual restart time). It tells the owner once that night (notification "Server update is waiting", which opens My -> Server update); the owner's Update there updates at once, and otherwise the server updates by itself later that night at a moment when nothing runs or is about to start within the restart time, or asks again the next night. If work keeps starting every few minutes, there is no such moment: the nightly update does not start, sends the notice each night, and waits until the owner presses Update. Update on My -> Server update updates at once, with the app's own confirmation.
 
 `assistant update` and `assistant instance update` list the running and upcoming work of each copy before they change anything, with the reason. In a terminal they ask `Update anyway? [y/N]:`; `--yes` goes on without asking. Without a terminal they print the list and go on, as they always did, so use `--yes` only when the list is already known to be acceptable. A copy whose server is not running, and a site-only copy, have nothing to ask about.
+
+## Updates and the setup files
+
+When a release needs newer setup files, the update replaces the server's `compose.yml` with the release's own file, which the updater image carries. The change is checked first (the file must be one Kelo shipped, and no volume may disappear), then the images and the file change together, and a failed start puts both back. `.env`, `instances/` and `connect/` stay as they are; the old `compose.yml` is kept in `instances/.setup/`. A `compose.yml` that someone changed by hand is not replaced: the owner is told to run the installer again (the data is kept), and then to update. An updater that started after an older one had already moved the images upgrades the file the same way, once no work runs.
 
 How a release is made (for the operator; nothing is published automatically): a version tag `v0.5.0` in the source repository runs
 `.github/workflows/release-images.yml`, which builds `server` (the server, browser and egress roles), `workroom` and `updater` for
@@ -190,32 +199,37 @@ One computer can host several Kelo servers (for different people, or for testing
 Run these in the folder that holds `compose.yml`, after `assistant setup`. Add `--instance NAME` to work on an extra copy instead
 of the main one. `assistant status` shows each copy, whether it runs, and which of these settings are on.
 
-## Signing in with a subscription account (off by default)
+## Signing in with a subscription account
 
 Kelo normally uses a model through an API key. Some providers can also be used by signing in with a consumer subscription or
 account instead: Claude (Pro/Max), Google Antigravity, ChatGPT (Codex), Qwen and MiniMax. The vendors have not confirmed that
-using these subscriptions from other apps is allowed, so Kelo calls them **unofficial** and hides them unless you turn them on:
+using these subscriptions from other apps is allowed, so Kelo calls them **unofficial**. They are always listed in the app
+(My → Model and the chat model sheet) on every server except review copies and site-only copies, under an "unofficial" divider.
+The app asks once before each one is used. There is no setting to turn on.
+
+Claude and Antigravity run in their own containers (`claude-cli` and `agy-cli`). They are not part of the server image, so they
+are downloaded to the Kelo server the first time you choose them:
+
+- In the app, choose Claude or Antigravity and confirm **Download** in the dialog. Nothing is downloaded before you confirm.
+  The server's updater builds the container from the Kelo source files on that computer (the first build takes a while and about
+  2 GB of disk space), turns the container on and starts it. The app shows the step it is on and the elapsed time. **Cancel
+  download** stops it at the next step that can be stopped and turns nothing on; an image that was already built stays for the
+  next download, and a restart of the server that has begun finishes first. A cancel that comes after the download finished
+  changes nothing: delete it then.
+- The download needs the updater on the server computer. Installed servers have it. A server built from the source files needs
+  `assistant updater setup` once. Without it, the app says so; a container that already runs keeps working.
+- To delete it, open My → Model, choose the provider and then **Delete download**. The dialog asks whether to delete the sign-in
+  too. That is off by default, so the sign-in stays and works right away if you download the program again. If the provider is
+  your main model, choose another main model first.
+- Images of earlier downloads stay as rollback images, under the same rule as updates. Disk space comes back when the older sets
+  age out.
+- Extra copies (`--instance`) and a server without the updater are managed on the server computer, in a terminal:
 
 ```
-assistant enable oauth                     # the main copy
-assistant enable oauth --instance alice    # an extra copy
-assistant disable oauth                    # hide them again
+kelo instance cli main download claude     # the main copy
+kelo instance cli alice download agy       # an extra copy
+kelo instance cli alice remove agy         # asks first; --with-login also deletes that copy's sign-in
 ```
-
-What it does:
-
-- It saves `ASSISTANT_UNOFFICIAL_PROVIDERS=1` (or `0`) in the copy's settings file (`.env`, or `instances/NAME/env`), so the
-  setting survives restarts and updates. If the copy is running, only its server container is recreated to read it. Chats and
-  data are kept. `--no-restart` only saves it.
-- **On:** the app lists these providers under an "unofficial" divider (My → Model and the chat model sheet), and asks once before
-  each one is used. Choosing one guides you through its sign-in.
-- **Off (the default):** the app does not list them, and the server refuses to newly select one (`403 unofficial_disabled`).
-- **Turning it off never breaks a working setup.** If a copy already uses one of these providers as its main or fallback model
-  (or as the server's default `ASSISTANT_PROVIDER`), that one keeps working and stays listed until another model is chosen. The
-  others are hidden. Saved sign-ins are not deleted.
-- Claude and Antigravity run in their own containers. `enable oauth` also turns those on (`COMPOSE_PROFILES=claude,agy`) and
-  starts them, because the server container cannot start containers itself; the first start builds their images. Their logins
-  live in their own volumes, so this changes no sign-in. (`disable oauth` leaves them running.)
 
 ### Signing in from the phone
 
@@ -227,6 +241,6 @@ No terminal is needed. In the app: My → Model, choose the provider, then **Sig
 | Claude (Pro/Max) | An address (`claude auth login` in the Claude container) | Sign in; the page shows a code. Copy it and paste it into the app. |
 | Antigravity | An address (the `agy` sign-in in its container) | Sign in with Google; the page shows an authorization code. Paste it into the app. |
 
-Pasting the whole address the page ended on works too. If the Claude or Antigravity container is off, the app says so and names
-`assistant enable oauth`. A sign-in in the terminal still works (`docker compose exec -it claude-cli claude` → `/login`,
+Pasting the whole address the page ended on works too. If the Claude or Antigravity container is not running, the app says so and asks you to download it
+in My → Model. A sign-in in the terminal still works (`docker compose exec -it claude-cli claude` → `/login`,
 `docker compose exec -it agy-cli agy`, `python -m assistant.providers.oauth login <provider>`).

@@ -22,8 +22,7 @@ def router(ctx: AppContext) -> APIRouter:
     packages = ctx.packages
     require_auth = ctx.require_auth
     skill_proposals = ctx.skill_proposals
-    store = ctx.store
-    turns = ctx.turns
+    run_reader = ctx.run_reader
     workers = ctx.workers
 
     # ---- custom skills (custom_skills.py): proposals and drafts the owner approves -------------------------------------------------
@@ -100,17 +99,6 @@ def router(ctx: AppContext) -> APIRouter:
         t.add_done_callback(skill_drafts.discard)
         return {"status": "drafting"}
 
-    def turn_steps(task_id: int) -> list[dict[str, Any]]:
-        """A finished chat task's tool steps, while its turn is still kept in memory, in the shape of agent messages."""
-        t = next((t for t in turns.values() if t.task_id == task_id), None)
-        out: list[dict[str, Any]] = []
-        for ev in (t.events if t is not None else []):
-            if ev.get("type") == "tool_started":
-                out.append({"role": "assistant", "tool_calls": [{"function": {"name": ev.get("name"), "arguments": ev.get("arguments")}}]})
-            elif ev.get("type") == "tool_result":
-                out.append({"role": "tool", "content": str(ev.get("output") or "")})
-        return out
-
     @router.post("/api/tasks/{task_id}/skill-draft", dependencies=[Depends(require_auth)], status_code=202)
     async def draft_skill_from_task(task_id: int) -> dict[str, Any]:
         need_proposals()
@@ -119,15 +107,8 @@ def router(ctx: AppContext) -> APIRouter:
             raise HTTPException(404, "no such task")
         if task["status"] != "done":
             raise HTTPException(409, "only a finished task can become a skill")
-        if task.get("worker_id"):
-            w = workers.get(task["worker_id"])
-            msgs = workers.transcript(task["worker_id"]) if w else []
-        else:
-            asked = store._all("SELECT role, content FROM messages WHERE role = 'user' AND created_at BETWEEN ? AND ? ORDER BY id LIMIT 1",
-                               (task["started_at"] - 5, (task["finished_at"] or task["started_at"]) + 5))
-            msgs = [*({"role": "user", "content": r["content"]} for r in asked), *turn_steps(task_id)]
-        return start_skill_draft(f"task:{task_id}", {"type": "draft", "task_id": task_id}, task["title"], msgs, task.get("answer") or "",
-                                 task_id)
+        m = run_reader.task(task)   # the same material the judgment (skill_worth.py) read; it works for any finished run
+        return start_skill_draft(f"task:{task_id}", {"type": "draft", "task_id": task_id}, m.title, m.messages, m.answer, task_id)
 
     @router.post("/api/workers/{worker_id}/skill-draft", dependencies=[Depends(require_auth)], status_code=202)
     async def draft_skill_from_job(worker_id: str) -> dict[str, Any]:
@@ -137,10 +118,8 @@ def router(ctx: AppContext) -> APIRouter:
             raise HTTPException(404, "no such job")
         if w["status"] != "done":
             raise HTTPException(409, "only a finished job can become a skill")
-        report = w.get("report") or {}
-        answer = str(report.get("summary") or "") if isinstance(report, dict) else ""
-        msgs = [{"role": "user", "content": str(w.get("task") or "")}, *workers.transcript(worker_id)]
+        m = run_reader.job(w)
         return start_skill_draft(f"worker:{worker_id}", {"type": "draft", "worker_id": worker_id, "task_id": w.get("task_id")},
-                                 w["title"], msgs, answer, w.get("task_id"))
+                                 m.title, m.messages, m.answer, w.get("task_id"))
 
     return router

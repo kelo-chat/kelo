@@ -34,8 +34,11 @@ class CheckoutHandover:
 
     def __init__(self, session: Any, start: Callable[[dict[str, Any]], Awaitable[str]], open_job: Callable[[str], str | None], *,
                  order: Callable[[], Any] = lambda: None, request: Callable[[], str] = lambda: "",
-                 active: Callable[[], bool] = lambda: True):
+                 active: Callable[[], bool] = lambda: True, cover: Callable[[str], str] = lambda host: ""):
+        """`cover(host)`: what the running schedule's purchase permission covers on that site, in the owner's words ("" = none;
+        schedule_grants.ConditionalGrants.purchase_cover)."""
         self.session, self.start, self.open_job, self.order, self.request, self.active = session, start, open_job, order, request, active
+        self.cover = cover
         self._asked: dict[str, str] = {}      # shop -> the owner's request the last job on it was started for
 
     async def check(self, refused: bool = False) -> str:
@@ -75,6 +78,12 @@ class CheckoutHandover:
             if o.grant:
                 lines.append("The owner's standing permission for it: " + json.dumps(
                     {k: v for k, v in o.grant.items() if isinstance(v, (str, int, float, bool))}, ensure_ascii=False)[:600])
+        try:
+            covered = self.cover(urlsplit(probe.url).hostname or host)
+        except Exception:  # noqa: BLE001 - the brief goes without it
+            covered = ""
+        if covered:
+            lines.append(covered)
         if request.strip():
             lines.append("The owner's last request, in their words:\n" + request.strip()[:800])
         lines.append("Complete this one checkout: check that the cart is what was asked, fill what is missing, pay only through "

@@ -11,7 +11,8 @@ content/prompts/situation_kinds/ (KINDS_DIR). The hourly look shows the kind on 
 a read without `content` follows the general rules. The list of kinds is the files that exist, never a list in code.
 
 A declared read is one of Kelo's own tools with fixed arguments. Only reads run: the effect must be a read and the owner's limits must
-allow it, unattended. Snapshots hold hashes, ids and times only, never content.
+allow it, unattended. A tool that asks for approval runs only when the owner's saved rule or setting allows it (verdict "allow"):
+nobody watches a pass, so a call that would need a card is not made. Snapshots hold hashes, ids and times only, never content.
 """
 
 from __future__ import annotations
@@ -438,6 +439,10 @@ class SourceReader:
             verdict = await self._gate.check(tool, args)
             if verdict.action in ("off", "ask"):
                 return self._failed(d, "off", "")
+            if verdict.action != "allow" and getattr(tool, "requires_approval", False):
+                # "pass" on a tool that asks means a card in a chat (agent/loop.py); nobody watches this pass, so no card and no call
+                log.info("situation read %s: %s needs the owner's approval; not run", d.sid, read.tool)
+                return self._failed(d, "off", "asks")
             out = await asyncio.wait_for(tool.handler(args), READ_SECONDS)
         except asyncio.TimeoutError:
             return self._failed(d, "timeout", "")

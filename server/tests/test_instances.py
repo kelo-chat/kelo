@@ -191,3 +191,513 @@ def test_main_copy_cannot_be_site_only(tmp_path):
     m, _, _ = make(tmp_path)
     with pytest.raises(InstanceError, match="main copy"):
         m.set_site_only("main", True)
+
+
+def test_the_instance_cli_command_parses():
+    from assistant.cli import main
+    with pytest.raises(SystemExit) as exc:
+        main(["instance", "cli", "--help"])
+    assert exc.value.code == 0
+
+
+def _parse_instance_args(argv):
+    import argparse
+    from assistant.cli import main
+    # Use parser from cli to parse argv
+    # If cli does not support it, this will exit
+    captured = []
+    try:
+        main(argv)
+    except SystemExit as e:
+        captured.append(e.code)
+    return captured
+
+
+def test_instance_cli_download_builds_turns_on_and_starts_only_that_copys_sidecar(tmp_path):
+    from assistant.cli import main
+    from assistant.manage import run_command
+    from test_updates import World, world_popen
+    (tmp_path / "compose.yml").write_text("services: {}\n")
+    (tmp_path / ".env").write_text("BROWSER=chrome\nASSISTANT_TOKEN=owner-token-owner-token-1234\n")
+    w = World(tmp_path)
+    msgs = []
+    m = Instances(tmp_path, run=w, port_free=lambda p: True, out=msgs.append)
+    m.popen = world_popen(w)
+    inst = m.create("alice")
+    w.images.pop("assistant-cli-claude:local", None)
+    w.containers[("assistant-u-alice", "server")] = {"image": "sha256:server", "running": True}
+    # CLI command: kelo instance cli alice download claude
+    import argparse
+    parser = argparse.ArgumentParser(prog="assistant")
+    sub = parser.add_subparsers(dest="cmd")
+    isub = sub.add_parser("instance").add_subparsers(dest="icmd")
+    ci = isub.add_parser("cli")
+    ci.add_argument("name")
+    ci.add_argument("action")
+    ci.add_argument("cli")
+    ci.add_argument("--yes", action="store_true")
+    args = parser.parse_args(["instance", "cli", "alice", "download", "claude"])
+    run_command(args, manager=m)
+    assert "claude" in read_env(inst.env, "COMPOSE_PROFILES").split(",")
+    assert ("assistant-u-alice", "claude-cli") in w.containers
+    assert any("claude-cli" in cmd for cmd in w.build_cmds)
+
+
+def test_instance_cli_download_on_a_stopped_copy_only_builds_and_saves(tmp_path):
+    from assistant.manage import run_command
+    from test_updates import World, world_popen
+    (tmp_path / "compose.yml").write_text("services: {}\n")
+    (tmp_path / ".env").write_text("BROWSER=chrome\nASSISTANT_TOKEN=owner-token-owner-token-1234\n")
+    w = World(tmp_path)
+    msgs = []
+    m = Instances(tmp_path, run=w, port_free=lambda p: True, out=msgs.append)
+    m.popen = world_popen(w)
+    inst = m.create("alice")
+    # stopped copy: no containers running
+    import argparse
+    parser = argparse.ArgumentParser(prog="assistant")
+    sub = parser.add_subparsers(dest="cmd")
+    isub = sub.add_parser("instance").add_subparsers(dest="icmd")
+    ci = isub.add_parser("cli")
+    ci.add_argument("name")
+    ci.add_argument("action")
+    ci.add_argument("cli")
+    ci.add_argument("--yes", action="store_true")
+    args = parser.parse_args(["instance", "cli", "alice", "download", "claude"])
+    run_command(args, manager=m)
+    assert "claude" in read_env(inst.env, "COMPOSE_PROFILES").split(",")
+    assert ("assistant-u-alice", "claude-cli") not in w.containers
+    assert any("It starts with the copy: assistant instance start alice" in msg for msg in msgs)
+
+
+def test_instance_cli_remove_asks_then_stops_and_keeps_the_login(tmp_path):
+    from assistant.manage import run_command
+    from test_updates import World, world_popen
+    (tmp_path / "compose.yml").write_text("services: {}\n")
+    (tmp_path / ".env").write_text("BROWSER=chrome\nASSISTANT_TOKEN=owner-token-owner-token-1234\n")
+    w = World(tmp_path)
+    msgs = []
+    m = Instances(tmp_path, run=w, port_free=lambda p: True, out=msgs.append)
+    m.popen = world_popen(w)
+    inst = m.create("alice")
+    write_env(inst.env, {"COMPOSE_PROFILES": "claude"})
+    w.containers[("assistant-u-alice", "server")] = {"image": "sha256:server", "running": True}
+    w.containers[("assistant-u-alice", "claude-cli")] = {"image": "sha256:claude", "running": True}
+    import argparse
+    parser = argparse.ArgumentParser(prog="assistant")
+    sub = parser.add_subparsers(dest="cmd")
+    isub = sub.add_parser("instance").add_subparsers(dest="icmd")
+    ci = isub.add_parser("cli")
+    ci.add_argument("name")
+    ci.add_argument("action")
+    ci.add_argument("cli")
+    ci.add_argument("--yes", action="store_true")
+    # interactive ask
+    asked = []
+    def ask(prompt):
+        asked.append(prompt)
+        return "y"
+    args = parser.parse_args(["instance", "cli", "alice", "remove", "claude"])
+    run_command(args, manager=m, ask=ask)
+    assert any("A chat that is using it stops" in msg for msg in msgs)
+    assert len(asked) == 1
+    assert "claude" not in read_env(inst.env, "COMPOSE_PROFILES").split(",")
+    assert ("assistant-u-alice", "claude-cli") not in w.containers
+
+
+def test_instance_cli_refuses_review_and_site_copies(tmp_path):
+    from assistant.manage import run_command
+    from test_updates import World, world_popen
+    (tmp_path / "compose.yml").write_text("services: {}\n")
+    (tmp_path / ".env").write_text("BROWSER=chrome\nASSISTANT_TOKEN=owner-token-owner-token-1234\n")
+    w = World(tmp_path)
+    msgs = []
+    m = Instances(tmp_path, run=w, port_free=lambda p: True, out=msgs.append)
+    m.popen = world_popen(w)
+    rev = m.create("review-copy")
+    write_env(rev.env, {"ASSISTANT_REVIEW_MODE": "1"})
+    site = m.create("site-copy")
+    write_env(site.env, {"ASSISTANT_SITE_ONLY": "1"})
+    import argparse
+    parser = argparse.ArgumentParser(prog="assistant")
+    sub = parser.add_subparsers(dest="cmd")
+    isub = sub.add_parser("instance").add_subparsers(dest="icmd")
+    ci = isub.add_parser("cli")
+    ci.add_argument("name")
+    ci.add_argument("action")
+    ci.add_argument("cli")
+    ci.add_argument("--with-login", action="store_true")
+    ci.add_argument("--yes", action="store_true")
+    args = parser.parse_args(["instance", "cli", "review-copy", "download", "claude", "--yes"])
+    assert run_command(args, manager=m) == 1 and any("cannot manage subscription CLIs" in msg for msg in msgs)
+    msgs.clear()
+    args_site = parser.parse_args(["instance", "cli", "site-copy", "download", "claude", "--yes"])
+    assert run_command(args_site, manager=m) == 1 and any("cannot manage subscription CLIs" in msg for msg in msgs)
+
+
+def test_instance_cli_waits_for_a_running_update(tmp_path):
+    from assistant.manage import run_command
+    from assistant.updates import UpdateLock
+    from test_updates import World, world_popen
+    (tmp_path / "compose.yml").write_text("services: {}\n")
+    (tmp_path / ".env").write_text("BROWSER=chrome\nASSISTANT_TOKEN=owner-token-owner-token-1234\n")
+    w = World(tmp_path)
+    msgs = []
+    m = Instances(tmp_path, run=w, port_free=lambda p: True, out=msgs.append)
+    m.popen = world_popen(w)
+    m.create("alice")
+    lock = UpdateLock(m, host="other")
+    lock.acquire()
+    try:
+        import argparse
+        parser = argparse.ArgumentParser(prog="assistant")
+        sub = parser.add_subparsers(dest="cmd")
+        isub = sub.add_parser("instance").add_subparsers(dest="icmd")
+        ci = isub.add_parser("cli")
+        ci.add_argument("name")
+        ci.add_argument("action")
+        ci.add_argument("cli")
+        ci.add_argument("--with-login", action="store_true")
+        ci.add_argument("--yes", action="store_true")
+        args = parser.parse_args(["instance", "cli", "alice", "download", "claude", "--yes"])
+        assert run_command(args, manager=m) == 1 and any("another update" in msg for msg in msgs)
+    finally:
+        lock.release()
+
+
+def test_instance_cli_remove_with_login_option(tmp_path):
+    from assistant.manage import run_command
+    from test_updates import World, world_popen
+    (tmp_path / "compose.yml").write_text("services: {}\n")
+    (tmp_path / ".env").write_text("BROWSER=chrome\nASSISTANT_TOKEN=owner-token-owner-token-1234\n")
+    w = World(tmp_path)
+    msgs = []
+    m = Instances(tmp_path, run=w, port_free=lambda p: True, out=msgs.append)
+    m.popen = world_popen(w)
+    inst = m.create("alice")
+    write_env(inst.env, {"COMPOSE_PROFILES": "claude"})
+    w.containers[("assistant-u-alice", "server")] = {"image": "sha256:server", "running": True}
+    w.containers[("assistant-u-alice", "claude-cli")] = {"image": "sha256:claude", "running": True}
+    import argparse
+    parser = argparse.ArgumentParser(prog="assistant")
+    sub = parser.add_subparsers(dest="cmd")
+    isub = sub.add_parser("instance").add_subparsers(dest="icmd")
+    ci = isub.add_parser("cli")
+    ci.add_argument("name")
+    ci.add_argument("action")
+    ci.add_argument("cli")
+    ci.add_argument("--with-login", action="store_true")
+    ci.add_argument("--yes", action="store_true")
+
+    # 1. Without --with-login: prompt says "Its sign-in stays.", volume not removed
+    asked_without = []
+    args_without = parser.parse_args(["instance", "cli", "alice", "remove", "claude"])
+    assert not args_without.with_login
+    assert run_command(args_without, manager=m, ask=lambda p: asked_without.append(p) or "y") == 0
+    assert len(asked_without) == 1 and "Its sign-in stays." in asked_without[0]
+    assert getattr(w, "volumes_removed", []) == []
+
+    # 2. With --with-login: prompt says "Its sign-in is deleted too.", volume is removed
+    write_env(inst.env, {"COMPOSE_PROFILES": "claude"})
+    w.containers[("assistant-u-alice", "claude-cli")] = {"image": "sha256:claude", "running": True}
+    asked_with = []
+    args_with = parser.parse_args(["instance", "cli", "alice", "remove", "claude", "--with-login"])
+    assert args_with.with_login is True
+    assert run_command(args_with, manager=m, ask=lambda p: asked_with.append(p) or "y") == 0
+    assert len(asked_with) == 1 and "Its sign-in is deleted too." in asked_with[0]
+    assert "assistant-u-alice_claude-home" in getattr(w, "volumes_removed", [])
+
+
+
+def test_instance_cli_remove_without_a_terminal_refuses_unless_yes(tmp_path, monkeypatch):
+    import sys
+    from assistant.manage import run_command
+    from test_updates import World, world_popen
+    (tmp_path / "compose.yml").write_text("services: {}\n")
+    (tmp_path / ".env").write_text("BROWSER=chrome\nASSISTANT_TOKEN=owner-token-owner-token-1234\n")
+    w = World(tmp_path)
+    msgs = []
+    m = Instances(tmp_path, run=w, port_free=lambda p: True, out=msgs.append)
+    m.popen = world_popen(w)
+    inst = m.create("alice")
+    write_env(inst.env, {"COMPOSE_PROFILES": "claude"})
+    w.containers[("assistant-u-alice", "server")] = {"image": "sha256:server", "running": True}
+    w.containers[("assistant-u-alice", "claude-cli")] = {"image": "sha256:claude", "running": True}
+    import argparse
+    parser = argparse.ArgumentParser(prog="assistant")
+    sub = parser.add_subparsers(dest="cmd")
+    isub = sub.add_parser("instance").add_subparsers(dest="icmd")
+    ci = isub.add_parser("cli")
+    ci.add_argument("name")
+    ci.add_argument("action")
+    ci.add_argument("cli")
+    ci.add_argument("--with-login", action="store_true")
+    ci.add_argument("--yes", action="store_true")
+
+    class NoTerminal:
+        def isatty(self):
+            return False
+
+    class Terminal:
+        def isatty(self):
+            return True
+
+    def nothing_removed():
+        assert "claude" in read_env(inst.env, "COMPOSE_PROFILES").split(",")
+        assert ("assistant-u-alice", "claude-cli") in w.containers
+        assert getattr(w, "volumes_removed", []) == []
+
+    # no terminal, no --yes: refused before anything is removed (the test does not depend on pytest's stdin)
+    monkeypatch.setattr(sys, "stdin", NoTerminal())
+    for extra in ([], ["--with-login"]):
+        args = parser.parse_args(["instance", "cli", "alice", "remove", "claude", *extra])
+        msgs.clear()
+        assert run_command(args, manager=m, ask=None) == 1
+        assert any("needs a terminal" in msg for msg in msgs)
+        nothing_removed()
+
+    # a terminal, answer "n": nothing is removed
+    monkeypatch.setattr(sys, "stdin", Terminal())
+    asked = []
+
+    def answer_no(prompt):
+        asked.append(prompt)
+        return "n"
+    args = parser.parse_args(["instance", "cli", "alice", "remove", "claude"])
+    assert run_command(args, manager=m, ask=answer_no) == 0
+    assert asked and "Its sign-in stays" in asked[0]
+    nothing_removed()
+
+    # no terminal, with --yes: removed without asking
+    monkeypatch.setattr(sys, "stdin", NoTerminal())
+    args = parser.parse_args(["instance", "cli", "alice", "remove", "claude", "--with-login", "--yes"])
+    assert run_command(args, manager=m, ask=None) == 0
+    assert "claude" not in read_env(inst.env, "COMPOSE_PROFILES").split(",")
+    assert "assistant-u-alice_claude-home" in getattr(w, "volumes_removed", [])
+
+def _work_setup(tmp_path, *, token=None):
+    (tmp_path / "compose.yml").write_text("services: {}\n")
+    (tmp_path / ".env").write_text("BROWSER=chrome\nASSISTANT_TOKEN=owner-token-owner-token-1234\n")
+    from test_updates import World, world_popen
+    w = World(tmp_path)
+    msgs = []
+    m = Instances(tmp_path, run=w, port_free=lambda p: True, out=msgs.append)
+    m.popen = world_popen(w)
+    alice = m.create("alice")
+    if token:
+        write_env(alice.env, {"CLI_RUNNER_TOKEN": token})
+    w.containers[("assistant-u-alice", "server")] = {"image": "sha256:server", "running": True}
+    w.containers[("main", "server")] = {"image": "sha256:server", "running": True}
+    w.server_token["assistant-u-alice"] = bool(token)       # the running server has the token only when the copy has one
+    w.images.pop("assistant-cli-claude:local", None)
+    return w, m, msgs, alice
+
+
+def _download_args(name, *extra):
+    import argparse
+    parser = argparse.ArgumentParser(prog="assistant")
+    sub = parser.add_subparsers(dest="cmd")
+    isub = sub.add_parser("instance").add_subparsers(dest="icmd")
+    ci = isub.add_parser("cli")
+    ci.add_argument("name")
+    ci.add_argument("action")
+    ci.add_argument("cli")
+    ci.add_argument("--with-login", action="store_true")
+    ci.add_argument("--yes", action="store_true")
+    return parser.parse_args(["instance", "cli", name, "download", "claude", *extra])
+
+
+def _work_http(calls, items):
+    def http(url, headers=None, timeout=5.0):
+        calls.append(url)
+        if "/api/server-update/work" in url:
+            return 200, {"items": items}
+        return 404, {}
+    return http
+
+
+def test_instance_cli_download_with_a_restart_lists_the_work_and_asks(tmp_path, monkeypatch):
+    from assistant import updates as upd
+    from assistant.manage import run_command
+    w, m, msgs, alice = _work_setup(tmp_path)
+    items = [
+        {"kind": "chat", "name": "Mom chat", "state": "running", "at": 1700000000, "ref": "c1"},
+        {"kind": "schedule", "name": "Night backup", "state": "starts", "at": 1700003600, "ref": "s1"},
+    ]
+    calls, prompts = [], []
+    real = upd.Updater
+    monkeypatch.setattr(upd, "Updater", lambda mm, **kw: real(mm, http=_work_http(calls, items), **kw))
+
+    def answer_no(prompt):
+        prompts.append(prompt)
+        return "n"
+
+    # an extra copy: the list is shown without names (O5 a)
+    msgs.clear()
+    assert run_command(_download_args("alice"), manager=m, ask=answer_no) == 1
+    text = "\n".join(msgs)
+    assert "chat reply" in text and "automatic run" in text
+    assert "Mom chat" not in text and "Night backup" not in text
+    assert prompts == ["Download anyway? [y/N]: "]
+    assert any("/api/server-update/work" in c for c in calls)
+    assert not any("claude-cli" in c for c in w.build_cmds)            # nothing built
+    assert "claude" not in read_env(alice.env, "COMPOSE_PROFILES").split(",")
+    assert read_env(alice.env, "CLI_RUNNER_TOKEN") == ""                # env unchanged
+
+    # the main copy: names are shown (O5 a); its running server has no token either
+    w.server_token["main"] = False
+    msgs.clear()
+    prompts.clear()
+    assert run_command(_download_args("main"), manager=m, ask=answer_no) == 1
+    text = "\n".join(msgs)
+    assert "Mom chat" in text and "Night backup" in text
+    assert prompts == ["Download anyway? [y/N]: "]
+
+
+def test_instance_cli_download_without_a_restart_never_reads_the_work(tmp_path, monkeypatch):
+    import assistant.updates as upd
+    from assistant.manage import run_command
+    w, m, msgs, alice = _work_setup(tmp_path, token="t" * 40)
+    calls = []
+    real = upd.Updater
+    monkeypatch.setattr(upd, "Updater", lambda mm, **kw: real(mm, http=_work_http(calls, []), **kw))
+
+    def ask_never(prompt):
+        raise AssertionError(f"no question without a restart: {prompt}")
+    assert run_command(_download_args("alice"), manager=m, ask=ask_never) == 0
+    assert not any("/api/server-update/work" in c for c in calls)
+    assert any("claude-cli" in c for c in w.build_cmds)                 # the download went on
+
+
+def test_the_update_gate_texts_are_unchanged_by_default_and_take_the_download_word(tmp_path):
+    from assistant.update_gate import WorkGate
+    from assistant.updates import Updater
+    w, m, msgs, alice = _work_setup(tmp_path)
+    items = [{"kind": "chat", "name": "Mom chat", "state": "running", "at": 1700000000, "ref": "c1"}]
+    calls = []
+    u = Updater(m, http=_work_http(calls, items))
+    prompts = []
+    gate = WorkGate(u, yes=False, ask=lambda p: prompts.append(p) or "n")
+    assert gate.first([m.load("main")], "build") is False
+    assert prompts == ["Update anyway? [y/N]: "]
+    assert any("has work that the update's restart would cut:" in x for x in msgs)
+    assert any("Run the update again when the work is done" in x for x in msgs)
+
+    msgs.clear()
+    prompts.clear()
+    gate = WorkGate(u, yes=False, ask=lambda p: prompts.append(p) or "n", what="download")
+    assert gate.ask_once([m.load("main")], 0.0) is False
+    assert prompts == ["Download anyway? [y/N]: "]
+    assert any("has work that the download's restart would cut:" in x for x in msgs)
+    assert not any("update" in x for x in msgs if "Mom" not in x)
+
+
+def test_terminal_download_gate_with_yes_goes_on_without_asking(tmp_path, monkeypatch):
+    from assistant import updates as upd
+    from assistant.manage import run_command
+    w, m, msgs, alice = _work_setup(tmp_path)
+    items = [{"kind": "chat", "name": "Mom chat", "state": "running", "at": 1700000000, "ref": "c1"}]
+    real = upd.Updater
+    monkeypatch.setattr(upd, "Updater", lambda mm, **kw: real(mm, http=_work_http([], items), **kw))
+
+    def ask_never(prompt):
+        raise AssertionError(f"--yes does not ask: {prompt}")
+    assert run_command(_download_args("alice", "--yes"), manager=m, ask=ask_never) == 0
+    assert "Going on (--yes)." in msgs
+    assert any("claude-cli" in c for c in w.build_cmds)
+
+
+def test_terminal_download_gate_answer_y_goes_on(tmp_path, monkeypatch):
+    from assistant import updates as upd
+    from assistant.manage import run_command
+    w, m, msgs, alice = _work_setup(tmp_path)
+    items = [{"kind": "chat", "name": "Mom chat", "state": "running", "at": 1700000000, "ref": "c1"}]
+    real = upd.Updater
+    monkeypatch.setattr(upd, "Updater", lambda mm, **kw: real(mm, http=_work_http([], items), **kw))
+    prompts = []
+
+    def answer_y(prompt):
+        prompts.append(prompt)
+        return "y"
+    assert run_command(_download_args("alice"), manager=m, ask=answer_y) == 0
+    assert prompts == ["Download anyway? [y/N]: "]
+    assert "claude" in read_env(alice.env, "COMPOSE_PROFILES").split(",")
+    assert any("claude-cli" in c for c in w.build_cmds)
+
+
+def test_terminal_download_on_a_stopped_copy_never_asks(tmp_path, monkeypatch):
+    from assistant import updates as upd
+    from assistant.manage import run_command
+    w, m, msgs, alice = _work_setup(tmp_path)
+    w.containers[("assistant-u-alice", "server")]["running"] = False     # no running server: no restart, no question
+    calls = []
+    real = upd.Updater
+    monkeypatch.setattr(upd, "Updater", lambda mm, **kw: real(mm, http=_work_http(calls, []), **kw))
+
+    def ask_never(prompt):
+        raise AssertionError(f"a stopped copy is not asked about: {prompt}")
+    assert run_command(_download_args("alice"), manager=m, ask=ask_never) == 0
+    assert not any("/api/server-update/work" in c for c in calls)
+    assert "claude" in read_env(alice.env, "COMPOSE_PROFILES").split(",")
+
+
+
+# ------------------------------------------- review 4 (card 1): in the terminal too, a docker lookup that failed is not an answer
+def _broken_world(tmp_path, monkeypatch, broken):
+    """_work_setup's running copy alice (its server has the token), with one lookup failing as docker does when it cannot answer."""
+    from test_updates import World
+    w, m, msgs, alice = _work_setup(tmp_path, token="t" * 40)
+    real = World.__call__
+
+    def call(self, cmd, **kw):
+        if broken(cmd):
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="Cannot connect to the Docker daemon")
+        return real(self, cmd, **kw)
+    monkeypatch.setattr(World, "__call__", call)
+    return w, m, msgs, alice
+
+
+def _nothing_changed(w, alice):
+    assert "claude" not in read_env(alice.env, "COMPOSE_PROFILES").split(",")
+    assert not any("claude-cli" in c for c in w.build_cmds)
+    assert ("assistant-u-alice", "claude-cli") not in w.containers
+
+
+@pytest.mark.parametrize("what,broken", [
+    ("running", lambda cmd: "ps" in cmd and "--status" in cmd),
+    ("server", lambda cmd: "ps" in cmd and "-q" in cmd and "-a" not in cmd and cmd[-1] == "server"),
+    ("token", lambda cmd: cmd[:2] == ["docker", "inspect"] and any("CLI_RUNNER_TOKEN" in c for c in cmd)),
+    ("image", lambda cmd: cmd[:3] in (["docker", "image", "ls"], ["docker", "image", "inspect"]) and
+     any("assistant-cli-claude:local" in c for c in cmd) and "{{.Size}}" not in cmd),
+])
+def test_terminal_download_stops_with_nothing_changed_when_a_lookup_fails(tmp_path, monkeypatch, what, broken):
+    from assistant.manage import run_command
+    w, m, msgs, alice = _broken_world(tmp_path, monkeypatch, broken)
+    assert run_command(_download_args("alice", "--yes"), manager=m) == 1
+    assert any(x.startswith("error: could not read") for x in msgs), msgs
+    _nothing_changed(w, alice)
+
+
+def test_terminal_download_on_a_stopped_copy_writes_the_runner_token_for_its_start(tmp_path):
+    # the stopped copy's server and sidecar read CLI_RUNNER_TOKEN when the copy starts: the download writes it with the profile
+    from assistant.manage import run_command
+    w, m, msgs, alice = _work_setup(tmp_path)
+    w.containers[("assistant-u-alice", "server")]["running"] = False
+    assert read_env(alice.env, "CLI_RUNNER_TOKEN") == ""
+    assert run_command(_download_args("alice"), manager=m, ask=lambda p: "n") == 0
+    assert read_env(alice.env, "CLI_RUNNER_TOKEN") != ""
+    assert "claude" in read_env(alice.env, "COMPOSE_PROFILES").split(",")
+
+
+def test_terminal_remove_stops_with_nothing_changed_when_a_lookup_fails(tmp_path, monkeypatch):
+    from assistant.manage import run_command
+    import argparse
+    w, m, msgs, alice = _broken_world(tmp_path, monkeypatch, lambda cmd: "ps" in cmd and "--status" in cmd)
+    write_env(alice.env, {"COMPOSE_PROFILES": "claude"})
+    w.containers[("assistant-u-alice", "claude-cli")] = {"image": "sha256:cli", "running": True}
+    args = _download_args("alice", "--yes")
+    args.action = "remove"
+    assert run_command(args, manager=m) == 1
+    assert any(x.startswith("error: could not read which containers of alice run") for x in msgs), msgs
+    assert ("assistant-u-alice", "claude-cli") in w.containers
+    assert "claude" in read_env(alice.env, "COMPOSE_PROFILES").split(",")

@@ -299,7 +299,7 @@ def test_create_makes_a_recommended_review_copy_and_only_prints_the_address_step
     monkeypatch.setattr(connect, "_post", lambda *a, **k: pytest.fail("the address service must not be asked"))
     assert review_cli.run_command(ns("create", "apple", no_start=False, address=False), m) == 0
     env = m.env_path("review-apple")
-    assert read_env(env, "ASSISTANT_REVIEW_MODE") == "1" and read_env(env, "ASSISTANT_UNOFFICIAL_PROVIDERS") == "0"
+    assert read_env(env, "ASSISTANT_REVIEW_MODE") == "1"
     assert read_env(env, "SERVER_MEMORY")                                    # the recommended size
     assert any("up" in c for c in run.calls)                                 # started
     text = "\n".join(out)
@@ -418,12 +418,8 @@ def test_reset_stops_wipes_in_a_one_off_container_and_starts_again(tmp_path):
     assert not any("--volumes" in c for c in joined)                         # the state volume (codes, devices, keys) stays
 
 
-def test_delete_goes_through_instance_delete_and_enable_oauth_is_refused(tmp_path):
-    from assistant.manage import _oauth
+def test_delete_goes_through_instance_delete(tmp_path):
     m, run, out = make(tmp_path)
     review_cli.run_command(ns("create", "apple", no_start=True, address=False), m)
-    with pytest.raises(InstanceError, match="review copy"):
-        _oauth(m, "review-apple", on=True)
-    assert read_env(m.env_path("review-apple"), "ASSISTANT_UNOFFICIAL_PROVIDERS") == "0"
     assert review_cli.run_command(ns("delete", "apple", yes=True), m) == 0
     assert "review-apple" not in m.names() and any("down" in c and "--volumes" in c for c in run.calls)

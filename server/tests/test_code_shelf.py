@@ -96,6 +96,9 @@ async def test_email_read_and_list_show_a_handle_not_the_code():
         async def list(self, *a):
             return [{"uid": 5, "unread": True, "date": "d", "from": "Example <no-reply@example.com>", "subject": "Your code is\n482913"}]
 
+        async def look(self, account="", folder="INBOX", query="", limit=10, unread=False):   # email_list asks look() (2026-11-25)
+            return {"rows": await self.list(), "folder": folder, "total": 1, "account": "a", "address": ""}
+
         async def read(self, account, uid, folder):
             return {"from": "Example <no-reply@example.com>", "to": "me@x.com", "cc": "", "date": "d", "subject": "Sign in",
                     "attachments": [], "text": "Hello,\nyour code:\n482913\nBye"}
@@ -207,6 +210,9 @@ async def test_email_list_is_one_judge_call_for_all_subjects():
         async def list(self, *a):
             return [{"uid": i, "unread": False, "date": "d", "from": f"s{i}@example.com", "subject": s}
                     for i, s in enumerate(["Code 482913", "Total: 15000 KRW", "Invoice INV-2026"])]
+
+        async def look(self, account="", folder="INBOX", query="", limit=10, unread=False):   # email_list asks look() (2026-11-25)
+            return {"rows": await self.list(), "folder": folder, "total": 3, "account": "a", "address": ""}
 
     lst = await {t.name: t for t in mail_tools(M())}["email_list"].handler({"account": "a"})
     assert model.calls == 1 and "482913" not in lst and "15000 KRW" in lst and "INV-2026" in lst

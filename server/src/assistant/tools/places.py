@@ -116,4 +116,4 @@ def places_tool(weather: Any, *, clock: Any = time.time) -> Tool:
             "limit": {"type": "integer", "description": f"default 8, max {MAX_LIMIT}"},
             "reason": {"type": "string", "description": "a few words for the location card, in the user's language"}},
          "required": ["query"]},
-        run, untrusted=True, source="web", read_only=True)
+        run, untrusted=True, source="web", read_only=True, fetches=True)

@@ -30,6 +30,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from .deliverables import Deliverables, LibraryFileError
+from .microsoft_accounts import MicrosoftAccounts, is_item
 from .home import CORE, SIDE_FILES, TEMPLATES, Home, HomeError
 
 log = logging.getLogger(__name__)
@@ -262,6 +263,8 @@ class DataControls:
             if self.sign_out_one is not None:
                 self.sign_out_one(name)
             if self.store.delete_credential(name):
+                if is_item(name):   # a Microsoft account leaves its own state behind (microsoft_accounts.py)
+                    MicrosoftAccounts(self.store).forget_state(name)
                 n += 1
         return n
 

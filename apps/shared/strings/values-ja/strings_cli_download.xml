@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ja text for strings_cli_download.xml (generated from values/strings_cli_download.xml by tools/strings_sync.py; edit freely, keep the names) -->
+<resources>
+    <string name="cli_download_title">%1$sをダウンロードしますか？</string>
+    <string name="cli_download_body">Keloサーバーに%1$sをダウンロードします。ダウンロード完了後に一度ログインすれば使用できます。</string>
+    <string name="cli_download_last_size">このサーバーでの前回のサイズ: %1$s</string>
+    <string name="cli_download_last_time">前回かかった時間: %1$s</string>
+    <plurals name="cli_download_minutes">
+        <item quantity="other">%d分</item>
+    </plurals>
+    <string name="cli_download_yes">ダウンロード</string>
+    <string name="cli_download_button">ダウンロード</string>
+    <string name="cli_download_step_preparing">準備中…</string>
+    <string name="cli_download_step_building">ダウンロード中…</string>
+    <string name="cli_download_step_starting">起動中…</string>
+    <string name="cli_download_elapsed">ここまで %1$s</string>
+    <string name="cli_download_cancel">ダウンロードをキャンセル</string>
+    <string name="cli_download_retry">もう一度試す</string>
+    <string name="cli_download_failed">ダウンロードが完了しませんでした。</string>
+    <string name="cli_download_cancel_late">ダウンロードはすでに完了していたため、キャンセルされませんでした。</string>
+    <string name="cli_download_delete">ダウンロードしたデータを削除</string>
+    <string name="cli_download_removing">削除中…</string>
+    <string name="cli_download_delete_confirm">Keloサーバーから%1$sを削除しますか？</string>
+    <string name="cli_download_delete_login">ログイン情報も削除</string>
+    <string name="cli_download_delete_login_kept">ログイン情報は保持されるため、再度ダウンロードすればすぐに使えます。</string>
+    <string name="cli_download_delete_login_gone">再度ダウンロードした後に再ログインが必要です。</string>
+    <string name="cli_download_delete_main">現在メインモデルです。先に別のメインモデルを選択してください。</string>
+    <string name="cli_download_restart_note">この内容のダウンロードが終わると、Kelo サーバーが一度再起動します。チャットとデータはそのまま残ります。</string>
+    <string name="cli_download_work_title">今実行中のものは、再起動で止まります:</string>
+    <string name="cli_download_work_after">その後、バックグラウンドの作業と自動実行は自動で再開し、チャットの返信には「続ける」ボタンが付き、開いたままの承認依頼は改めて確認されます。</string>
+    <string name="cli_download_work_unknown">今サーバーで何が動いているかを読み取れませんでした。</string>
+    <string name="cli_download_work_chat">チャットの返信</string>
+    <string name="cli_download_work_schedule">自動実行</string>
+    <string name="cli_download_work_background">バックグラウンドタスク</string>
+    <string name="cli_download_work_job">バックグラウンドのジョブ</string>
+    <string name="cli_download_work_approval">承認カード</string>
+    <string name="cli_download_work_payment">支払い</string>
+    <string name="cli_download_work_running">%1$s から実行中</string>
+    <string name="cli_download_work_waiting">%1$s から確認待ち</string>
+    <string name="cli_download_work_starts">%1$s に開始</string>
+    <string name="cli_download_yes_anyway">それでもダウンロード</string>
+    <string name="cli_download_step_restarting">Kelo サーバーを再起動しています…</string>
+</resources>

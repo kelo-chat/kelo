@@ -156,7 +156,12 @@ data class MailProviders(
     @SerialName("google_web") val googleWeb: Boolean = false,
 )
 
-/** GET /api/oauth/providers items: a service connected by a code typed on its own page (OAuth device flow). */
+/**
+ * GET /api/oauth/providers items: a service connected by a code typed on its own page (OAuth device flow). [multi]: the service can
+ * hold several accounts (Microsoft); [accounts]: every connected one, the first first. A server from before several accounts sends
+ * neither ([multi] false, [accounts] empty) and the panel is the one-account panel; [item], [account] and [grantedScope] always
+ * describe the first account.
+ */
 @Serializable
 data class OAuthProvider(
     val id: String,
@@ -171,12 +176,31 @@ data class OAuthProvider(
     val scopes: List<OAuthScope> = emptyList(),
     /** The permission choice the stored connection was made with ("" = not connected or not known). */
     @SerialName("granted_scope") val grantedScope: String = "",
+    val multi: Boolean = false,
+    val accounts: List<OAuthAccount> = emptyList(),
+)
+
+/**
+ * One connected account of a service with several (GET /api/oauth/providers "accounts"). It is shown by its [address]; [item] is the
+ * vault item a disconnect or a reconnect names (never shown); [problem]: the service refused its token, so it needs signing in again.
+ */
+@Serializable
+data class OAuthAccount(
+    val item: String = "",
+    val name: String = "",
+    val address: String = "",
+    @SerialName("granted_scope") val grantedScope: String = "",
+    val problem: Boolean = false,
 )
 
 @Serializable
 data class OAuthScope(val id: String, val label: String = "", val detail: String = "")
 
-/** A device-flow attempt. [status]: "pending", "connected", "denied", "expired", "error" or "cancelled". */
+/**
+ * A device-flow attempt. [status]: "pending", "connected", "denied", "expired", "error" or "cancelled". When it ended "connected" on a
+ * server with several accounts: [item] is the vault item written, [added] whether it is a new account, and [otherAccount] whether the
+ * sign-in was another account than the one being reconnected. An older server sends none of the three.
+ */
 @Serializable
 data class OAuthFlow(
     val id: String,
@@ -187,6 +211,9 @@ data class OAuthFlow(
     @SerialName("user_code") val userCode: String = "",
     @SerialName("verification_uri") val verificationUri: String = "",
     @SerialName("expires_in") val expiresIn: Int = 0,
+    val item: String = "",
+    val added: Boolean = false,
+    @SerialName("other_account") val otherAccount: Boolean = false,
 ) {
     val pending: Boolean get() = status == "pending"
 }
@@ -246,8 +273,10 @@ object ConnectorCalls {
     suspend fun saveClientId(api: KeloApi, id: String, clientId: String): OAuthProvider =
         api.put("/api/oauth/${KeloApi.segment(id)}/client", buildJsonObject { put("client_id", clientId) })
 
-    suspend fun startFlow(api: KeloApi, id: String, scope: String): OAuthFlow =
-        api.post("/api/oauth/${KeloApi.segment(id)}/start", buildJsonObject { put("scope", scope) })
+    /** [item]: the account being signed in again (a service with several accounts); "" adds one, or connects the first. It is sent only
+     *  when set, so every other start sends the same body as before. */
+    suspend fun startFlow(api: KeloApi, id: String, scope: String, item: String = ""): OAuthFlow =
+        api.post("/api/oauth/${KeloApi.segment(id)}/start", buildJsonObject { put("scope", scope); if (item.isNotEmpty()) put("item", item) })
 
     suspend fun flow(api: KeloApi, flowId: String): OAuthFlow = api.get("/api/oauth/flows/${KeloApi.segment(flowId)}")
 

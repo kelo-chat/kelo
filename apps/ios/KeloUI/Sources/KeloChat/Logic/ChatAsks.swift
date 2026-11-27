@@ -114,6 +114,12 @@ public enum ChatAsks {
         return allowEnd(a, rememberSite: rememberSite, rememberSchedule: rememberSchedule, rememberRecipient: rememberRecipient)
     }
 
+    /// The site a question was about, for the folded line; nil when the server sent none (an older server, a grouped card).
+    public static func endedSite(_ a: PendingApproval) -> String? {
+        let site = a.site.trimmingCharacters(in: .whitespacesAndNewlines)
+        return site.isEmpty ? nil : site
+    }
+
     /// How an allow ended: remembered for the site or the scheduled job only when the card offered it.
     public static func allowEnd(_ a: PendingApproval, rememberSite: Bool, rememberSchedule: Bool, rememberRecipient: Bool = false) -> AskEnd {
         if rememberRecipient && RecipientRules.canAlways(a.event.offers) { return .alwaysRecipient }

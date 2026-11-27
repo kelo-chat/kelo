@@ -9,12 +9,14 @@ import subprocess
 import sys
 import tarfile
 import time
+from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
 
 from assistant.cli import read_env, write_env
 from assistant.instances import IMAGE_VARS, Instances
+from assistant.setup_files import layout
 from assistant.store import Store, schema_fingerprint
 from assistant import updates
 from assistant.updates import HELPER, Updater, run_command
@@ -22,6 +24,11 @@ from assistant.updates import HELPER, Updater, run_command
 VAR_OF = {svc: var for var, (_, svcs) in IMAGE_VARS.items() for svc in svcs}
 OLD = {"KELO_IMAGE": "sha256:old-server", "KELO_WORKROOM_IMAGE": "sha256:old-workroom",
        "KELO_CLI_CLAUDE_IMAGE": "sha256:old-claude", "KELO_CLI_AGY_IMAGE": "sha256:old-agy"}
+
+
+def profile_of(cmd):
+    """The --profile an compose command runs with (a sidecar service starts only with its own profile here), or None."""
+    return cmd[cmd.index("--profile") + 1] if "--profile" in cmd else None
 
 
 class World:
@@ -55,6 +62,9 @@ class World:
         self.work_code = {}                     # project -> HTTP code of that route (default 200)
         self.work_urls = []                     # every work URL asked, in order
         self.after_build = None                 # called once after a successful compose build (work that starts during a build)
+        self.server_token = {}                  # project -> whether its running server has CLI_RUNNER_TOKEN (default True; `up` of server sets it)
+        self.stuck = set()                      # services that do not start (their container runs nothing)
+        self.missing_volumes = set()            # `docker volume inspect` answers "no such volume" for these names
 
     # -------------------------------------------------------------- helpers
     def resolve(self, ref):
@@ -85,7 +95,10 @@ class World:
     # -------------------------------------------------------------- docker
     def __call__(self, cmd, cwd=None, capture_output=False, text=False, env=None, check=False, **kw):
         env = env or {}
-        if cmd[:2] == ["docker", "compose"]:
+        if cmd[:2] == ["docker", "inspect"] and any("CLI_RUNNER_TOKEN" in c for c in cmd):
+            project = cmd[-1].partition("|")[0]
+            r = self.ok("set\n" if self.server_token.get(project, True) else "")
+        elif cmd[:2] == ["docker", "compose"]:
             r = self.compose(cmd, env)
         elif cmd[:3] == ["docker", "image", "inspect"] and "{{.Size}}" in cmd:
             iid = self.resolve(cmd[-1])
@@ -130,9 +143,29 @@ class World:
             assert "label=chat.kelo.image" in cmd and "dangling=true" in cmd   # only Kelo's own unused images, never the owner's others
             self.log.append(("prune",))
             r = self.ok()
+        elif cmd[:2] == ["docker", "inspect"] and len(cmd) > 3 and "Destination" in cmd[3]:
+            cid = cmd[-1]
+            if "|" in cid:
+                proj, svc = cid.split("|")
+                cli = svc.split("-")[0]
+                return self.ok(f"{proj}_{cli}-home\n")
+            return self.ok("")
+        elif cmd[:3] == ["docker", "volume", "rm"]:
+            assert "-f" not in cmd and "--force" not in cmd
+            self.volumes_removed = getattr(self, "volumes_removed", []) + cmd[3:]
+            return self.ok()
+        elif cmd[:3] == ["docker", "volume", "ls"]:
+            filters = [cmd[i + 1] for i, x in enumerate(cmd) if x == "--filter"]
+            vol = next((f.split("=", 2)[2] for f in filters if f.startswith("label=com.docker.compose.volume=")), None)
+            proj = next((f.split("=", 2)[2] for f in filters if f.startswith("label=com.docker.compose.project=")), None)
+            if vol and proj:
+                return self.ok(f"{proj}_{vol}\n")
+            return self.ok("")
         elif cmd[:2] == ["docker", "inspect"]:
             c = self.containers.get(tuple(cmd[-1].split("|")))
             r = self.ok(c["image"] if c else "", 0 if c else 1)
+        elif cmd[:3] == ["docker", "volume", "inspect"]:
+            r = self.ok(rc=1 if cmd[-1] in self.missing_volumes else 0)
         elif cmd[:3] == ["docker", "system", "df"]:
             r = self.ok("Images\t40GB\t12GB (30%)\nBuild Cache\t18GB\t18GB\nLocal Volumes\t9GB\t0B (0%)")
         else:
@@ -167,6 +200,9 @@ class World:
         if verb == "ps" and "--status" in rest:
             return self.ok("\n".join(s for s, c in mine.items() if c["running"]))
         if verb == "ps":
+            if "-q" in rest and "-a" not in rest:            # running containers only (compose ps -q)
+                running = rest[-1] in mine and mine[rest[-1]]["running"]
+                return self.ok(f"{project}|{rest[-1]}\n" if running else "")
             return self.ok(f"{project}|{rest[-1]}" if rest[-1] in mine else "")
         if verb in ("exec", "run"):
             image = mine["server"]["image"] if verb == "exec" else self.resolve(env["KELO_IMAGE"])
@@ -189,17 +225,36 @@ class World:
             if self.after_build is not None:
                 self.after_build()
             return self.ok()
+        if verb == "config":                    # the project's name, as `docker compose config --format json` gives it
+            return self.ok(json.dumps({"name": project}))
         if verb == "up":
             self.log.append(("up", project))
             if self.fail_up:
                 return self.ok(rc=1)
             only = [s for s in rest[2:] if not s.startswith("-")]
+            if "server" in only:                             # a recreated server reads the copy's env file now
+                self.server_token[project] = True
+            defined = layout((self.root / "compose.yml").read_text()).services if (self.root / "compose.yml").is_file() else {}
+            if "--remove-orphans" in rest:      # containers of services the file no longer defines go (their volumes stay)
+                self.log.append(("remove-orphans", project))
+                for svc in [s for s in mine if s not in defined]:
+                    del self.containers[(project, svc)]
+                mine = {s: c for (p, s), c in self.containers.items() if p == project}
+            for svc, profiled in defined.items():   # a service the file defines (and runs without a profile) and has no container is created
+                if profiled or svc in mine or (only and svc not in only) or svc not in VAR_OF:
+                    continue
+                self.containers[(project, svc)] = {"image": self.resolve(env[VAR_OF[svc]]), "running": False}
+            mine = {s: c for (p, s), c in self.containers.items() if p == project}
             for svc in (only or [s for s in mine]):
                 if svc not in mine:
+                    if svc in ("claude-cli", "agy-cli") and profile_of(cmd) == svc.split("-")[0]:   # a sidecar starts with its profile
+                        var = VAR_OF.get(svc)
+                        iid = self.resolve(env.get(var, "")) if var else None
+                        self.containers[(project, svc)] = {"image": iid or "sha256:cli", "running": True}
                     continue
                 iid = self.resolve(env[VAR_OF[svc]])
                 assert iid, f"missing image {env[VAR_OF[svc]]}"
-                mine[svc].update(image=iid, running=True)
+                mine[svc].update(image=iid, running=svc not in self.stuck)
                 if svc == "server" and iid in self.migrates:
                     self.volume(project)["schema"] = "s2"
                     self.volume(project)["data"] = "v2"
@@ -213,6 +268,13 @@ class World:
             for svc in rest[1:] or list(mine):
                 mine[svc]["running"] = False
             return self.ok()
+        if verb == "rm":
+            for svc in rest[1:]:
+                if not svc.startswith("-"):
+                    self.containers.pop((project, svc), None)
+            return self.ok()
+        if verb == "config" and "--format" in rest:           # `compose config --format json`: the project's name
+            return self.ok(json.dumps({"name": project, "services": {}}))
         raise AssertionError(f"unexpected compose {rest}")
 
     def helper(self, project, args, image):
@@ -267,6 +329,31 @@ class World:
             code = self.work_code.get(project, 200)
             return code, ({"items": list(self.work.get(project, [])), "within": 0} if code == 200 else {})
         return 200, {}
+
+
+class SetupSource:
+    """A release source whose incoming updater image holds `new_text` as its compose.yml: what RegistrySource.prepare plans
+    (updater_service.py). No image is pulled here, so the copies' images stay the ones the test sets up."""
+
+    builds = False
+
+    def __init__(self, new_text):
+        self.new_text, self.setup_plan = new_text, None
+
+    def needed(self, u, insts):
+        return []
+
+    def prepare(self, u, insts, clis):
+        from assistant import setup_files
+        known = setup_files.known_fingerprints(Path(__file__).resolve().parents[2] / "releases" / "compose-hashes.json")
+        self.setup_plan = setup_files.plan((u.m.root / "compose.yml").read_text(), self.new_text, known)
+
+    def finish(self, u):
+        return None
+
+
+def setup_fixture(name):
+    return (Path(__file__).parent / "fixtures" / "compose" / name).read_text(encoding="utf-8")
 
 
 class Clock:
@@ -537,8 +624,10 @@ def test_rollback_can_go_to_the_earlier_point_and_backups_lists_both(tmp_path):
     msgs.clear()
     assert u.list_backups("alice") == 0
     text = "\n".join(msgs)
-    assert f"assistant rollback alice --to {earlier['id']}" in text and "<- earlier rollback point" in text
-    assert msgs[-1].startswith("Rollback point:")
+    # held at the earlier point: that point, in use, is the offer; the newer one stays reachable with --to (follow-up 1)
+    assert f"assistant rollback alice --to {newest['id']}" in text and "<- newer rollback point" in text
+    assert "Newer rollback point:" in text and msgs[-1].startswith("Rollback point:")
+    assert [p["id"] for p in u.targets(inst)] == [earlier["id"]]
 
 
 def test_rollback_to_is_on_the_command_line(monkeypatch):
@@ -705,7 +794,7 @@ def test_every_extra_copy_shares_one_build_and_a_later_failure_keeps_the_good_on
 def test_cli_only_update_rebuilds_just_that_sidecar_and_refuses_one_that_is_off(tmp_path):
     m, u, w, msgs = make(tmp_path)
     w.add_copy(m, "main", clis=("claude",))
-    with pytest.raises(Exception, match="not enabled"):
+    with pytest.raises(Exception, match="has no agy container yet: download it in the app"):
         u.update(["main"], clis=["agy"])
     assert u.update(["main"], clis=["claude"]) == 0
     assert [e[1] for e in w.log if e[0] == "build"] == ["claude-cli"]
@@ -937,6 +1026,75 @@ def test_every_kelo_image_carries_the_cleanup_label_on_a_line_of_its_own():
         assert all(ln == 'LABEL chat.kelo.image="1"' for ln in labels), (name, labels)
 
 
+def test_an_update_that_raises_the_setup_level_upgrades_compose_with_the_images(tmp_path):
+    m, u, w, msgs = make(tmp_path)
+    old = setup_fixture("kelo-server-0.10.2.yml")
+    (tmp_path / "compose.yml").write_text(old)
+    inst = w.add_copy(m, "main")
+    u.source = SetupSource(setup_fixture("kelo-server-0.10.8.yml"))
+    assert u.update(["main"]) == 0 and u.result["outcome"] == "done"
+    point = u.point(inst)
+    assert point["setup"]["fingerprint"] == "a12b2b135aed17057121e6fda3317966802a27cd290f3d5927af5490b7710279"
+    assert (tmp_path / "compose.yml").read_text() == setup_fixture("kelo-server-0.10.8.yml")
+    assert ("main", "voice") in [(p, s) for (p, s), c in w.containers.items() if c["running"]]
+    assert ("main", "work-browser") in [(p, s) for (p, s), c in w.containers.items() if c["running"]]
+    import json as _json
+    assert _json.loads((tmp_path / "instances" / ".setup" / "setup.json").read_text())["state"] == "done"
+    assert point["setup"]["file"].startswith("compose-") and (tmp_path / "instances" / ".setup" / point["setup"]["file"]).is_file()
+
+
+def test_a_failed_setup_upgrade_rolls_back_compose_and_images_of_every_copy(tmp_path):
+    m, u, w, msgs = make(tmp_path)
+    old = setup_fixture("kelo-server-0.10.2.yml")
+    (tmp_path / "compose.yml").write_text(old)
+    w.add_copy(m, "main")
+    w.add_copy(m, "rev")
+    before = {k: dict(v) for k, v in w.containers.items()}
+    w.stuck.add("voice")                                      # the new voice container never runs
+    u.source = SetupSource(setup_fixture("kelo-server-0.10.8.yml"))
+    assert u.update(["main", "rev"]) == 1
+    assert u.result["outcome"] == "rolled_back"
+    assert (tmp_path / "compose.yml").read_bytes() == old.encode()
+    assert ("remove-orphans", "main") in w.log
+    for key, c in before.items():
+        assert w.containers[key]["image"] == c["image"], key   # both copies run the images they ran before
+    import json as _json
+    assert _json.loads((tmp_path / "instances" / ".setup" / "setup.json").read_text())["state"] == "rolled_back"
+
+
+def test_an_unknown_compose_refuses_before_anything_changes(tmp_path):
+    m, u, w, msgs = make(tmp_path)
+    old = setup_fixture("kelo-server-0.10.2.yml") + "x-kelotest: 1\n"     # someone edited the file by hand
+    (tmp_path / "compose.yml").write_text(old)
+    w.add_copy(m, "main")
+    u.source = SetupSource(setup_fixture("kelo-server-0.10.8.yml"))
+    assert u.update(["main"]) == 1 and u.result["outcome"] == "failed"
+    assert "changed by hand" in u.result["problem"]
+    assert "up" not in steps(w)                               # no copy was restarted
+    assert (tmp_path / "compose.yml").read_text() == old
+
+
+def test_services_are_only_those_the_setup_defines(tmp_path):
+    m, u, w, msgs = make(tmp_path)
+    base = "services:\n" + "".join(f"  {s}:\n    image: x\n" for s in ("server", "workroom", "vpn", "browser", "egress"))
+    (tmp_path / "compose.yml").write_text(base)
+    main = m.load("main")
+    assert u.services(main) == ["server", "workroom", "vpn", "browser", "egress"]
+    (tmp_path / "compose.yml").write_text(base + "  voice:\n    image: x\n")
+    assert "voice" in u.services(main)
+
+
+def test_an_update_on_a_level_2_setup_does_not_wait_for_voice(tmp_path):
+    from pathlib import Path
+    m, u, w, msgs = make(tmp_path)
+    fixture = Path(__file__).parent / "fixtures" / "compose" / "kelo-server-0.10.2.yml"
+    (tmp_path / "compose.yml").write_text(fixture.read_text(encoding="utf-8"))
+    w.add_copy(m, "main")
+    w.containers.pop(("main", "voice"), None)                # a level-2 setup has no voice container
+    assert u.update(["main"]) == 0 and u.result["outcome"] == "done"
+    assert not any("voice" in line for line in msgs if "not running" in line)
+
+
 def test_a_site_only_copy_is_healthy_with_only_the_server(tmp_path):
     """A site-only copy has no browser, work room or CLI containers to wait for: its health needs the server only, and the image
     it is held to is the server's (the browser and the rest are not started, so an update does not wait for them)."""
@@ -1088,10 +1246,12 @@ def test_j_the_build_context_leaves_out_the_app_sources():
     """2026-11-20: every build sent 1.62 GB of context, mostly apps/, which the classic builder unpacks on the Docker disk."""
     from pathlib import Path
 
+    from public_tree import left_out
+
     root = Path(__file__).resolve().parents[2]
     assert "apps" in [ln.strip() for ln in (root / ".dockerignore").read_text().splitlines()]
-    for f in [*(root / "docker").glob("*.Dockerfile"), root / "docker" / "android" / "Dockerfile",
-              root / "packaging" / "wsl" / "Dockerfile.distro"]:
+    wsl = root / "packaging" / "wsl" / "Dockerfile.distro"   # not in the public tree (public_snapshot.sh)
+    for f in [*(root / "docker").glob("*.Dockerfile"), root / "docker" / "android" / "Dockerfile", *([] if left_out(wsl) else [wsl])]:
         for ln in f.read_text().splitlines():
             if ln.strip().startswith(("COPY", "ADD")) and "--from=" not in ln:
                 assert " apps/" not in ln and " apps " not in ln, (f.name, ln)
@@ -1353,3 +1513,338 @@ def test_other_peoples_copies_show_kinds_and_times_but_not_names(tmp_path):
     assert "background job" in text and "running since" in text
     assert "Alice private plan" not in text
     assert "owner-token" not in text
+
+
+def test_the_updater_image_has_the_buildx_plugin():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2]
+    docker = (root / "docker" / "updater.Dockerfile").read_text()
+    assert "COPY --from=dockercli /usr/local/libexec/docker/cli-plugins/docker-buildx" in docker
+    assert "docker buildx version" in docker
+
+
+def test_a_source_update_rebuilds_the_updater_when_its_profile_is_on(tmp_path):
+    m, u, w, msgs = make(tmp_path)
+    on = w.add_copy(m, "alice", clis=("updater",))
+    off = w.add_copy(m, "bob", clis=())
+    steps_on = u.build_steps([on], None)
+    assert any("--profile" in cmd and "updater" in cmd and "build" in cmd for cmd, _ in steps_on)
+    steps_off = u.build_steps([off], None)
+    assert not any("--profile" in cmd and "updater" in cmd and "build" in cmd for cmd, _ in steps_off)
+
+
+
+class _WorldPopen:
+    """Stands in for subprocess.Popen: runs the command in the fake world and hands back its output as a finished process."""
+
+    def __init__(self, cmd, rc, out):
+        self.cmd, self.returncode, self.stdout = cmd, rc, iter(out.splitlines(keepends=True) or ["Step 1\n"])
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+    def terminate(self):
+        self.returncode = -15
+
+    def kill(self):
+        self.returncode = -9
+
+
+def world_popen(w):
+    """The docker steps the updater runs as processes (build, compose up) go through the fake world."""
+    def popen(cmd, **kw):
+        r = w(cmd, cwd=kw.get("cwd"), env=kw.get("env"), text=True, capture_output=True)
+        return _WorldPopen(cmd, r.returncode, r.stdout or "")
+    return popen
+def test_setup_backups_that_no_kept_rollback_point_names_are_removed_and_the_others_stay(tmp_path):
+    """Point 6: instances/.setup/compose-<stamp>.yml follows the keep rule of the rollback points: a backup goes when no kept point of
+    any copy names it, and the backup of an upgrade still in progress (setup.json record) stays."""
+    from assistant.setup_files import SetupFiles
+    m, u, w, msgs = make(tmp_path)
+    inst = w.add_copy(m, "alice")
+    d = tmp_path / "instances" / ".setup"
+    d.mkdir(parents=True)
+    (d / "compose-20261101-000000.yml").write_text("old\n")
+    (d / "compose-20261120-000000.yml").write_text("kept\n")
+    (d / "compose-20261125-000000.yml").write_text("in progress\n")
+    SetupFiles(tmp_path).save_state(state="writing", record={"file": "compose-20261125-000000.yml"})
+    u._save_point(inst, {"id": "x", "instance": "alice", "created": 1.0, "version": "0.10.8", "schema": "s1", "backup": None,
+                         "images": {"KELO_IMAGE": {"tag": "assistant:rollback-alice-x", "id": "sha256:old-server"}},
+                         "setup": {"file": "compose-20261120-000000.yml"}, "earlier": []})
+    u.tidy([inst], why="test")
+    assert (d / "compose-20261120-000000.yml").is_file() and (d / "compose-20261125-000000.yml").is_file()
+    assert not (d / "compose-20261101-000000.yml").exists()
+
+
+# ------------------------------------------------------------------------- review 2 of 4cf6924d (points E, G, I)
+def test_a_failed_update_whose_rollback_fails_is_saved_as_rollback_failed(tmp_path):
+    """Point E on the update path: the setup state keeps the outcome (rollback_failed), not rolled_back."""
+    m, u, w, msgs = make(tmp_path)
+    old = setup_fixture("kelo-server-0.10.2.yml")
+    (tmp_path / "compose.yml").write_text(old)
+    w.add_copy(m, "main")
+    w.stuck.add("server")                                     # never healthy, before or after the rollback
+    u.source = SetupSource(setup_fixture("kelo-server-0.10.8.yml"))
+    assert u.update(["main"]) == 1
+    assert u.result["outcome"] == "rollback_failed"
+    st = json.loads((tmp_path / "instances" / ".setup" / "setup.json").read_text())
+    assert st["state"] == "rollback_failed" and st["reason"]
+
+
+def test_a_rollback_whose_setup_backup_is_missing_stops_with_an_error_line(tmp_path):
+    """Point G: a setup backup that is gone is an error line (UpdateError), not a traceback."""
+    from assistant.updates import UpdateError
+    m, u, w, msgs = make(tmp_path)
+    inst = w.add_copy(m, "main")
+    point = {"id": "x", "created": 1.0, "schema": None, "backup": None, "images": {},
+             "setup": {"stamp": "20260101-000000", "file": "compose-20260101-000000.yml", "fingerprint": "0" * 64, "level": 2}}
+    with pytest.raises(UpdateError, match="setup file backup"):
+        u._go_back(inst, point, restore_data=False)
+
+
+def _point(schema, backup="bk"):
+    return {"id": "x", "created": 1.0, "schema": schema, "backup": backup, "images": {}}
+
+
+def test_data_is_put_back_only_when_the_schema_moved_after_the_backup(tmp_path):
+    """Point I: the backup helper records the schema of the copy's database at backup time (None when the copy has no database: then
+    the backup holds no data to put back). Cases: schema moved after the backup -> put back; same schema -> kept; no schema in the
+    backup -> kept (never restored over data that came after it)."""
+    m, u, w, msgs = make(tmp_path)
+    inst = w.add_copy(m, "main")
+    w.volume("main")["schema"], w.volume("main")["data"] = "s2", "v2"
+    w.volume("main")["backups"].append({"id": "bk", "schema": "s1", "data": "v1", "created": 1.0, "label": "before", "bytes": 1})
+    assert u._go_back(inst, _point("s1"), restore_data=True) is True            # s2 now, backup of s1: moved -> put back
+    assert w.volume("main")["data"] == "v1" and ("restored", "main", "bk") in w.log
+
+    w.log.clear()
+    w.volume("main")["schema"], w.volume("main")["data"] = "s2", "v2"
+    assert u._go_back(inst, _point("s2"), restore_data=True) is False           # same schema: nothing put back
+    assert w.volume("main")["data"] == "v2" and not any(e[0] == "restored" for e in w.log)
+
+    w.log.clear()
+    assert u._go_back(inst, _point(None), restore_data=True) is False           # backup without a schema: kept
+    assert w.volume("main")["data"] == "v2" and not any(e[0] == "restored" for e in w.log)
+
+
+# ------------------------------------------------------------------------- rollback after a setup upgrade (owner item 19, 2026-11-25)
+def test_rollback_to_a_point_older_than_a_setup_update_puts_that_setup_file_back_too(tmp_path):
+    m, u, w, msgs = make(tmp_path)
+    old, new = setup_fixture("kelo-server-0.10.2.yml"), setup_fixture("kelo-server-0.10.8.yml")
+    (tmp_path / "compose.yml").write_text(old)
+    inst = w.add_copy(m, "main")
+    assert u.update(["main"]) == 0                          # a release without a setup change (built here: new images)
+    first = u.point(inst)
+    u.source = SetupSource(new)
+    assert u.update(["main"]) == 0 and (tmp_path / "compose.yml").read_text() == new
+    assert u.rollback("main", yes=True, ask=None, to=first["id"]) == 0
+    assert w.containers[("main", "server")]["image"] == first["images"]["KELO_IMAGE"]["id"]
+    assert (tmp_path / "compose.yml").read_text() == old
+
+
+def test_a_later_update_keeps_the_setup_file_of_the_point_it_drops(tmp_path):
+    m, u, w, msgs = make(tmp_path)
+    old, new = setup_fixture("kelo-server-0.10.2.yml"), setup_fixture("kelo-server-0.10.8.yml")
+    (tmp_path / "compose.yml").write_text(old)
+    inst = w.add_copy(m, "main")
+    assert u.update(["main"]) == 0
+    first = u.point(inst)
+    u.source = SetupSource(new)
+    assert u.update(["main"]) == 0                          # the setup file goes up; the images stay
+    u.source, w.suffix = None, "-2"
+    assert u.update(["main"]) == 0                          # a later release: its point has the same images as the setup update's
+    pts = u.points(inst)
+    assert [p["id"] for p in pts][1:] == [first["id"]]      # the setup update's point is the same set, so it went
+    assert u.rollback("main", yes=True, ask=None, to=first["id"]) == 0
+    assert (tmp_path / "compose.yml").read_text() == old    # its setup record moved to the older point
+
+
+def test_a_rollback_that_cannot_hold_the_images_leaves_the_setup_file_alone(tmp_path):
+    m, u, w, msgs = make(tmp_path)
+    old, new = setup_fixture("kelo-server-0.10.2.yml"), setup_fixture("kelo-server-0.10.8.yml")
+    (tmp_path / "compose.yml").write_text(old)
+    inst = w.add_copy(m, "main")
+    u.source = SetupSource(new)
+    assert u.update(["main"]) == 0
+    u._save_point(inst, {**u.point(inst), "images": {"KELO_IMAGE": {"tag": "assistant:rollback-main-gone", "id": "sha256:gone"}}})
+    assert u.rollback("main", yes=True, ask=None) == 1
+    assert "no longer on this computer" in u.result["problem"]
+    assert (tmp_path / "compose.yml").read_text() == new    # not half done: the images could not be held, so the file stays
+
+
+# ------------------------------------------------------------------------- review of 266ecf09 (Coordinator review 2026-11-25 21:00)
+class ReleaseWithSetup(SetupSource):
+    """A release that brings new images AND needs the newer setup file (path A as a real release does it)."""
+
+    def __init__(self, new_text, w, image):
+        super().__init__(new_text)
+        self.w, self.image = w, image
+
+    def prepare(self, u, insts, clis):
+        super().prepare(u, insts, clis)
+        self.w.ids.add(self.image)
+        self.w.images["assistant:local"] = self.image
+
+
+def test_after_a_rollback_from_a_setup_update_the_offer_stays_on_that_point(tmp_path):
+    """Point 1, history (a)."""
+    m, u, w, msgs = make(tmp_path)
+    old, new = setup_fixture("kelo-server-0.10.2.yml"), setup_fixture("kelo-server-0.10.8.yml")
+    (tmp_path / "compose.yml").write_text(old)
+    inst = w.add_copy(m, "main")
+    assert u.update(["main"]) == 0
+    u.source = ReleaseWithSetup(new, w, "sha256:rel-server-2")
+    assert u.update(["main"]) == 0
+    second = u.point(inst)
+    assert u.rollback("main", yes=True, ask=None) == 0
+    assert u.targets(inst)[0]["id"] == second["id"]
+    image = w.containers[("main", "server")]["image"]
+    assert u.rollback("main", yes=True, ask=None) == 0                    # a second press goes nowhere new
+    assert w.containers[("main", "server")]["image"] == image and (tmp_path / "compose.yml").read_text() == old
+
+
+def test_an_update_whose_setup_step_rolled_back_offers_its_own_point(tmp_path):
+    """Point 1: an update that raised the setup and went back by itself leaves its point in use (held), which stays the offer."""
+    m, u, w, msgs = make(tmp_path)
+    old, new = setup_fixture("kelo-server-0.10.2.yml"), setup_fixture("kelo-server-0.10.8.yml")
+    (tmp_path / "compose.yml").write_text(old)
+    inst = w.add_copy(m, "main")
+    assert u.update(["main"]) == 0
+    w.stuck.add("voice")
+    u.source = SetupSource(new)
+    assert u.update(["main"]) == 1 and u.result["outcome"] == "rolled_back"
+    assert u.targets(inst)[0]["id"] == u.point(inst)["id"]
+
+
+def test_a_rollback_whose_setup_file_cannot_be_put_back_leaves_no_pin(tmp_path):
+    """Point 4: the setup backup file is gone; the rollback stops with nothing pinned and the file as it was."""
+    m, u, w, msgs = make(tmp_path)
+    old, new = setup_fixture("kelo-server-0.10.2.yml"), setup_fixture("kelo-server-0.10.8.yml")
+    (tmp_path / "compose.yml").write_text(old)
+    inst = w.add_copy(m, "main")
+    assert u.update(["main"]) == 0
+    u.source = SetupSource(new)
+    assert u.update(["main"]) == 0
+    (tmp_path / "instances" / ".setup" / u.point(inst)["setup"]["file"]).unlink()
+    assert u.rollback("main", yes=True, ask=None) == 1
+    assert "setup file backup" in u.result["problem"]
+    assert read_env(inst.env, "KELO_IMAGE") == "" and (tmp_path / "compose.yml").read_text() == new
+
+
+def level_4(text):
+    """The level-3 file raised to a made-up level 4 (only the level line changes)."""
+    import re
+    return re.sub(r"^x-kelo-compose-level:[ \t]*3", "x-kelo-compose-level: 4", text, count=1, flags=re.M)
+
+
+def test_two_setup_raises_in_a_row_each_point_puts_back_the_file_it_ran_with(tmp_path):
+    """Point 7: L2 -> L3 with one update, a release without a setup change, then L3 -> L4."""
+    m, u, w, msgs = make(tmp_path)
+    l2, l3 = setup_fixture("kelo-server-0.10.2.yml"), setup_fixture("kelo-server-0.10.8.yml")
+    l4 = level_4(l3)
+    assert l4 != l3
+    (tmp_path / "compose.yml").write_text(l2)
+    inst = w.add_copy(m, "main")
+    write_env(inst.env, {"KELO_ROLLBACK_SETS": "3"})
+    assert u.update(["main"]) == 0                          # A: images I0 -> I1
+    a = u.point(inst)
+    u.source = SetupSource(l3)
+    assert u.update(["main"]) == 0                          # B: L2 -> L3 on I1
+    u.source, w.suffix = None, "-2"
+    assert u.update(["main"]) == 0                          # C: I1 -> I2, no setup change
+    c = u.point(inst)
+    u.source = SetupSource(l4)
+    assert u.update(["main"]) == 0                          # D: L3 -> L4 on I2
+    d = u.point(inst)
+    files = {p["id"]: (tmp_path / "instances" / ".setup" / p["setup"]["file"]).read_text() for p in u.points(inst)}
+    assert files == {d["id"]: l3, c["id"]: l3, a["id"]: l2}
+    assert u.rollback("main", yes=True, ask=None, to=a["id"]) == 0 and (tmp_path / "compose.yml").read_text() == l2
+
+
+def test_after_a_catch_up_the_next_update_keeps_its_setup_record_on_the_release_before(tmp_path):
+    """Point 7: records move down at the next update."""
+    from assistant import setup_files
+    m, u, w, msgs = make(tmp_path)
+    l2, l3 = setup_fixture("kelo-server-0.10.2.yml"), setup_fixture("kelo-server-0.10.8.yml")
+    (tmp_path / "compose.yml").write_text(l2)
+    inst = w.add_copy(m, "main")
+    assert u.update(["main"]) == 0
+    first = u.point(inst)
+    known = setup_files.known_fingerprints(Path(__file__).resolve().parents[2] / "releases" / "compose-hashes.json")
+    change = setup_files.plan(l2, l3, known)
+    assert u.setup_upgrade([inst], change, release_version="x", stamp="20270101-000000") == 0
+    assert u.point(inst)["id"] == first["id"] and u.point(inst)["setup"]
+    w.suffix = "-2"
+    assert u.update(["main"]) == 0
+    pts = u.points(inst)
+    assert "setup" not in pts[0] and pts[1]["id"] == first["id"] and pts[1]["setup"]
+    assert u.rollback("main", yes=True, ask=None, to=first["id"]) == 0 and (tmp_path / "compose.yml").read_text() == l2
+
+
+# ------------------------------------------------------------------------- rollback follow-ups (card p-rollback-followups)
+def test_a_fresh_install_after_its_catch_up_gets_a_normal_point_from_the_next_update(tmp_path):
+    """Follow-up 4: no release before -> the catch-up keeps no point; the next update makes an ordinary point (its images, no setup
+    record), which is offered and goes back to those images on the file that runs now."""
+    from assistant import setup_files
+    m, u, w, msgs = make(tmp_path)
+    l2, l3 = setup_fixture("kelo-server-0.10.2.yml"), setup_fixture("kelo-server-0.10.8.yml")
+    (tmp_path / "compose.yml").write_text(l2)
+    inst = w.add_copy(m, "main")
+    known = setup_files.known_fingerprints(Path(__file__).resolve().parents[2] / "releases" / "compose-hashes.json")
+    assert u.setup_upgrade([inst], setup_files.plan(l2, l3, known), release_version="x", stamp="20270101-000000") == 0
+    assert u.point(inst) is None and u.targets(inst) == []
+    before = w.containers[("main", "server")]["image"]
+    assert u.update(["main"]) == 0
+    p = u.point(inst)
+    assert p["images"]["KELO_IMAGE"]["id"] == before and "setup" not in p and "setup_run" not in p and p["earlier"] == []
+    assert [x["id"] for x in u.targets(inst)] == [p["id"]]
+    assert u.rollback("main", yes=True, ask=None) == 0
+    assert w.containers[("main", "server")]["image"] == before and (tmp_path / "compose.yml").read_text() == l3
+
+
+def test_the_offer_after_a_setup_update_needs_no_look_at_the_running_images_when_the_caller_knows_the_server_image(tmp_path, monkeypatch):
+    """Follow-up 2 on path A: status() passes the server image it already read, so targets() asks Docker for nothing."""
+    m, u, w, msgs = make(tmp_path)
+    old, new = setup_fixture("kelo-server-0.10.2.yml"), setup_fixture("kelo-server-0.10.8.yml")
+    (tmp_path / "compose.yml").write_text(old)
+    inst = w.add_copy(m, "main")
+    u.source = ReleaseWithSetup(new, w, "sha256:rel-server-2")
+    assert u.update(["main"]) == 0
+    running = w.containers[("main", "server")]["image"]
+    calls = []
+    for name in ("container_image", "image_id"):
+        real = getattr(Updater, name)
+        monkeypatch.setattr(Updater, name, lambda self, *a, _r=real, _n=name, **kw: calls.append(_n) or _r(self, *a, **kw))
+    assert [p["id"] for p in u.targets(inst, server=running)] == [u.point(inst)["id"]]
+    assert calls == []
+
+
+# ---------------------------------------------------------------------------------------------- output order in a file or a pipe
+# `assistant update > update.log`: the updater's own lines (Instances.out) and the docker commands it runs (their output goes
+# straight to the same stdout) must land in the order they happened. A child process, so its stdout really is a file or a pipe.
+ORDER_CHILD = """
+import sys
+from assistant.instances import Instances
+from assistant.updates import Updater
+u = Updater(Instances(sys.argv[1]))
+u.out("kelo: before the build")
+u.m.run([sys.executable, "-c", "print('docker: building')"], cwd=u.m.root)
+u.out("kelo: after the build")
+"""
+
+
+@pytest.mark.parametrize("to", ["file", "pipe"])
+def test_the_updaters_own_lines_stay_in_order_with_the_docker_output_in_a_file_or_a_pipe(tmp_path, to):
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}   # buffered like a real terminal command
+    cmd = [sys.executable, "-c", ORDER_CHILD, str(tmp_path)]
+    if to == "file":
+        with open(tmp_path / "update.log", "w") as f:
+            subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, cwd=tmp_path, env=env, timeout=60, check=True)
+        text = (tmp_path / "update.log").read_text()
+    else:
+        text = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=tmp_path, env=env, text=True, timeout=60,
+                              check=True).stdout
+    assert text.splitlines() == ["kelo: before the build", "docker: building", "kelo: after the build"]

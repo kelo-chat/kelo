@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- hi text for strings_multi_account.xml (edit freely, keep the names) -->
+<resources>
+    <string name="device_add_account">दूसरा %1$s अकाउंट जोड़ें</string>
+    <string name="device_account_problem">इस अकाउंट का साइन-इन काम नहीं कर रहा। कृपया फिर से साइन इन करें।</string>
+    <string name="device_sign_in_again">फिर से साइन इन करें</string>
+    <string name="device_disconnect_account_confirm">%1$s डिस्कनेक्ट करें? इस अकाउंट का सेव टोकन मिट जाएगा।\n%2$s की तरफ़ से एक्सेस हटाने के लिए अपनी %2$s सेटिंग में “Authorized apps” में अलग से करें।</string>
+    <string name="device_other_account">आपने दूसरे अकाउंट %1$s से साइन इन किया, इसलिए इसे नए अकाउंट के रूप में जोड़ा गया।</string>
+    <string name="device_account_renewed">%1$s पहले से कनेक्ट था, इसलिए सिर्फ़ उसका साइन-इन नया किया गया।</string>
+</resources>

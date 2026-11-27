@@ -46,6 +46,7 @@ MAX_SOURCES = 3
 OWN_STORES = ("calendar",)
 CHECKED_KINDS = ("send", "change", "delete")
 URL_TOOLS = frozenset({"web_fetch", "browser_open"})         # a request to an address: its host is the place the call reaches
+FOUND_READS = frozenset({"web_fetch", "browser_open"})   # reading or opening an address a search of the run listed, as listed, is no send
 SUBMIT_COMMITS = frozenset({"form", "personal", "apply"})   # a typing step (tools/commits.py) that puts something on a site
 OWNER_SOURCES = ("chat", "api")                              # turns whose request is the owner's own words (a group's is not)
 MAX_SHOWN = 3
@@ -81,6 +82,11 @@ def _after_host(address: str) -> str:
 
 def _site(domain: str) -> str:
     return "site:" + site_target(domain)
+
+
+def _scheduled(turn: dict[str, Any]) -> bool:
+    """A scheduled run, or a job one handed its work to (`delegate`: source "worker", parent_source "schedule:<id>")."""
+    return any(str(turn.get(k) or "").startswith("schedule:") for k in ("source", "parent_source"))
 
 
 def named_targets(text: str, people: Iterable[Person] = ()) -> set[str]:
@@ -261,17 +267,19 @@ class OwnerWords:
 
 class OutsideReview:
     """What permissions.Gate asks for every step: the card line of the outside-text rule, or None. `seen()`: outside text has reached this
-    run; `turn()`: the running turn ({"source", "unattended", "request"}); `ordered_site()`: the site of the order the owner's request
+    run; `turn()`: the running turn ({"source", "parent_source", "unattended", "request"}); `ordered_site()`: the site of the order the owner's request
     started (tools/order.py begin_order), "" when none."""
 
     def __init__(self, rule: OutsideTextRule, owner: OwnerWords, *, seen: Callable[[], bool], turn: Callable[[], dict[str, Any] | None],
                  ordered_site: Callable[[], str] = lambda: "", derive: Callable[[list[str], str], Derived | None] | None = None,
-                 given: Callable[[str], bool] | None = None, sources: Callable[[], set[str]] = lambda: set()):
+                 given: Callable[[str], bool] | None = None, sources: Callable[[], set[str]] = lambda: set(),
+                 found: Callable[[str], bool] | None = None):
         """`derive(targets, text)`: what of a step comes from outside text (None: no outside text in the run); without it, outside text
         anywhere earlier in the run (`seen`) counts for every step (the turn latch)."""
         self.rule, self.owner, self.seen, self.turn, self.ordered_site, self.derive = rule, owner, seen, turn, ordered_site, derive
         self.given = given   # given(url): the whole address is a link in outside text this run read (data_trail.given_link)
         self.sources = sources   # the kinds of this run's outside text (data_trail_guard.outside_sources), for the card's words
+        self.found = found   # found(url): the address is one a search of this run listed (data_trail.found_link)
 
     def names_site(self, host: str) -> bool:
         """The task's own site: the site of the order the owner started, or one the owner's own words name verbatim, or one the running
@@ -302,6 +310,12 @@ class OutsideReview:
             if (tool == "web_fetch" and turn.get("self_started") and self.given is not None and effect.text and not strict
                     and self.given(effect.text)):
                 return None   # a run nobody can answer reads a link its outside text gave, as written: nothing of the owner's is sent
+            if (tool in FOUND_READS and not strict and self.found is not None and effect.text and self.found(effect.text)
+                    and not (tool == "browser_open" and (turn.get("self_started") or _scheduled(turn)))):
+                # an address a search of this run listed, read as listed: nothing Kelo wrote rides in it. Reading it is never asked; opening
+                # it in the browser still asks in a scheduled run or a job it handed off (owner 2026-11-26, item 22) and in a self-started
+                # run (its step is skipped, never carded)
+                return None
             if strict:
                 return self.rule.needs_card(effect, True, set(), "", sources=self._sources())
             if self.derive is not None and not str(turn.get("source") or "").startswith("group:"):

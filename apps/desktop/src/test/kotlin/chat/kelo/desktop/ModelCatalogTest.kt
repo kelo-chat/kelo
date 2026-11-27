@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
@@ -134,7 +133,7 @@ class ModelCatalogTest {
  * time show at once, no text field holds the raw id, and the refresh link says "loading" only once a second has passed.
  */
 class ModelSettingsKeptTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = timedComposeRule()
     @get:Rule val tmp = TemporaryFolder()
     private val en = Words.of("en")
     private val silent = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))

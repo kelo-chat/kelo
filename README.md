@@ -271,6 +271,8 @@ The database is upgraded in place when a new version starts, and there are no do
 together: if the database layout changed since the rollback point, going back also restores the backup taken at that point
 (changes made after it are lost; `kelo rollback` backs up the current data first). If the layout did not change, the current data is
 kept. `--keep-data` skips the restore at your own risk.
+On a server installed before 0.10.9, roll back from the app; to use the terminal command, first run the install command again, because
+the terminal program (`kelo`) does not change with updates, and an older one does not know about the setup file (compose.yml).
 
 #### From the app, with one button
 
@@ -304,10 +306,11 @@ update it on the server machine with `kelo update`" in the app and has no button
 
 ### Sign in with a subscription account (optional)
 
-`kelo enable oauth` lets you sign in with a subscription account (Claude, Antigravity and others) instead of an API key.
-It also installs Claude Code and Antigravity, each in its own container; you sign in from the app under My → Model.
-These companies have not confirmed that their subscriptions may be used from other apps, so the app asks once before each
-one is used. Turn it off with `kelo disable oauth`.
+Claude, Antigravity and other providers can be used with a subscription account instead of an API key. They are listed in the
+app under My → Model; no setup is needed. Choosing Claude or Antigravity first asks you to confirm the download of its program
+to your Kelo server, and you can delete it again in My → Model. These companies have not confirmed that their subscriptions may be
+used from other apps, so the app asks once before each one is used. From a terminal: `kelo instance cli <name> download claude`
+(or `remove`); see [docs/install.md](docs/install.md).
 
 ### An Android device Kelo can use (optional)
 

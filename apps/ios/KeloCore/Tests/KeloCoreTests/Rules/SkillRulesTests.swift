@@ -63,6 +63,30 @@ import Foundation
         #expect(SkillRules.textLines(p.items[0].text + "\n\n") == ["## When to use", "A loan runs out.", "", "## Steps", "1. Sign in."])
     }
 
+    @Test func saveAsSkillShowsOnlyWhenTheServerJudgedTheRunWorthReusing() {
+        #expect(!SkillRules.canSave("done", reusable: false))   // the one-step check
+        #expect(SkillRules.canSave("done", reusable: true))
+        #expect(SkillRules.canSave("done", reusable: nil))      // a server from before that judgment: shown as before
+        #expect(!SkillRules.canSave("failed", reusable: true))
+    }
+
+    @Test func aFinishedPageIsReadAgainWhileItsWorthIsJudged() {
+        #expect(SkillRules.awaitsJudgment("done", pending: true))
+        #expect(!SkillRules.awaitsJudgment("done", pending: false))
+        #expect(!SkillRules.awaitsJudgment("failed", pending: true))
+    }
+
+    @Test func taskAndJobDetailsReadTheJudgmentAndOldServersHaveNone() throws {
+        let task = try JSONDecoder().decode(TaskDetail.self, from: Data(#"{"id": 3, "status": "done", "reusable": false, "reusable_pending": true}"#.utf8))
+        #expect(task.reusable == false && task.reusablePending)
+        let oldTask = try JSONDecoder().decode(TaskDetail.self, from: Data(#"{"id": 3}"#.utf8))
+        #expect(oldTask.reusable == nil && !oldTask.reusablePending)
+        let job = try JSONDecoder().decode(WorkerDetail.self, from: Data(#"{"id": "w1", "status": "done", "reusable": true, "reusable_pending": false}"#.utf8))
+        #expect(job.reusable == true && !job.reusablePending)
+        let oldJob = try JSONDecoder().decode(WorkerDetail.self, from: Data(#"{"id": "w1"}"#.utf8))
+        #expect(oldJob.reusable == nil && !oldJob.reusablePending)
+    }
+
     @Test func saveAsSkillShowsOnlyOnFinishedRunsAndKnowsWhenADraftIsBeingWritten() throws {
         let p = try parsed()
         #expect(SkillRules.canSave("done"))

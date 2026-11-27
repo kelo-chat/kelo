@@ -87,4 +87,4 @@ def extract_tool(home: Home) -> Tool:
                 {"type": "object", "properties": {"path": {"type": "string", "description": "file name or uploads/<name>"},
                                                   "layout": {"type": "boolean", "description": "keep PDF columns side by side"},
                                                   "sheets": {"type": "string", "description": "comma-separated sheet names"}},
-                 "required": ["path"]}, handler, read_only=True, untrusted=True, source="file", trail="file")
+                 "required": ["path"]}, handler, read_only=True, untrusted=True, source="file", trail="file", fetches=True)

@@ -30,8 +30,9 @@ def start_worker_turn(ctx: Any, w: dict[str, Any], transcript: list[dict[str, An
     messages = [{"role": "system", "content": system_text(provider, model, tz)}, *transcript]
     if w.get("kind") == tool_roles.PHONE_KIND:   # the phone job's tools are not core tools: they are loaded for it up front, never searched for
         ctx.tool_scopes.add(f"job:{w['id']}", [t.name for t in worker_tools if tool_roles.is_phone_tool(t.name) or t.name in tool_roles.PHONE_HELPERS])
+    # a job a self-started run handed over is self-started too: nobody asked for it, so its steps that need the owner's OK are skipped
     turn = start_turn(provider, model, messages, observe, source="worker", title=w["title"], unattended=True, owner=w["tab"],
-                      tools_=worker_tools, max_steps=steps, tool_scope=f"job:{w['id']}")
+                      tools_=worker_tools, max_steps=steps, tool_scope=f"job:{w['id']}", self_started=bool(w.get("parent_self_started")))
     turn.quiet_end = True
     turn.worker_id = w["id"]
     if getattr(ctx, "run_progress", None) is not None:

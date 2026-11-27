@@ -7,7 +7,8 @@ grow with every record, so GET /api/usage keeps its `today` / `total` numbers.
 
 Kinds (KINDS): the user's own replies (chat), schedule runs, the recurring check, tasks handed over to run unattended, delegated jobs
 and their reports (worker), and the jobs nobody asks for: the nightly look-back (reflection), memory upkeep (memory), the journal,
-proactive notices (proactive), conversation summaries (compaction), task names (task_name), follow-up messages (followup), the reachability check (probe).
+proactive notices (proactive), conversation summaries (compaction), task names (task_name), follow-up messages (followup), the reachability check (probe),
+whether a finished run is worth a skill (skill_worth).
 
 The background model (profile background_provider / background_model, empty = the main model) runs only BACKGROUND_KINDS: jobs that
 read and write the app's own notes and never act for the user (no browser, no payment, nothing sent to anyone). When it fails before
@@ -29,9 +30,9 @@ log = logging.getLogger(__name__)
 timing = logging.getLogger("uvicorn.error")   # the server's visible log (uvicorn sets it up)
 
 KINDS = ("chat", "schedule", "checklist", "task", "worker", "reflection", "memory", "journal", "proactive", "compaction", "followup",
-         "task_name", "probe", "follow_plan", "situation", "other")
+         "task_name", "probe", "follow_plan", "situation", "skill_worth", "other")
 # may run on the background model: they only read the conversation and write the app's own notes
-BACKGROUND_KINDS = frozenset({"reflection", "memory", "journal", "proactive", "compaction", "task_name", "follow_plan"})
+BACKGROUND_KINDS = frozenset({"reflection", "memory", "journal", "proactive", "compaction", "task_name", "follow_plan", "skill_worth"})
 LAST_FALLBACK = "background_model_fallback"   # store meta: the last time the background model failed and the main model ran instead
 
 StreamFn = Callable[..., AsyncIterator[Any]]

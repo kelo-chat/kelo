@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- de text for strings_cli_download.xml (generated from values/strings_cli_download.xml by tools/strings_sync.py; edit freely, keep the names) -->
+<resources>
+    <string name="cli_download_title">%1$s herunterladen?</string>
+    <string name="cli_download_body">%1$s wird auf deinen Kelo-Server heruntergeladen. Nach dem Download meldest du dich einmal an, um es zu nutzen.</string>
+    <string name="cli_download_last_size">Letzte Größe auf diesem Server: %1$s</string>
+    <string name="cli_download_last_time">Letztes Mal dauerte es %1$s</string>
+    <plurals name="cli_download_minutes">
+        <item quantity="one">%d Min.</item>
+        <item quantity="other">%d Min.</item>
+    </plurals>
+    <string name="cli_download_yes">Herunterladen</string>
+    <string name="cli_download_button">Herunterladen</string>
+    <string name="cli_download_step_preparing">Wird vorbereitet…</string>
+    <string name="cli_download_step_building">Wird geladen…</string>
+    <string name="cli_download_step_starting">Wird gestartet…</string>
+    <string name="cli_download_elapsed">Bisher %1$s</string>
+    <string name="cli_download_cancel">Download abbrechen</string>
+    <string name="cli_download_retry">Noch mal versuchen</string>
+    <string name="cli_download_failed">Der Download wurde nicht abgeschlossen.</string>
+    <string name="cli_download_cancel_late">Der Download war schon fertig und wurde daher nicht abgebrochen.</string>
+    <string name="cli_download_delete">Download löschen</string>
+    <string name="cli_download_removing">Wird gelöscht…</string>
+    <string name="cli_download_delete_confirm">%1$s von deinem Kelo-Server löschen?</string>
+    <string name="cli_download_delete_login">Anmeldung ebenfalls löschen</string>
+    <string name="cli_download_delete_login_kept">Deine Anmeldung bleibt erhalten, sodass es sofort wieder funktioniert, wenn du es erneut herunterlädst.</string>
+    <string name="cli_download_delete_login_gone">Nach dem erneuten Herunterladen musst du dich wieder anmelden.</string>
+    <string name="cli_download_delete_main">Dies ist dein Hauptmodell. Wähle zuerst ein anderes Hauptmodell.</string>
+    <string name="cli_download_restart_note">Ihr Kelo-Server wird am Ende dieses Downloads einmal neu gestartet. Chats und Daten bleiben erhalten.</string>
+    <string name="cli_download_work_title">Gerade läuft etwas, der Neustart unterbricht es:</string>
+    <string name="cli_download_work_after">Hintergrundaufgaben und automatische Läufe laufen danach von selbst weiter, eine Chatantwort bekommt einen Weiter-Button, und eine offene Freigabe wird erneut abgefragt.</string>
+    <string name="cli_download_work_unknown">Was der Server gerade tut, konnte nicht gelesen werden.</string>
+    <string name="cli_download_work_chat">Chatantwort</string>
+    <string name="cli_download_work_schedule">Automatischer Lauf</string>
+    <string name="cli_download_work_background">Hintergrundaufgabe</string>
+    <string name="cli_download_work_job">Hintergrundjob</string>
+    <string name="cli_download_work_approval">Freigabeanfrage</string>
+    <string name="cli_download_work_payment">Zahlung</string>
+    <string name="cli_download_work_running">läuft seit %1$s</string>
+    <string name="cli_download_work_waiting">wartet seit %1$s auf dich</string>
+    <string name="cli_download_work_starts">startet um %1$s</string>
+    <string name="cli_download_yes_anyway">Trotzdem herunterladen</string>
+    <string name="cli_download_step_restarting">Kelo-Server wird neu gestartet…</string>
+</resources>

@@ -13,7 +13,7 @@ import time
 import httpx
 import pytest
 
-from assistant import effort
+from assistant import effort, server, turn_engine
 from assistant.providers import ChatRequest, Done, TextDelta, Thinking, ToolCall, Usage, custom_provider, stream_chat
 from assistant.providers import refused
 from assistant.providers.transports import openai_chat
@@ -281,7 +281,8 @@ async def test_streamed_reasoning_keeps_a_long_think_alive(monkeypatch):
 
 # ---------------------------------------------------------------------------------------------------------- long-think status
 async def test_status_says_a_long_think_after_the_limit(tmp_path, monkeypatch):
-    monkeypatch.setattr("assistant.server.LONG_THINKING_SECONDS", 2.0)
+    now = [0.0]   # the reasoning's clock (turn_engine.thinking_clock): moved by the test, never waited for
+    monkeypatch.setattr(turn_engine, "thinking_clock", lambda: now[0])
     gate = asyncio.Event()
 
     async def fn(provider, request, **kw):
@@ -300,7 +301,7 @@ async def test_status_says_a_long_think_after_the_limit(tmp_path, monkeypatch):
                 break
             await asyncio.sleep(0.02)
         assert status == "Thinking"
-        await asyncio.sleep(2.1)
+        now[0] += server.LONG_THINKING_SECONDS
         assert (await c.get("/api/agent/status")).json()["status"] == "Thinking for a long time"
         gate.set()
         for _ in range(200):

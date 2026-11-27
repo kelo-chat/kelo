@@ -94,4 +94,11 @@ class TurnEventsTest {
         assertTrue(called6Arg)
         assertEquals("from_6_arg", res)
     }
+
+    @Test fun everyLineTheServerSendsReachesTheCard() {
+        val lines = ApprovalLine.parseList(kotlinx.serialization.json.Json.parseToJsonElement("""[{"label":"From","value":"b@x.test"},
+            {"label":"To","value":"c@y.test"},{"label":"Also to","value":"Cc: d@y.test"},{"label":"Subject","value":"Hi"},
+            {"label":"Message","value":"Hello","full":true}]"""))
+        assertEquals(listOf("From", "To", "Also to", "Subject", "Message"), lines.map { it.label })
+    }
 }

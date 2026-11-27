@@ -9,7 +9,6 @@ import chat.kelo.app.res.*
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -35,7 +34,7 @@ import org.junit.rules.TemporaryFolder
  * Screenshots (ko, light and dark) go to $KELO_SHOTS or build/parity as parity-chat-*.png.
  */
 class ChatParityTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = timedComposeRule()
     @get:Rule val tmp = TemporaryFolder()
     private var mock: MockServer? = null
     private val ko = Words.of("ko")
@@ -80,7 +79,8 @@ class ChatParityTest {
 
         // 2. allowing the job's approval folds it into one line
         compose.onAllNodesWithText(ko.get(Res.string.chat_approval_allow)).onLast().performClick()
-        ui.waitText(ko.get(Res.string.chat_ask_resolved, "결제 페이지 열기", ko.get(Res.string.agent_approval_allowed)))
+        // the folded line names the site the question was about (the server's "site"; a card without one keeps the old line)
+        ui.waitText(ko.get(Res.string.chat_ask_resolved_site, "결제 페이지 열기", "flights.example.com", ko.get(Res.string.agent_approval_allowed)))
 
         // 3. the human check ends on the server (solved in the live view elsewhere): it folds to "solved" from the list's "resolved"
         ui.waitText(ko.get(Res.string.handover_solved), timeout = 30_000)

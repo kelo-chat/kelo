@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- tr text for strings_cli_download.xml (generated from values/strings_cli_download.xml by tools/strings_sync.py; edit freely, keep the names) -->
+<resources>
+    <string name="cli_download_title">%1$s indirilsin mi?</string>
+    <string name="cli_download_body">%1$s Kelo sunucunuza indirilecek. İndirme tamamlandıktan sonra kullanmak için bir kez oturum açın.</string>
+    <string name="cli_download_last_size">Bu sunucudaki son boyut: %1$s</string>
+    <string name="cli_download_last_time">Son seferde %1$s sürdü</string>
+    <plurals name="cli_download_minutes">
+        <item quantity="one">%d dk</item>
+        <item quantity="other">%d dk</item>
+    </plurals>
+    <string name="cli_download_yes">İndir</string>
+    <string name="cli_download_button">İndir</string>
+    <string name="cli_download_step_preparing">Hazırlanıyor…</string>
+    <string name="cli_download_step_building">İndiriliyor…</string>
+    <string name="cli_download_step_starting">Başlatılıyor…</string>
+    <string name="cli_download_elapsed">Şimdiye kadar %1$s</string>
+    <string name="cli_download_cancel">İndirmeyi iptal et</string>
+    <string name="cli_download_retry">Tekrar dene</string>
+    <string name="cli_download_failed">İndirme tamamlanmadı.</string>
+    <string name="cli_download_cancel_late">İndirme zaten bitmişti, bu yüzden iptal edilmedi.</string>
+    <string name="cli_download_delete">İndirileni sil</string>
+    <string name="cli_download_removing">Siliniyor…</string>
+    <string name="cli_download_delete_confirm">%1$s Kelo sunucunuzdan silinsin mi?</string>
+    <string name="cli_download_delete_login">Giriş bilgilerini de sil</string>
+    <string name="cli_download_delete_login_kept">Giriş bilgileriniz korunur, böylece tekrar indirirseniz hemen çalışır.</string>
+    <string name="cli_download_delete_login_gone">Tekrar indirdikten sonra yeniden oturum açmanız gerekecek.</string>
+    <string name="cli_download_delete_main">Bu ana modeliniz. Önce başka bir ana model seçin.</string>
+    <string name="cli_download_restart_note">Kelo sunucunuz bu indirmenin sonunda bir kez yeniden başlar. Sohbetler ve veriler kalır.</string>
+    <string name="cli_download_work_title">Şu an çalışıyor, yeniden başlatma bunu keser:</string>
+    <string name="cli_download_work_after">Arka plan işleri ve otomatik çalıştırmalar sonra kendiliğinden devam eder, bir sohbet yanıtı Devam et düğmesi alır ve açık onay isteği yeniden sorulur.</string>
+    <string name="cli_download_work_unknown">Sunucuda şu an neyin çalıştığı okunamadı.</string>
+    <string name="cli_download_work_chat">Sohbet yanıtı</string>
+    <string name="cli_download_work_schedule">Otomatik çalıştırma</string>
+    <string name="cli_download_work_background">Arka plan görevi</string>
+    <string name="cli_download_work_job">Arka plan işi</string>
+    <string name="cli_download_work_approval">Onay isteği</string>
+    <string name="cli_download_work_payment">Ödeme</string>
+    <string name="cli_download_work_running">%1$s itibarıyla çalışıyor</string>
+    <string name="cli_download_work_waiting">%1$s itibarıyla senin yanıtını bekliyor</string>
+    <string name="cli_download_work_starts">%1$s için başlıyor</string>
+    <string name="cli_download_yes_anyway">Yine de indir</string>
+    <string name="cli_download_step_restarting">Kelo sunucusu yeniden başlatılıyor…</string>
+</resources>

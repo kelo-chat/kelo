@@ -165,7 +165,7 @@ iframe frame frames style visibility hidden display opacity input numeric decima
 embed checkbox radio disabled readonly aria invalid alert role timer dialog autocomplete inputmode maxlength href type reset testid
 click onclick change dismiss close btn closebtn
 if for while switch return function typeof new javascript https mailto native target not use off
-onmousedown onmouseup onpointerup ontouchend tabindex contenteditable alertdialog command webauthn address-line address-level
+onmousedown onmouseup onpointerup ontouchend onkeydown onkeypress onkeyup tabindex contenteditable alertdialog command webauthn address-line address-level
 pointer center fixed sticky before after overlay aria-modal cc-csc cc-exp cc-number webkit-text-security
 protected field
 pressed checked selected expanded current   # WAI-ARIA state attribute names (aria-pressed, aria-checked ...): structure, not words

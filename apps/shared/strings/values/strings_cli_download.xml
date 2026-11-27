@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Subscription models in-app download and delete (Claude, Antigravity) -->
+<resources>
+    <string name="cli_download_title">Download %1$s?</string>
+    <string name="cli_download_body">%1$s will be downloaded to your Kelo server. After the download you sign in once to use it.</string>
+    <string name="cli_download_last_size">Last time on this server: %1$s</string>
+    <string name="cli_download_last_time">Last time it took %1$s</string>
+    <plurals name="cli_download_minutes">
+        <item quantity="one">%d min</item>
+        <item quantity="other">%d min</item>
+    </plurals>
+    <string name="cli_download_yes">Download</string>
+    <string name="cli_download_button">Download</string>
+    <string name="cli_download_step_preparing">Getting ready…</string>
+    <string name="cli_download_step_building">Downloading…</string>
+    <string name="cli_download_step_starting">Starting…</string>
+    <string name="cli_download_elapsed">%1$s so far</string>
+    <string name="cli_download_cancel">Cancel download</string>
+    <string name="cli_download_retry">Try again</string>
+    <string name="cli_download_failed">The download did not finish.</string>
+    <string name="cli_download_cancel_late">The download had already finished, so it was not cancelled.</string>
+    <string name="cli_download_delete">Delete download</string>
+    <string name="cli_download_removing">Deleting…</string>
+    <string name="cli_download_delete_confirm">Delete %1$s from your Kelo server?</string>
+    <string name="cli_download_delete_login">Also delete the sign-in</string>
+    <string name="cli_download_delete_login_kept">The sign-in stays, so it works right away if you download it again.</string>
+    <string name="cli_download_delete_login_gone">You will need to sign in again after downloading it again.</string>
+    <string name="cli_download_delete_main">This is your main model. Choose another main model first.</string>
+    <string name="cli_download_restart_note">Your Kelo server restarts once at the end of this download. Chats and data stay.</string>
+    <string name="cli_download_work_title">Running now, the restart cuts it:</string>
+    <string name="cli_download_work_after">Background jobs and automatic runs go on by themselves afterwards, a chat reply gets a Continue button, and an open approval card is asked again.</string>
+    <string name="cli_download_work_unknown">Couldn\'t read what is running on the server right now.</string>
+    <string name="cli_download_work_chat">Chat reply</string>
+    <string name="cli_download_work_schedule">Automatic run</string>
+    <string name="cli_download_work_background">Background task</string>
+    <string name="cli_download_work_job">Background job</string>
+    <string name="cli_download_work_approval">Approval card</string>
+    <string name="cli_download_work_payment">Payment</string>
+    <string name="cli_download_work_running">running since %1$s</string>
+    <string name="cli_download_work_waiting">waiting for you since %1$s</string>
+    <string name="cli_download_work_starts">starts at %1$s</string>
+    <string name="cli_download_yes_anyway">Download anyway</string>
+    <string name="cli_download_step_restarting">Restarting the Kelo server…</string>
+</resources>

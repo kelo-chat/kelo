@@ -41,7 +41,7 @@ def test_a_connected_outlook_is_read_with_its_token_on_graph_only(tmp_path):
     fetcher = fake(rows=[{"id": "x", "subject": "Standup", "start": {"dateTime": "2026-11-10T00:30:00.0000000"}}])
     cal = MicrosoftCalendar(outlook_store(tmp_path), fetcher=fetcher)
     assert cal.connected()
-    got = asyncio.run(cal.upcoming(12))
+    got = asyncio.run(cal.upcoming(12, item="microsoft-api"))
     assert [e["title"] for e in got] == ["Standup"]
     method, url, hosts, headers = fetcher.calls[0]
     assert method == "GET" and url.startswith("https://graph.microsoft.com/v1.0/me/calendarView?") and hosts == ["graph.microsoft.com"]
@@ -51,13 +51,13 @@ def test_a_connected_outlook_is_read_with_its_token_on_graph_only(tmp_path):
 def test_not_connected_means_no_events_and_no_request(tmp_path):
     fetcher = fake()
     cal = MicrosoftCalendar(Store(tmp_path / "s.db"), fetcher=fetcher)
-    assert not cal.connected() and asyncio.run(cal.upcoming()) == [] and not fetcher.calls
+    assert not cal.connected() and asyncio.run(cal.upcoming(item="microsoft-api")) == [] and not fetcher.calls
 
 
 def test_a_refusal_is_an_error_the_caller_can_skip(tmp_path):
     cal = MicrosoftCalendar(outlook_store(tmp_path), fetcher=fake(status=401))
     with pytest.raises(MicrosoftCalendarError):
-        asyncio.run(cal.upcoming())
+        asyncio.run(cal.upcoming(item="microsoft-api"))
 
 
 def test_the_body_preview_is_kept_as_the_event_notes_for_search():

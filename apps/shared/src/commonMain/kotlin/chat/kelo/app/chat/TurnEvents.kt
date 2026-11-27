@@ -37,11 +37,13 @@ sealed interface TurnEvent {
     data class ToolResult(
         val id: String, val name: String, val output: String, val isError: Boolean, val approved: Boolean?,
         val label: String = "", val hidden: Boolean = false, val group: String = "", val done: String = "",
-        /** Facts the tool handed over next to its text (server agent/facts.py): connect_service {"already": true}, save_found_secret {"saved_key": {"service", "hosts"}}. Empty from an older server. */
+        /** Facts the tool handed over next to its text (server agent/facts.py): connect_service {"already": true} / {"add_account": true}, save_found_secret {"saved_key": {"service", "hosts"}}. Empty from an older server. */
         val facts: JsonObject = JsonObject(emptyMap()),
     ) : TurnEvent {
         /** connect_service: the service was connected before this call, so no connect card is shown. */
         val already: Boolean get() = (facts["already"] as? JsonPrimitive)?.booleanOrNull == true
+        /** connect_service: the user asked to add another account of a service that is connected; the card opens on adding one. */
+        val addAccount: Boolean get() = (facts["add_account"] as? JsonPrimitive)?.booleanOrNull == true
     }
     /** Confirm_purchase also carries [payment] and, when a wallet card was named, [card]. */
     data class ApprovalRequest(
@@ -49,7 +51,7 @@ sealed interface TurnEvent {
         val label: String = "", val payment: PaymentInfo? = null, val card: ApprovalCardInfo? = null,
         /** The card may offer "keep allowing this in that scheduled job" (remember "schedule") */
         val canRememberSchedule: Boolean = false,
-        /** Up to four readable label / value pairs (hosts rather than URLs); the raw arguments are never shown */
+        /** The readable label / value pairs the server sent (hosts rather than URLs); the raw arguments are never shown */
         val lines: List<ApprovalLine> = emptyList(),
         /** The card's title as a whole question in the user's language ("로그인할까요?"); "" from an older server or a tool without one */
         val ask: String = "",
@@ -431,7 +433,6 @@ data class ApprovalLine(val label: String, val value: String, val full: Boolean 
     val block: Boolean get() = full || value.length > BLOCK_CHARS || '\n' in value
 
     companion object {
-        const val MAX = 4
         const val BLOCK_CHARS = 60
         /** a block shows at most this many lines; more of it scrolls inside the card */
         const val BLOCK_LINES = 8
@@ -445,7 +446,7 @@ data class ApprovalLine(val label: String, val value: String, val full: Boolean 
                 val value = t("value")
                 val full = (o["full"] as? JsonPrimitive)?.content == "true"
                 if (value.isEmpty()) null else ApprovalLine(label, value, full)
-            }.take(MAX)
+            }
         }
     }
 }

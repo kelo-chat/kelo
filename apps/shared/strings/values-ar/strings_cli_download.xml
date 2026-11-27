@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ar text for strings_cli_download.xml (generated from values/strings_cli_download.xml by tools/strings_sync.py; edit freely, keep the names) -->
+<resources>
+    <string name="cli_download_title">تنزيل %1$s؟</string>
+    <string name="cli_download_body">سيتم تنزيل %1$s إلى خادم Kelo الخاص بك. بعد التنزيل، سجّل الدخول مرة واحدة لاستخدامه.</string>
+    <string name="cli_download_last_size">الحجم الأخير على هذا الخادم: %1$s</string>
+    <string name="cli_download_last_time">استغرق في المرة السابقة %1$s</string>
+    <plurals name="cli_download_minutes">
+        <item quantity="zero">%d دقيقة</item>
+        <item quantity="one">دقيقة واحدة</item>
+        <item quantity="two">دقيقتان</item>
+        <item quantity="few">%d دقائق</item>
+        <item quantity="many">%d دقيقة</item>
+        <item quantity="other">%d دقيقة</item>
+    </plurals>
+    <string name="cli_download_yes">تنزيل</string>
+    <string name="cli_download_button">تنزيل</string>
+    <string name="cli_download_step_preparing">جارٍ التحضير…</string>
+    <string name="cli_download_step_building">جارٍ التنزيل…</string>
+    <string name="cli_download_step_starting">جارٍ التشغيل…</string>
+    <string name="cli_download_elapsed">%1$s حتى الآن</string>
+    <string name="cli_download_cancel">إلغاء التنزيل</string>
+    <string name="cli_download_retry">حاول مرة أخرى</string>
+    <string name="cli_download_failed">لم يكتمل التنزيل.</string>
+    <string name="cli_download_cancel_late">كان التنزيل قد اكتمل بالفعل، لذلك لم يُلغَ.</string>
+    <string name="cli_download_delete">حذف التنزيل</string>
+    <string name="cli_download_removing">جارٍ الحذف…</string>
+    <string name="cli_download_delete_confirm">هل تريد حذف %1$s من خادم Kelo الخاص بك؟</string>
+    <string name="cli_download_delete_login">حذف تسجيل الدخول أيضًا</string>
+    <string name="cli_download_delete_login_kept">سيبقى تسجيل دخولك محفوظًا، لذا سيعمل فورًا إذا قمت بتنزيله مجددًا.</string>
+    <string name="cli_download_delete_login_gone">ستحتاج إلى تسجيل الدخول مجددًا بعد تنزيله مرة أخرى.</string>
+    <string name="cli_download_delete_main">هذا هو نموذجك الرئيسي. اختر نموذجًا رئيسيًا آخر أولاً.</string>
+    <string name="cli_download_restart_note">سيُعاد تشغيل خادم Kelo مرة واحدة في نهاية هذا التنزيل. تبقى المحادثات والبيانات كما هي.</string>
+    <string name="cli_download_work_title">يعمل الآن، وإعادة التشغيل ستوقفه:</string>
+    <string name="cli_download_work_after">ستتابع المهام الخلفية والتشغيلات التلقائية عملها بنفسها بعد ذلك، وتحصل ردود المحادثة على زر متابعة، ويُعاد السؤال عن طلب الموافقة المفتوح.</string>
+    <string name="cli_download_work_unknown">تعذّرت قراءة ما يعمل على الخادم الآن.</string>
+    <string name="cli_download_work_chat">رد المحادثة</string>
+    <string name="cli_download_work_schedule">تشغيل تلقائي</string>
+    <string name="cli_download_work_background">مهمة في الخلفية</string>
+    <string name="cli_download_work_job">مهمة خلفية</string>
+    <string name="cli_download_work_approval">طلب موافقة</string>
+    <string name="cli_download_work_payment">دفعة</string>
+    <string name="cli_download_work_running">يعمل منذ %1$s</string>
+    <string name="cli_download_work_waiting">بانتظارك منذ %1$s</string>
+    <string name="cli_download_work_starts">يبدأ في %1$s</string>
+    <string name="cli_download_yes_anyway">نزّل على أي حال</string>
+    <string name="cli_download_step_restarting">جارٍ إعادة تشغيل خادم Kelo…</string>
+</resources>

@@ -211,6 +211,7 @@ public enum ChatItem: Equatable, Sendable, Identifiable {
     public struct Connect: Equatable, Sendable {
         public var key: String, service: String
         public var state: CardState = .open
+        public var addAccount = false
     }
 
     public struct KeySaved: Equatable, Sendable {
@@ -363,7 +364,7 @@ public enum ChatReducer {
             // the assistant asked the user to connect a service: the card appears right here
             if r.name == "connect_service" && !r.isError && !r.already, let service = chip?.service {
                 supersede(&next) { if case .connect(let c) = $0 { return c.service == service }; return false }
-                next.append(.connect(.init(key: newKey(), service: service)))
+                next.append(.connect(.init(key: newKey(), service: service, addAccount: r.addAccount)))
             }
             if r.name == "save_found_secret" && !r.isError, let s = KeySavedRules.of(r) {
                 supersede(&next) { if case .keySaved(let k) = $0 { return k.name == s.name }; return false }

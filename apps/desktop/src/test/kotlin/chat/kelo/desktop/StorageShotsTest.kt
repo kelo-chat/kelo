@@ -4,7 +4,6 @@ import chat.kelo.app.res.*
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
@@ -35,7 +34,7 @@ import java.net.URI
  */
 @OptIn(ExperimentalTestApi::class)
 class StorageShotsTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = timedComposeRule()
     @get:Rule val tmp = TemporaryFolder()
     private val procs = mutableListOf<Process>()
     private val start = androidx.compose.runtime.mutableStateOf<String?>(null)

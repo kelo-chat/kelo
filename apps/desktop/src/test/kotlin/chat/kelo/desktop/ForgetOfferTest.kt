@@ -4,7 +4,6 @@ import chat.kelo.app.res.*
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performSemanticsAction
 import chat.kelo.app.connectors.ConnectorData
@@ -27,7 +26,7 @@ import org.junit.rules.TemporaryFolder
  * connector. Screenshot: build/parity (or $KELO_SHOTS) forget-offer-en-*.png.
  */
 class ForgetOfferTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = timedComposeRule()
     @get:Rule val tmp = TemporaryFolder()
     private var mock: MockServer? = null
 

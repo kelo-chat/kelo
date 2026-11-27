@@ -1,3 +1,5 @@
+import asyncio
+
 import httpx
 import pytest
 
@@ -5,6 +7,7 @@ from assistant import i18n
 from assistant.cli_runner import create_app
 from assistant.providers import ChatRequest, Done, ProviderError, TextDelta, Thinking, ToolCall, Usage, stream_chat
 from assistant.providers import cli_agents, cli_manage, cli_remote
+from test_server import Running
 
 TOKEN = "r" * 32
 REQ = ChatRequest(model="sonnet", messages=[{"role": "user", "content": "hi"}], tools=[{"type": "function"}],
@@ -61,17 +64,17 @@ async def test_runner_requires_the_shared_token(monkeypatch):
         assert (await c.get("/status")).status_code == 401
         assert (await c.get("/healthz")).status_code == 200
         monkeypatch.setenv("CLI_RUNNER_TOKEN", "x" * 32)  # server configured with a different token
-        with pytest.raises(ProviderError, match="CLI_RUNNER_TOKEN"):
+        with pytest.raises(ProviderError, match="not answering"):
             [e async for e in cli_remote.stream(cli_manage.CLAUDE, REQ, client=c)]
         assert (await cli_remote.status(cli_manage.CLAUDE, client=c))["installed"] is False
 
 
 async def test_sidecar_down_gives_the_command_that_turns_it_on(monkeypatch):
     monkeypatch.setenv("ASSISTANT_CLI_CLAUDE_URL", "http://127.0.0.1:1")  # nothing listens here
-    with pytest.raises(ProviderError, match="docker compose --profile claude up -d --build"):
+    with pytest.raises(ProviderError, match="not answering"):
         [e async for e in cli_remote.stream(cli_manage.CLAUDE, REQ)]
     st = await cli_remote.status(cli_manage.CLAUDE)
-    assert st["installed"] is False and "docker compose --profile claude up -d" in st["hint"]
+    assert st["installed"] is False and "not answering" in st["hint"] and "docker" not in st["hint"]
 
 
 async def test_status_goes_through_the_sidecar_with_version_and_update_hint(monkeypatch):
@@ -85,15 +88,15 @@ async def test_status_goes_through_the_sidecar_with_version_and_update_hint(monk
         st = await cli_remote.status(cli_manage.CLAUDE, client=c)
     assert st["installed"] and st["logged_in"] is False and st["remote"] and st["installable"] is False
     assert st["version"] == "2.9.9 (Claude Code)"
-    assert "docker compose exec -it claude-cli claude" in st["hint"]  # how to log in inside the sidecar
-    assert st["update_hint"] == "Update to the latest: assistant update --cli claude"
+    assert st["hint"] == "Sign in below to use Claude."  # the app's own sign-in, no terminal
+    assert st["update_hint"] == "Claude can't be updated from the app here."
     tok = i18n.use("ko")
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://runner") as c:
             st = await cli_remote.status(cli_manage.CLAUDE, client=c)
     finally:
         i18n.reset(tok)
-    assert st["update_hint"] == "최신으로 업데이트: assistant update --cli claude"
+    assert st["update_hint"] == "여기서는 앱으로 Claude을(를) 업데이트할 수 없어요."
 
 
 async def test_stream_chat_uses_the_sidecar_when_configured(monkeypatch):
@@ -114,7 +117,7 @@ async def test_stream_chat_uses_the_sidecar_when_configured(monkeypatch):
 
 async def test_install_is_refused_in_sidecar_mode(monkeypatch):
     monkeypatch.setenv("ASSISTANT_CLI_AGY_URL", "http://agy-cli:9300")
-    with pytest.raises(ProviderError, match="--profile agy"):
+    with pytest.raises(ProviderError, match="not on your Kelo server yet"):
         await cli_manage.install_agy()
 
 
@@ -155,7 +158,7 @@ async def test_agy_models_command_is_parsed(tmp_path, monkeypatch):
         "gemini-3.8-flash-low": "Gemini 3.8 Flash (Low)", "claude-sonnet-4-6": "Claude Sonnet 4.6"}
 
     fake.write_text("#!/bin/sh\necho 'Please sign in first'\n")  # not logged in: no tab-separated rows
-    with pytest.raises(ProviderError, match="signed in to agy"):
+    with pytest.raises(ProviderError, match="Check that you are signed in"):
         await cli_manage.cli_models(cli_manage.AGY)
     monkeypatch.setenv("AGY_COMMAND", str(tmp_path / "missing"))
     with pytest.raises(ProviderError):
@@ -280,3 +283,36 @@ async def test_warm_endpoint_asks_for_the_token_and_hands_the_request_to_cli_age
         assert r.json() == {"warm": True} and seen == [(cli_manage.AGY, "chat", "m")]
         monkeypatch.setenv("ASSISTANT_CLI_AGY_URL", "http://runner")
         assert await cli_remote.warm(cli_manage.AGY, ChatRequest(model="m", messages=[], purpose="chat"), client=c) is True
+
+
+async def test_status_says_when_a_chat_uses_the_cli(monkeypatch):
+    async def fake_status(provider, local=False):
+        return {"installed": True, "installable": True, "logged_in": False, "version": "2.9.9", "hint": ""}
+
+    monkeypatch.setattr("assistant.cli_runner.cli_manage.cli_status", fake_status)
+    gate = asyncio.Event()
+
+    async def slow_stream(provider, req, **kw):
+        yield TextDelta("chunk")
+        await gate.wait()
+        yield Done("stop")
+
+    app = create_app("claude", TOKEN, stream_fn=slow_stream)
+    body = {"request": {"model": "m", "messages": [], "purpose": "chat"}}
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    async with Running(app) as srv, httpx.AsyncClient(base_url=srv.url) as c:
+        st0 = (await c.get("/status", headers=headers)).json()
+        assert st0["busy"] is False
+        async with c.stream("POST", "/run", json=body, headers=headers) as resp:
+            assert resp.status_code == 200
+            it = resp.aiter_lines()
+            line = await anext(it)
+            assert "chunk" in line
+            st_busy = (await c.get("/status", headers=headers)).json()
+            assert st_busy["busy"] is True
+            gate.set()
+            async for _ in it:
+                pass
+        st_after = (await c.get("/status", headers=headers)).json()
+        assert st_after["busy"] is False
+

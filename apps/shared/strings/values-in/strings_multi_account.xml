@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- in text for strings_multi_account.xml (edit freely, keep the names) -->
+<resources>
+    <string name="device_add_account">Tambah akun %1$s lain</string>
+    <string name="device_account_problem">Login akun ini sudah tidak berfungsi. Masuk lagi, ya.</string>
+    <string name="device_sign_in_again">Masuk lagi</string>
+    <string name="device_disconnect_account_confirm">Putuskan %1$s? Token yang tersimpan untuk akun ini akan dihapus.\nAkses di sisi %2$s bisa kamu cabut terpisah di “Aplikasi yang diizinkan” pada pengaturan %2$s.</string>
+    <string name="device_other_account">Kamu masuk sebagai %1$s, akun yang berbeda, jadi akun itu ditambahkan sebagai akun baru.</string>
+    <string name="device_account_renewed">%1$s sudah tersambung, jadi hanya login-nya yang diperbarui.</string>
+</resources>

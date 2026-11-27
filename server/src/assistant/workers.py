@@ -138,7 +138,24 @@ CHECKOUT_BRIEF = ("You are the payment specialist. You complete one checkout and
                   "checkout_submit, and read the shop's own confirmation and call purchase_result. When the cart differs from the "
                   "assignment (another item, a higher price, an extra fee, a sign-up) or a choice is missing, do not guess: report "
                   "needs_input and name it. When the offer is gone or the shop refuses, report blocked. Never start a second purchase for "
-                  "an order whose outcome is not settled. Put the outcome (placed, not_placed or unknown) and the confirmation in the report.")
+                  "an order whose outcome is not settled. Put the outcome (placed, not_placed or unknown) and the confirmation in the report. "
+                  "A purchase with no cart (a ticket, a booking, a form on the page) has no cart to check: the choices you make on the "
+                  "page as the assignment says are the order, and they are not a missing choice.")
+# a schedule's ordered purchase goes to the payment specialist from the start (start_job): the assignment's own steps come first
+ORDERED_STEPS = ("This is the one purchase the schedule ordered, done by you from start to end. The assignment's own steps are part of "
+                 "it and come before paying: first look at the site's own record of what is already bought (its history or order "
+                 "page), then make the choices on the page, then pay. When that record shows this purchase is already made, do not "
+                 "pay: report done and say what the record shows.")
+# an older checkout job of the same schedule that only waited and never paid, closed by the schedule's next run (start_job)
+CLOSED_NOT_PLACED = ("Closed as not placed by the next run of its schedule: it was waiting and nothing was paid (no pay control was "
+                     "pressed).")
+# the owner's urgent notice when a run nobody watches could not start its purchase for that reason (server.py: activity.notify)
+OPEN_CHECKOUT_NOTICE = N_("The purchase was not started: checkout job {job} on {site} is still open. Please look at that job.")
+# a run nobody watches asked for a checkout on a shop whose older checkout job is still open (start_job)
+OPEN_CHECKOUT_REPORT = ("Not started: checkout job {job} on {host} is still open, and a shop gets one checkout job at a time. Nothing was "
+                        "bought or paid now. Do not resume or message that job from this run, and do not try another way: end this run "
+                        "and report, in one line, that this purchase was not started because checkout job {job} on {host} is still open "
+                        "and the owner should look at it.")
 # The phone split (docs/phone-worker.md): only a job of kind "phone" drives the Android device; every other run has no phone tool.
 PHONE_NOTE = (" You have no phone tools: when the job needs an app on the Android device, say so in details and put a phone brief there "
               "(the app, the goal in the user's terms, the choices already made, the limits the user set, where to stop), so a phone job "
@@ -266,6 +283,14 @@ class WorkerHost:
     tab_state: Callable[[str], str] = lambda _tab: "none"
     adopt_records: Callable[[list[int], int | None], None] = lambda _ids, _task: None
     step_busy: Callable[[], bool] = lambda: False
+    # (url) when the running scheduled run's own purchase permission names this site and still has its purchase left
+    # (schedule_grants.ordered_purchase): what that permission covers, in the owner's words (purchase_cover); "" otherwise
+    ordered_site: Callable[[str], str] = lambda _url: ""
+    # (tab) the payment journal shows this tab never paid and has nothing in flight (pay_terms.AttemptJournal.settled_unpaid)
+    pay_settled: Callable[[str], bool] = lambda _tab: False
+    # (job row, schedule name) a run nobody watches could not start its purchase: an older checkout job of the shop is open; the
+    # owner's urgent notice (activity.notify), whatever the run's own summary says
+    open_checkout_notice: Callable[[dict[str, Any], str], Any] = lambda _row, _name: None
 
 
 @dataclass
@@ -430,6 +455,10 @@ class Workers:
                              ("pickups", "INTEGER NOT NULL DEFAULT 0"), ("picked_up_at", "REAL NOT NULL DEFAULT 0")):
                 if col not in have:   # job_cuts.py: the last cut, the cuts in a row, the pick-ups, when the last one started
                     store._db.execute(f"ALTER TABLE workers ADD COLUMN {col} {ddl}")
+            if "parent_self_started" not in have:   # the run that handed the job over was self-started: so is the job (no cards)
+                store._db.execute("ALTER TABLE workers ADD COLUMN parent_self_started INTEGER NOT NULL DEFAULT 0")
+            if "reusable" not in have:   # whether the finished job is worth keeping as a skill (skill_worth.py); NULL = not judged yet
+                store._db.execute("ALTER TABLE workers ADD COLUMN reusable INTEGER")
             store._db.commit()
         self.items = JobItems(store, clock, self._items_total)   # the list each job keeps (job_items.py)
 
@@ -450,6 +479,8 @@ class Workers:
         if not fields:
             return
         fields["updated_at"] = self._clock()
+        if "finished_at" in fields:   # a new run state (resumed, finished again): its skill verdict is judged again (skill_worth.py)
+            fields.setdefault("reusable", None)
         cols = ", ".join(f"{k} = ?" for k in fields)
         self.store._run(f"UPDATE workers SET {cols} WHERE id = ?", (*fields.values(), wid))
         if STANDING_FIELDS & fields.keys():   # where the job stands changed: a scheduled run waiting for it follows (scheduled_runs.HandedRuns)
@@ -468,6 +499,18 @@ class Workers:
     def transcript(self, wid: str) -> list[dict[str, Any]]:
         return [json.loads(r["message"]) for r in self.store._all(
             "SELECT message FROM worker_messages WHERE worker_id = ? ORDER BY seq", (wid,))]
+
+    def reusable(self, wid: str) -> bool | None:
+        """Kelo's judgment whether this finished job is worth keeping as a skill (skill_worth.py); None = not judged yet."""
+        r = self._row(wid)
+        v = r["reusable"] if r is not None else None
+        return None if v is None else bool(v)
+
+    def set_reusable(self, wid: str, value: bool, finished_at: float) -> bool:
+        """Keep the verdict for the run it was made for (`finished_at` as read when the judgment began). A job resumed or finished
+        again since then is left alone. Not _update: the judgment must not move updated_at or count as a state change."""
+        return self.store._run("UPDATE workers SET reusable = ? WHERE id = ? AND status = 'done' AND finished_at = ?",
+                               (int(value), str(wid), finished_at)).rowcount > 0
 
     def _clear_cuts(self, wid: str) -> None:
         self.store._run("UPDATE workers SET cuts = 0 WHERE id = ? AND cuts > 0", (wid,))
@@ -745,11 +788,25 @@ class Workers:
                 url = "https://" + url
             else:
                 return JobStart("", "Error: url must be a web address (https://...).")
+        if (kind in ("browser", "general", tool_roles.CHECKOUT_KIND) and not by_app and url and self.host.pay_split
+                and str((current_turn.get() or {}).get("source") or "").startswith("schedule:")
+                and (cover := self._safe(lambda: self.host.ordered_site(url), ""))):
+            # a scheduled run hands over the purchase its own permission orders on that site: the payment specialist does the whole
+            # job in ONE tab (finding, choosing, paying), so nothing is chosen twice and no step is repeated in a second tab where the
+            # repeat guard (done_once.py) would stop it (p-repeat-guard-handover)
+            kind = tool_roles.CHECKOUT_KIND
+            task = f"{task}\n{cover} {ORDERED_STEPS}"
         if kind == tool_roles.CHECKOUT_KIND:
             if not url:
                 return JobStart("", ("Error: a checkout job needs url: the shop's home page (it clicks to the cart itself). Write the whole assignment in task: the items "
                                      "with variants and quantities, the quoted total and currency, delivery and contact choices, the limits the user set."))
-            if (other := self._open_checkout(host_of(url))) is not None:
+            while (other := self._open_checkout(host_of(url))) is not None and (current_turn.get() or {}).get("unattended"):
+                # a run nobody watches (a schedule's run) never steers an older payment job: either it closes it (the same schedule's
+                # job that only waits and never paid: not placed) and goes on, or it stops here with a typed block and the owner's notice
+                if not await self._close_stale_checkout(other):
+                    self._open_checkout_stop(other, host_of(url))
+                    return JobStart("", OPEN_CHECKOUT_REPORT.format(job=other, host=host_of(url)))
+            if other is not None:
                 return JobStart("", (f"Error: checkout job {other} for this shop is still open. A shop gets one checkout window at a time: continue that "
                                      "job with worker_message or resume instead of starting another (a new job is not a way to retry an unresolved order)."))
         profile = str(args.get("profile") or "").strip()
@@ -761,20 +818,27 @@ class Workers:
         files = [str(f).strip()[:200] for f in (args.get("files") or []) if str(f).strip()][:10] if isinstance(args.get("files"), list) else []
         steps = self.limits.stretch(kind)
         parent = current_turn.get() or {}
+        own = str(parent.get("source") or "")
+        if by_app and current_worker.get() and str(parent.get("parent_source") or "").startswith("schedule:"):
+            # the app hands a scheduled run's job's checkout to the payment specialist on that run's behalf: the new job belongs to the
+            # run as a job it handed over itself (its schedule's permissions; one level of parent_source stays enough)
+            own = str(parent["parent_source"])
+        source = own or "chat"
         wid = "w" + secrets.token_hex(3)
         while self._row(wid) is not None:
             wid = "w" + secrets.token_hex(3)
         now = self._clock()
         title = str(args.get("title") or "").strip()[:80] or title_from(task)
         self.store._run(
-            "INSERT INTO workers(id, kind, title, task, url, files, status, parent_task_id, parent_source, parent_cond, tab, created_at, "
-            "updated_at, max_steps, deadline_at, minutes, token_cap) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO workers(id, kind, title, task, url, files, status, parent_task_id, parent_source, parent_cond, parent_self_started, "
+            "tab, created_at, updated_at, max_steps, deadline_at, minutes, token_cap) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (wid, kind, title, task[:8000], url, json.dumps(files, ensure_ascii=False), "running", parent.get("task_id"),
-             str(parent.get("source") or "chat"), str(parent.get("cond") or "")[:80], f"task:{wid}", now, now, steps, 0, 0, 0))
+             source, str(parent.get("cond") or "")[:80], int(bool(parent.get("self_started"))), f"task:{wid}",
+             now, now, steps, 0, 0, 0))
         if profile:
             self.store._run("UPDATE workers SET profile = ? WHERE id = ?", (profile, wid))
             self.host.bind_profile(f"task:{wid}", profile)
-        started = self._safe(lambda: self.host.started_by(str(parent.get("source") or "")), None)
+        started = self._safe(lambda: self.host.started_by(own), None)
         self._append(wid, 0, {"role": "user", "content": self._brief(wid, task, kind, url, files, started)})
         try:
             self.host.on_delegate(str(parent.get("turn_id") or ""), wid)
@@ -784,7 +848,7 @@ class Workers:
         try:   # the job runs from here on: what only shows it may fail without hiding that it started
             self._prune()
             await emit_ui({"type": "worker", "id": wid, "status": "running", "title": title})
-            if self.chat_views is not None and str(parent.get("source") or "chat") in ("chat", "api"):
+            if self.chat_views is not None and source in ("chat", "api"):
                 # a job a chat asked for shows its tab (or the phone) in the chat from its start (chat_views.py); its first card follows
                 if kind == tool_roles.PHONE_KIND:
                     self.chat_views.open(PHONE_KEY, "phone", worker_id=wid)
@@ -808,6 +872,30 @@ class Workers:
 
     def open_checkout(self, host: str) -> str | None:
         return self._open_checkout(host)
+
+    async def _close_stale_checkout(self, wid: str) -> bool:
+        """The next run of the same schedule meets that schedule's older checkout job of this shop. When the job only waits (needs_input,
+        blocked, interrupted) and the payment journal shows its tab never paid and has nothing in flight, it is closed as not placed
+        (stopped, with that line) and True is returned: the new run starts fresh. A job that is working, that another starter began, or
+        whose tab pressed or may have pressed a pay control keeps blocking (False)."""
+        r = self._row(wid)
+        source = str((current_turn.get() or {}).get("source") or "")
+        if (r is None or not source.startswith("schedule:") or str(r["parent_source"] or "") != source
+                or r["status"] not in ("needs_input", "blocked", "interrupted") or not self._safe(lambda: self.host.pay_settled(r["tab"]), False)):
+            return False
+        await self.stop(wid)
+        self._update(wid, error=CLOSED_NOT_PLACED)
+        log.info("worker %s: closed as not placed by the next run of %s", wid, source)
+        return True
+
+    def _open_checkout_stop(self, wid: str, host: str) -> None:
+        """A run nobody watches could not start its purchase: the run's typed block (run_blocks owner_step on the site: the run may end
+        blocked on it) and the owner's urgent notice naming the job (open_checkout_notice), which does not depend on the run's summary."""
+        from . import run_blocks
+        run_blocks.note("owner_step", run_blocks.site_on(host))
+        started = self._safe(lambda: self.host.started_by(str((current_turn.get() or {}).get("source") or "")), None) or {}
+        row = self._row(wid) or {"id": wid, "url": f"https://{host}/"}
+        self._safe(lambda: self.host.open_checkout_notice(dict(row), str(started.get("name") or "")), None)
 
     def _open_checkout(self, host: str) -> str | None:
         """The id of a checkout job on this shop that is running or paused (one checkout window per shop at a time), else None."""
@@ -1899,8 +1987,10 @@ class Workers:
         ]
 
 
-def worker_routes(app: FastAPI, workers: Workers, auth: Callable[..., Any]) -> None:
-    """GET /api/workers, GET /api/workers/{id}, POST /api/workers/{id}/resume|stop|message (contracts next to serialize())."""
+def worker_routes(app: FastAPI, workers: Workers, auth: Callable[..., Any], *,
+                  worth: Callable[[dict[str, Any]], dict[str, bool]] | None = None) -> None:
+    """GET /api/workers, GET /api/workers/{id}, POST /api/workers/{id}/resume|stop|message (contracts next to serialize()).
+    `worth`: the two skill fields of a finished job (skill_worth.py), added to GET /api/workers/{id}."""
 
     @app.get("/api/workers", dependencies=[Depends(auth)])
     async def list_workers(limit: int = 50, status: str | None = None, parent_task_id: int | None = None) -> dict[str, Any]:
@@ -1911,7 +2001,7 @@ def worker_routes(app: FastAPI, workers: Workers, auth: Callable[..., Any]) -> N
         w = workers.get(wid)
         if w is None:
             raise HTTPException(404, "no such job")
-        return w
+        return {**w, **(worth(w) if worth is not None else {})}
 
     @app.post("/api/workers/{wid}/resume", dependencies=[Depends(auth)])
     async def resume_worker(wid: str, body: ResumeIn | None = None) -> dict[str, Any]:

@@ -443,12 +443,12 @@
     <string name="model_first_body">Kelo needs an AI model and its key before it can answer. You can change it later.</string>
     <string name="model_first_button">Choose a model</string>
     <string name="model_cli_installing">Installing… (can take a few minutes)</string>
-    <string name="model_cli_unreachable">Can\'t reach the CLI container</string>
-    <string name="model_cli_not_installed">The CLI isn\'t installed</string>
-    <string name="model_cli_login_needed">The CLI is installed but needs you to sign in</string>
-    <string name="model_cli_ok_remote">✓ CLI container running · Signed in</string>
-    <string name="model_cli_ok_local">✓ CLI installed · Signed in</string>
-    <string name="model_cli_ok_unknown">✓ CLI installed · Can\'t check sign-in status</string>
+    <string name="model_cli_unreachable">Not answering on your Kelo server right now</string>
+    <string name="model_cli_not_installed">Not installed on your Kelo server</string>
+    <string name="model_cli_login_needed">Ready, but you need to sign in</string>
+    <string name="model_cli_ok_remote">✓ On your Kelo server · Signed in</string>
+    <string name="model_cli_ok_local">✓ Installed · Signed in</string>
+    <string name="model_cli_ok_unknown">✓ Installed · Can\'t check the sign-in</string>
     <string name="model_cli_install">Install</string>
     <string name="model_cli_installed_msg">Installed</string>
     <string name="model_cli_version">Version %1$s</string>
@@ -1718,6 +1718,7 @@
     <string name="chat_ask_from_reply">Asked during an earlier reply</string>
     <string name="chat_ask_titled">%1$s · %2$s</string>
     <string name="chat_ask_resolved">%1$s: %2$s</string>
+    <string name="chat_ask_resolved_site">%1$s · %2$s: %3$s</string>
     <string name="handover_title">%1$s wants to confirm a person is there</string>
     <string name="handover_body">Solve it yourself and Kelo will carry on.</string>
     <string name="handover_solve">Solve it</string>

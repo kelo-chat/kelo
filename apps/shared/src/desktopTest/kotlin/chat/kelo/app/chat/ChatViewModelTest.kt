@@ -238,7 +238,8 @@ class ChatViewModelTest {
         }
         until("all 12 ready") { vm.state.value.ready.size == 12 }
         vm.send(words = words)
-        until("first turn sent") { turnBodies().isNotEmpty() }
+        // the first reply must be over: a send while it runs is not taken (ChatTurns.send)
+        until("first reply done") { !vm.state.value.busy && turnBodies().size == 1 }
         val firstAtts = turnBodies().first()["attachments"]!!.jsonArray
         assertEquals(10, firstAtts.size)
         val remaining = vm.state.value.attachments

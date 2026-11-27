@@ -7,13 +7,21 @@ import KeloShared
 public struct ChatConnectPanel: View {
     let service: String
     let onChanged: () -> Void
+    /// The card asked to add another account of a connected service: the code form opens although one is connected.
+    let addAccount: Bool
+    /// The panel's own sign-in ended connected (the card's "Notify agent" waits for it while adding an account).
+    let onSignedIn: () -> Void
     @Environment(AppModel.self) private var app
     @State private var tick = 0
 
-    public init(service: String, onChanged: @escaping () -> Void) { self.service = service; self.onChanged = onChanged }
+    public init(service: String, onChanged: @escaping () -> Void, addAccount: Bool = false, onSignedIn: @escaping () -> Void = {}) {
+        self.service = service; self.onChanged = onChanged; self.addAccount = addAccount; self.onSignedIn = onSignedIn
+    }
 
     public var body: some View {
-        if let api = app.api { Loaded(service: service, api: api, tick: $tick, onChanged: onChanged).id(ObjectIdentifier(api)) }
+        if let api = app.api {
+            Loaded(service: service, api: api, tick: $tick, onChanged: onChanged, addAccount: addAccount, onSignedIn: onSignedIn).id(ObjectIdentifier(api))
+        }
     }
 
     private struct Loaded: View {
@@ -21,10 +29,13 @@ public struct ChatConnectPanel: View {
         let api: KeloApi
         @Binding var tick: Int
         let onChanged: () -> Void
+        let addAccount: Bool
+        let onSignedIn: () -> Void
         @State private var model: ConnectorInfoModel
 
-        init(service: String, api: KeloApi, tick: Binding<Int>, onChanged: @escaping () -> Void) {
+        init(service: String, api: KeloApi, tick: Binding<Int>, onChanged: @escaping () -> Void, addAccount: Bool, onSignedIn: @escaping () -> Void) {
             self.service = service; self.api = api; self._tick = tick; self.onChanged = onChanged
+            self.addAccount = addAccount; self.onSignedIn = onSignedIn
             _model = State(initialValue: ConnectorInfoModel(api: api, service: service))
         }
 
@@ -33,10 +44,14 @@ public struct ChatConnectPanel: View {
         @ViewBuilder private var content: some View {
             if let info = model.info {
                 if info.connect != nil {
-                    ConnectPanel(connector: info, api: api, onChanged: { tick += 1; onChanged() })
+                    ConnectPanel(connector: info, api: api, onChanged: { tick += 1; onChanged() }, addAccount: addAccount, onSignedIn: onSignedIn)
                 } else {
                     MutedText(info.status == "unsupported" ? info.description : L(R.string.connector_not_yet), small: true)
                 }
+            } else if model.missing {   // an id this server does not list: one line, never endless rows
+                MutedText(L(R.string.connector_unsupported_note), small: true)
+            } else if model.failed {
+                ErrorText(L(R.string.connect_failed), small: true)
             } else {
                 SkeletonRows(rows: 2)
             }
@@ -46,6 +61,7 @@ public struct ChatConnectPanel: View {
     /// What the shell puts in the environment for the chat.
     public static var builder: ChatConnectPanelBuilder {
         ChatConnectPanelBuilder({ id, changed in AnyView(ChatConnectPanel(service: id, onChanged: changed)) },
+                                add: { id, changed, signedIn in AnyView(ChatConnectPanel(service: id, onChanged: changed, addAccount: true, onSignedIn: signedIn)) },
                                 icon: { id, size in AnyView(ChatConnectorIcon(service: id, size: size)) })
     }
 }

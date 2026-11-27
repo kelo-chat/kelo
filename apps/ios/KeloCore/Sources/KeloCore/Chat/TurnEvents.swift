@@ -97,7 +97,7 @@ public enum TurnEvent: Equatable, Sendable {
 
     public struct ToolResult: Equatable, Sendable {
         public var id: String, name: String, output: String, isError: Bool, approved: Bool?
-        /// Facts the tool handed over next to its text (server agent/facts.py): connect_service {"already": true},
+        /// Facts the tool handed over next to its text (server agent/facts.py): connect_service {"already": true}, {"add_account": true},
         /// save_found_secret {"saved_key": {"service", "hosts"}}. Empty from an older server.
         public var facts: JSONObject
         public init(id: String, name: String, output: String, isError: Bool, approved: Bool?, facts: JSONObject = [:]) {
@@ -105,6 +105,8 @@ public enum TurnEvent: Equatable, Sendable {
         }
         /// connect_service: the service was connected before this call, so no connect card is shown.
         public var already: Bool { facts["already"]?.boolValue == true }
+        /// connect_service: the user asked to add another account of a service that is connected; the card opens on adding one.
+        public var addAccount: Bool { facts["add_account"]?.boolValue == true }
     }
 
     public struct ApprovalRequest: Equatable, Sendable {
@@ -484,7 +486,6 @@ public struct ApprovalCardInfo: Equatable, Sendable {
 
 /// One readable pair of an approval card ("Site" · "github.com").
 public struct ApprovalLine: Equatable, Sendable {
-    public static let max = 4
     /// A value longer than this is drawn as a block, not a cut line.
     public static let blockChars = 60
     public var label: String, value: String
@@ -497,7 +498,7 @@ public struct ApprovalLine: Equatable, Sendable {
     /// breaks. A schedule's Task line is the whole task, so it must not be clipped (server schedules.py, audit F6).
     public var block: Bool { full || value.count > ApprovalLine.blockChars || value.contains("\n") }
 
-    /// Only string fields count; a pair without a value is left out; at most `max`.
+    /// Only string fields count; a pair without a value is left out. Every other pair the server sends is kept (no cut).
     public static func parseList(_ e: JSON?) -> [ApprovalLine] {
         guard let arr = e?.arrayValue else { return [] }
         let lines = arr.compactMap { item -> ApprovalLine? in
@@ -507,7 +508,7 @@ public struct ApprovalLine: Equatable, Sendable {
             let full = o["full"].map { $0.boolValue == true || $0.stringValue == "true" } ?? false
             return value.isEmpty ? nil : ApprovalLine(label: t("label"), value: value, full: full)
         }
-        return Array(lines.prefix(max))
+        return lines
     }
 }
 

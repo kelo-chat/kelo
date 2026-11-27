@@ -25,6 +25,7 @@ class ClientIdIn(BaseModel):
 
 class DeviceStartIn(BaseModel):
     scope: str = Field(default="", max_length=20)
+    item: str = Field(default="", max_length=40)   # the account being reconnected (Microsoft); "" = add an account
 
 
 class EntryCardIn(BaseModel):
@@ -84,7 +85,7 @@ def router(ctx: AppContext) -> APIRouter:
     @router.post("/api/oauth/{provider}/start", dependencies=[Depends(require_auth)])
     async def start_oauth(provider: str, body: DeviceStartIn) -> dict[str, Any]:
         try:
-            return (await device_flows.start(device_provider(provider), body.scope)).public()
+            return (await device_flows.start(device_provider(provider), body.scope, body.item)).public()
         except OAuthError as e:
             raise HTTPException(422, str(e)) from None
 

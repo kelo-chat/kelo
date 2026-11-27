@@ -145,9 +145,16 @@ def refusal(preset_id: str, method: str, url: str, body: Any = None) -> str:
 
 def preset_of(item: str) -> str | None:
     """The preset (catalog connector id) of a vault item built into the server; None for anything else (an installed package, a
-    connection the model registered itself): those have no rules."""
+    connection the model registered itself): those have no rules. Every Microsoft account's item is the Outlook connector, the same
+    mapping effects.credential_connector gives it (microsoft_accounts.py), so a rule for Outlook applies to each account."""
     from .effects import _item_ids
-    return _item_ids().get((item or "").strip().casefold())
+    from .microsoft_accounts import is_item
+    key = (item or "").strip().casefold()
+    found = _item_ids().get(key)
+    if found is None and is_item(key):
+        from .oauth_connect import PROVIDERS as DEVICE
+        found = DEVICE["microsoft"].serves[0]
+    return found
 
 
 def classify(tool: Any, args: dict[str, Any] | None) -> Hit | None:

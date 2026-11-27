@@ -8,6 +8,7 @@ test is skipped where Ruby is missing. Shell scripts get `sh -n` / `bash -n`, an
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import stat
@@ -16,6 +17,8 @@ import tempfile
 from pathlib import Path
 
 import pytest
+
+from public_tree import private_file
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -110,7 +113,7 @@ def test_provision_uv_placeholders_are_filled_from_the_lock():
 
 def test_uv_version_matches_the_wsl_distro():
     """The Mac VM installs the same uv as the Windows distro (same provisioning story)."""
-    dockerfile = (REPO / "packaging" / "wsl" / "Dockerfile.distro").read_text()
+    dockerfile = private_file(REPO / "packaging" / "wsl" / "Dockerfile.distro").read_text()
     wsl_version = re.search(r"UV_VERSION=([0-9.]+)", dockerfile).group(1)
     assert _lock("vm.lock")["UV_VERSION"] == wsl_version
 
@@ -202,14 +205,14 @@ def test_template_text_has_no_forbidden_words():
 # --- provisioning script (parity with packaging/wsl/Dockerfile.distro) ---------------------------------------------------------
 
 def test_provision_has_the_same_docker_key_check_and_repo_as_the_wsl_distro():
-    dockerfile = (REPO / "packaging" / "wsl" / "Dockerfile.distro").read_text()
     provision = _read("provision.sh")
     fingerprint = "9DC858229FC7DD38854AE2D88D81803C0EBFCD88"
-    assert f'DOCKER_GPG_FINGERPRINT="{fingerprint}"' in dockerfile
     assert fingerprint in provision
     assert "gpg --show-keys" in provision
     assert "https://download.docker.com/linux/debian" in provision
     assert "bookworm stable" in provision
+    dockerfile = private_file(REPO / "packaging" / "wsl" / "Dockerfile.distro").read_text()   # the provision checks above run anyway
+    assert f'DOCKER_GPG_FINGERPRINT="{fingerprint}"' in dockerfile
     assert "download.docker.com/linux/debian bookworm stable" in dockerfile
 
 
@@ -401,8 +404,9 @@ def test_no_stage_script_names_a_wildcard_address():
 BUILD = REPO / "tools" / "build" / "mac-server-bundle.sh"
 
 
-def _build(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(["bash", str(BUILD), *args], capture_output=True, text=True, check=False, cwd=cwd or REPO, timeout=120)
+def _build(*args: str, cwd: Path | None = None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(["bash", str(BUILD), *args], capture_output=True, text=True, check=False, cwd=cwd or REPO, timeout=120,
+                          env={**os.environ, **(env or {})})
 
 
 def test_build_script_parses_and_is_executable():
@@ -434,8 +438,13 @@ def test_build_dry_run_prints_the_hardened_codesign_and_the_ditto_zip():
     assert "notarytool" not in text, "nothing is submitted to Apple without --notarize"
 
 
-def test_build_dry_run_with_notarize_prints_the_submission_only_when_asked():
-    out = _build("--dry-run", "--notarize")
+def test_build_dry_run_with_notarize_prints_the_submission_only_when_asked(tmp_path):
+    # a stand-in App Store Connect key file (KELO_ASC_ENV), so the run needs no key of the machine it runs on
+    key = tmp_path / "AuthKey_TEST.p8"
+    key.write_text("not a key\n")
+    asc_env = tmp_path / "kelo.env"
+    asc_env.write_text(f"KEY_ID=TESTKEYID\nISSUER_ID=00000000-0000-0000-0000-000000000000\nKEY_PATH={key}\n")
+    out = _build("--dry-run", "--notarize", env={"KELO_ASC_ENV": str(asc_env)})
     text = out.stdout + out.stderr
     assert "notarytool submit" in text and "--timeout 50m" in text
 

@@ -1,7 +1,7 @@
 # docker compose up -d --build        (run `assistant setup` first to create .env)
-# Subscription CLIs run in their own sidecars; setup stores your choice in COMPOSE_PROFILES (claude, agy).
+# Subscription CLIs run in their own sidecars (profiles claude, agy); the app downloads them when the user confirms
+# (the updater builds and starts them) and deletes them again.
 #   sign in from the phone app (My → Model → Sign in), or in a terminal: docker compose exec -it claude-cli claude (then /login) | docker compose exec -it agy-cli agy
-#   `assistant enable oauth` turns both profiles on and starts them
 #   update:  assistant update [name]   (backs up, rebuilds, restarts, checks health; rolls back by itself on failure; logins are kept)
 #   KELO_*_IMAGE below are unset normally; `assistant rollback` (or a failed update) sets them in a copy's env file to hold it at the
 #   previous images (assistant:rollback-<name>-<time>) until the next `assistant update`.

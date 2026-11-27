@@ -60,10 +60,10 @@ def test_setup_writes_the_settings_builds_once_and_never_prints_the_secret(tmp_p
     assert su.setup(m, auto=None) == 0 and read_env(env, "UPDATER_TOKEN") == token          # made once
     assert read_env(env, "KELO_AUTO_UPDATE") == "1" and read_env(env, "COMPOSE_PROFILES").count("updater") == 1
     assert su.off(m) == 0 and read_env(env, "COMPOSE_PROFILES") == "claude,kelo"
-    # `assistant setup` choosing CLIs keeps the updater profile
+    # a plain `assistant setup` keeps the updater profile (the CLI choice is no longer part of setup)
     su.setup(m, auto=False)
-    cli_setup(env, "chromium", interactive=False, clis=["agy"], out=lambda s: None, resources=None)
-    assert read_env(env, "COMPOSE_PROFILES") == "kelo,updater,agy"
+    cli_setup(env, "chromium", interactive=False, out=lambda s: None, resources=None)
+    assert "updater" in read_env(env, "COMPOSE_PROFILES").split(",")
 
 
 def test_windows_paths_become_the_docker_vms_path(monkeypatch):

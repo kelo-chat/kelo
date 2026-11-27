@@ -17,6 +17,7 @@ from ..netguard import NetGuardError
 from ..netguard import fetch as netguard_fetch
 from ..secret_requests import check_key
 from ..vault import VaultError
+from ..microsoft_accounts import MicrosoftAccounts, is_item
 from fastapi import APIRouter
 from .context import AppContext
 from .schemas import ExchangeIn, GitHubAppIn
@@ -104,7 +105,9 @@ def router(ctx: AppContext) -> APIRouter:
     @router.delete("/api/credentials/{name}", dependencies=[Depends(require_auth)])
     async def remove_credential(name: str) -> dict[str, Any]:
         """Disconnects a connection. "data" says what came from it that is still kept (connector_data.py); nothing is deleted here:
-        the app asks, and POST /api/connectors/{id}/forget deletes it on the owner's word."""
+        the app asks, and POST /api/connectors/{id}/forget deletes it on the owner's word. A Microsoft account leaves its own state
+        behind with it (microsoft_accounts.forget_state); while another Microsoft account is connected nothing is asked, and only the
+        last one asks what the whole service left."""
         if not store.delete_credential(name):
             raise HTTPException(404, "no such connection")
         spawn_sync(store, getattr(ctx, "keyring", None))
@@ -113,6 +116,11 @@ def router(ctx: AppContext) -> APIRouter:
         store.add_vault_log(name, "deleted", "removed by the user")
         for kind in ("key", "login"):
             entries.cancel_for(kind, name)
+        if is_item(name):
+            accounts = MicrosoftAccounts(store)
+            accounts.forget_state(name)
+            if accounts.all():
+                return {"ok": True, "data": {"files": 0, "notes": 0, "items": 0}}
         return {"ok": True, "data": connector_data.summary(name)}
 
     # ---- services connected with OAuth's device flow (a code typed on the service's own page). The token goes into the vault; no endpoint returns it.

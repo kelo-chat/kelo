@@ -101,14 +101,33 @@ class Run:
 
 
 async def confirm_order(system: str, user: str) -> dict[str, Any]:
-    """The order check's model request, answered: the cart matches (the checks of this module's tests are about cards, not the check)."""
+    """The order check's model request, answered: the cart matches (the checks of this module's tests are about cards, not the check).
+    Any other request (the second reading of the amount, amount_reading.py) finds no total in it, so a payment covered with no card on a
+    page without a total element asks: a test that pays such a payment with no card passes `Env(ask=reads(total, currency))`."""
     return {"verdict": "confirm", "reason": "matches"}
+
+
+def reads(total: Any, currency: str = "KRW") -> Callable[[str, str], Any]:
+    """The owner's main model for the payment's one-shot requests, scripted: the order check confirms the cart; the second reading of
+    the amount (amount_reading.py) answers `total` in `currency` (None: no total found). Every request is kept in `.asked`."""
+    from assistant import order_check
+    asked: list[tuple[str, str]] = []
+
+    async def ask(system: str, user: str) -> dict[str, Any]:
+        asked.append((system, user))
+        if system.startswith(order_check.SYSTEM):
+            return {"verdict": "confirm", "reason": "matches"}
+        return {"total": total, "currency": currency}
+    ask.asked = asked   # type: ignore[attr-defined]
+    return ask
 
 
 class Env:
     """One test's Kelo side: the store, wallet, shipping book, orders and the tools, on one browser page."""
 
-    def __init__(self, store: Any, page: Any, *, mode: str = "after", grants: Any = None, source: str = "chat"):
+    def __init__(self, store: Any, page: Any, *, mode: str = "after", grants: Any = None, source: str = "chat",
+                 ask: Callable[[str, str], Any] = confirm_order):
+        """`ask`: the owner's main model for the payment's one-shot requests (the order check, the second reading of the amount)."""
         self.store, self.page, self.mode, self.source = store, page, mode, source
 
         async def connect():
@@ -132,11 +151,11 @@ class Env:
             self.logged: list[tuple[str, str, str]] = []
             self.orders.on_use = lambda o, tool, kind, host: self.logged.append((tool, kind, host))
             self.tools = [*browser_tools(self.session, orders=self.orders),
-                          *purchase_tools(self.session, self.wallet, self.deliveries, grants=grants, orders=self.orders, ask=confirm_order),
+                          *purchase_tools(self.session, self.wallet, self.deliveries, grants=grants, orders=self.orders, ask=ask),
                           *vault_tools(store, self.session, self.transient, grants=grants, orders=self.orders),
                           *order_tools(self.orders, self.session, self.book, self.forms, grants=grants, wallet=self.wallet)]
         else:
-            self.tools = [*browser_tools(self.session), *purchase_tools(self.session, self.wallet, self.deliveries, grants=grants, ask=confirm_order),
+            self.tools = [*browser_tools(self.session), *purchase_tools(self.session, self.wallet, self.deliveries, grants=grants, ask=ask),
                           *vault_tools(store, self.session, self.transient, grants=grants)]
         self.by_name = {t.name: t for t in self.tools}
 

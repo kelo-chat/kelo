@@ -25,6 +25,7 @@ def router(ctx: AppContext) -> APIRouter:
     pending_approvals = ctx.pending_approvals
     require_auth = ctx.require_auth
     running_turns = ctx.running_turns
+    skill_worth = ctx.skill_worth
     store = ctx.store
     turn_line = ctx.turn_line
     turns = ctx.turns
@@ -71,7 +72,7 @@ def router(ctx: AppContext) -> APIRouter:
         task = activity.task(task_id, full=True)
         if task is None:
             raise HTTPException(404, "no such task")
-        return {**live_fields(task), "approvals": activity.approvals(50, task_id=task_id)}
+        return {**live_fields(task), **skill_worth.for_task(task), "approvals": activity.approvals(50, task_id=task_id)}
 
     @router.post("/api/tasks/{task_id}/stop", dependencies=[Depends(require_auth)])
     async def stop_task(task_id: int) -> dict[str, bool]:

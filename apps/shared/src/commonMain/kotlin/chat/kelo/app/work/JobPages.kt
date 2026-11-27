@@ -50,7 +50,6 @@ import chat.kelo.app.ui.components.PrimaryButton
 import chat.kelo.app.ui.components.SecondaryButton
 import chat.kelo.app.ui.components.SkeletonRows
 import chat.kelo.app.ui.theme.Kelo
-import kotlinx.coroutines.delay
 
 /**
  * One background job: what it was asked, where it is (its state, step budget, the steps so far as a small timeline) and what it
@@ -66,16 +65,14 @@ fun JobPage(vm: AgentViewModel, id: String, onBack: () -> Unit, onOpenLive: (Str
     var answering by remember { mutableStateOf(false) }
     val workChanged by LocalAppServices.current.agentActivity.workChanged.collectAsStateWithLifecycle()
     LaunchedEffect(id, tick, workChanged) {
-        while (true) {
+        chat.kelo.app.agent.RunFollow.follow({
             try {
                 detail = vm.worker(id)
                 failed = false
             } catch (e: ApiError) {
                 failed = true
             }
-            if (detail?.status != chat.kelo.app.agent.Worker.RUNNING) break
-            delay(3_000)
-        }
+        }) { chat.kelo.app.agent.RunFollow.jobGoesOn(detail) }
     }
     AgentSubPage(detail?.title?.ifBlank { null } ?: string(Res.string.work_job_title), onBack) {
         Column(
@@ -117,7 +114,7 @@ fun JobPage(vm: AgentViewModel, id: String, onBack: () -> Unit, onOpenLive: (Str
                     }
                     d.error?.takeIf { it.isNotBlank() }?.let { ErrorText(it, small = true) }
                     chat.kelo.app.agent.TaskGrantsBlock(id, load = { vm.jobGrants(id) }, revoke = { vm.revokeScheduleGrant(it) })
-                    if (chat.kelo.app.agent.SkillRules.canSave(d.status)) {
+                    if (chat.kelo.app.agent.SkillRules.canSave(d.status, d.reusable)) {
                         val skills by vm.skillProposals.collectAsStateWithLifecycle()
                         LaunchedEffect(id) { vm.loadSkillProposals() }
                         val place = chat.kelo.app.agent.skillReviewPlace()

@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.dp
 import chat.kelo.desktop.UiSteps
@@ -17,6 +16,7 @@ import chat.kelo.desktop.parityShots
 import chat.kelo.desktop.ui.KeloFrame
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import chat.kelo.desktop.timedComposeRule
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -29,7 +29,7 @@ import kotlin.test.assertTrue
  * The shot is build/parity/live-vnc-412-light.png.
  */
 class DesktopVncRenderTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = timedComposeRule()
     @get:Rule val tmp = TemporaryFolder()
 
     private fun cat(vararg parts: ByteArray): ByteArray {

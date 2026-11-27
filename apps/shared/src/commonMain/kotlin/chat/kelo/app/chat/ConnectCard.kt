@@ -17,7 +17,8 @@ import chat.kelo.app.ui.text.string
 fun ConnectCard(item: ChatItem.Connect, vm: ChatViewModel) {
     CardBox(Modifier.animateContentSize(FoldSpec)) {
         when (item.state) {
-            CardState.OPEN -> ConnectPanel(item.service, header = true, onNotify = { text ->
+            CardState.OPEN -> ConnectPanel(item.service, header = true, addAccount = item.addAccount, signedIn = item.signedIn,
+                onSignedIn = { vm.connectSignedIn(item.key) }, onNotify = { text ->
                 vm.settleCard(item.key, CardState.DONE)
                 vm.send(text)
             })

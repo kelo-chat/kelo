@@ -14,7 +14,6 @@ import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import chat.kelo.app.chat.ChatItem
 import chat.kelo.app.chat.Reactions
@@ -38,7 +37,7 @@ import org.junit.rules.TemporaryFolder
  * Screenshots (ko and en, light and dark, wide and narrow) go to $KELO_SHOTS or build/parity as reactions-*.png.
  */
 class ReactionShotsTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = timedComposeRule()
     @get:Rule val tmp = TemporaryFolder()
     private var mock: MockServer? = null
 

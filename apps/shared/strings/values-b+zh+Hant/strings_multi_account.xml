@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- b+zh+Hant text for strings_multi_account.xml (edit freely, keep the names) -->
+<resources>
+    <string name="device_add_account">新增其他 %1$s 帳戶</string>
+    <string name="device_account_problem">這個帳戶的登入已失效。請重新登入。</string>
+    <string name="device_sign_in_again">重新登入</string>
+    <string name="device_disconnect_account_confirm">要中斷 %1$s 的連接嗎？這個帳戶儲存的權杖會被清除。\n%2$s 那邊的存取權限，可以另外在 %2$s 設定的「已授權的應用程式」中移除。</string>
+    <string name="device_other_account">你登入的是另一個帳戶（%1$s），所以已將它新增為新帳戶。</string>
+    <string name="device_account_renewed">%1$s 已經連接，所以只更新了它的登入。</string>
+</resources>

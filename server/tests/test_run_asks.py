@@ -49,7 +49,7 @@ def test_the_card_line_and_the_push_carry_the_runs_own_reason():
     out = purpose_lines("App Store 승인 확인", lines)
     assert out[0] == {"label": "Why", "value": "App Store 승인 확인"} and out[1:] == lines
     assert purpose_lines("", lines) is lines
-    assert len(purpose_lines("x", [{"label": str(i), "value": "v"} for i in range(4)])) == 4
+    assert len(purpose_lines("x", [{"label": str(i), "value": "v"} for i in range(4)])) == 5   # every line: none is cut
     assert purpose_body("x", "Checking again: A", "apps.apple.com") == "Checking again: A · apps.apple.com · Why: x"
     assert purpose_body("", "Checking again: A", "apps.apple.com") == "apps.apple.com"
 

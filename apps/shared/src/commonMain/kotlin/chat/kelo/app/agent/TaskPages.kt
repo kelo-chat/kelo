@@ -53,7 +53,6 @@ import chat.kelo.app.ui.components.SkeletonRows
 import chat.kelo.app.ui.icons.KeloIcons
 import chat.kelo.app.ui.platform.LocalHaptics
 import chat.kelo.app.ui.theme.Kelo
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import java.time.LocalDate
@@ -113,16 +112,14 @@ fun TaskPage(vm: AgentViewModel, id: Long, onBack: () -> Unit, onOpenTab: ((Stri
     var confirmStop by remember { mutableStateOf(false) }
     var tick by remember { mutableStateOf(0) }
     LaunchedEffect(id, tick) {
-        while (true) {
+        RunFollow.follow({
             try {
                 detail = vm.task(id)
                 failed = false
             } catch (e: ApiError) {
                 failed = true
             }
-            if (detail?.running != true) break
-            delay(3_000)
-        }
+        }) { RunFollow.taskGoesOn(detail) }
     }
     LaunchedEffect(id) { vm.markSeen(id) }
     AgentSubPage(detail?.title?.ifBlank { null } ?: string(Res.string.work_task_title), onBack) {
@@ -163,7 +160,7 @@ fun TaskPage(vm: AgentViewModel, id: Long, onBack: () -> Unit, onOpenTab: ((Stri
                         MutedText(d.result)
                     }
                     if (d.error.isNotBlank()) ErrorText(d.error, small = true)
-                    if (SkillRules.canSave(d.status)) {
+                    if (SkillRules.canSave(d.status, d.reusable)) {
                         val skills by vm.skillProposals.collectAsStateWithLifecycle()
                         LaunchedEffect(id) { vm.loadSkillProposals() }
                         val place = skillReviewPlace()

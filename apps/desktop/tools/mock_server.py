@@ -7,8 +7,8 @@ Pair with the link it prints (http://127.0.0.1:8765/#pair=...). A message sent i
 over a few seconds through GET /api/turns/{id} like a real one: a tool chip, an approval card (answer it in the app), more text
 and answer buttons. Everything the app's pages read (goals, work, connectors, usage, documents...) has a few sample rows.
 --fresh answers like a brand-new server: no model chosen (model_ready false), no provider ready, and the same /api/providers rows
-a fresh src/assistant/server.py gives (24 services); --signin adds the five sign-in services a server lists after
-`assistant enable oauth`. Then a key (PUT /api/providers/{name}/key), an address (PUT .../endpoint, for custom and azure-foundry)
+a fresh src/assistant/server.py gives (24 services) and, like every server now, the five subscription services (sign-in
+models are always listed; --signin is accepted and does nothing). Then a key (PUT /api/providers/{name}/key), an address (PUT .../endpoint, for custom and azure-foundry)
 or a sign-in (POST .../login/start: Claude pastes back "MOCK-CODE", ChatGPT is approved by itself after a few seconds) makes a
 service ready (DELETE .../login signs it out again, refused while it runs the main model), its models are listed, and PUT /api/profile chooses one (an unofficial service asks for consent first, 428).
 Only for screenshots and manual tests of the UI; the real server is src/assistant/server.py.
@@ -121,15 +121,31 @@ FRESH = [
     ("zai", "Z.AI (GLM)", True, False, False, []),
 ]
 
-# ... and the rows `assistant enable oauth` adds (Claude's CLI is installed but signed out, agy is not installed)
+# ... and the rows for sign-in models (Claude and agy sidecars have a download object)
+# The server's sentences for a model that is not on the server (providers/cli_remote.py NOT_DOWNLOADED; card 2 review 2), as the
+# real server answers PUT /api/profile with them (409) when a changed choice is not downloaded.
+NOT_DOWNLOADED = {"en": "{name} is not on your Kelo server yet. Download it first in My -> Model (in the newest Kelo app).",
+                  "ko": "{name}은(는) 아직 Kelo 서버에 없어요. 먼저 최신 Kelo 앱의 마이 → 모델에서 내려받아 주세요."}
+# BUSY_UPDATE of cli_downloads.py, as the real server answers a POST while a removal runs (and a DELETE while one runs)
+BUSY = {"en": "An update or another download is running on your Kelo server. Try again when it finishes",
+        "ko": "Kelo 서버에서 업데이트나 다른 내려받기가 진행 중이에요. 끝난 뒤 다시 해 주세요"}
+# cli_downloads.FAILED and cli_remote.NOT_HERE, as the real DELETE answers a failed row with a reason (409) and a copy that cannot
+# download (503)
+FAILED = {"en": "The download did not finish ({detail})", "ko": "내려받기를 마치지 못했어요({detail})"}
+NOT_HERE = {"en": "{name} can't be downloaded in the app on this Kelo server. It is added on the computer the Kelo server is installed on.",
+            "ko": "이 Kelo 서버에서는 앱으로 {name}을(를) 내려받을 수 없어요. 서버를 설치한 컴퓨터에서 추가해요."}
+MOCK_MEASURED = {
+    "claude-subscription-directsdk-experimental": {"size": 2560000000, "took": 150.0},
+    "antigravity-oauth": {"size": 2140000000, "took": 120.0},
+}
 SIGNIN = [
     {"cli": {"installed": False, "installable": True, "logged_in": None, "version": None, "update_hint": "In a terminal: `agy update`",
-             "hint": "Run `agy` once in a terminal and sign in with your Google account"},
+             "hint": "Download it in the newest Kelo app: My -> Model"},
      "name": "antigravity-oauth", "display_name": "Google Antigravity (agy CLI)", "oauth": False, "logged_in": None,
      "effort_levels": [], "effort_note": "For agy this is set by the low/medium/high at the end of the model name. Choose it in the model picker",
      "vendor": "Google", "kind": "url_code"},
-    {"cli": {"installed": True, "installable": False, "logged_in": False, "account": None, "version": "2.1.319 (Claude Code)",
-             "update_hint": "In a terminal: `claude update`", "hint": "Run `claude` in a terminal and sign in with /login"},
+    {"cli": {"installed": False, "installable": True, "logged_in": False, "account": None, "version": "2.1.319 (Claude Code)",
+             "update_hint": "In a terminal: `claude update`", "hint": "Download it in the newest Kelo app: My -> Model"},
      "name": "claude-subscription-directsdk-experimental", "display_name": "Claude subscription", "oauth": False, "logged_in": None,
      "effort_levels": ["low", "medium", "high", "xhigh", "max"], "effort_note": None, "vendor": "Anthropic", "kind": "url_code"},
     {"cli": None, "name": "minimax-oauth", "display_name": "MiniMax (OAuth)", "oauth": True, "logged_in": False, "effort_levels": [],
@@ -151,7 +167,7 @@ FRESH_MODELS = {
 class FreshServer:
     """A brand-new server's providers: keys, addresses, sign-ins and consent are kept in memory only."""
 
-    def __init__(self, signin: bool) -> None:
+    def __init__(self, signin: bool = True) -> None:
         self.keys: dict[str, str] = {}
         self.urls: dict[str, str] = {}
         self.signed: dict[str, str] = {}        # name -> account
@@ -159,6 +175,47 @@ class FreshServer:
         self.logins: dict[str, dict] = {}       # session -> {name, kind, started}
         self.signouts: list[str] = []           # the providers signed out (DELETE .../login), for the tests: GET /api/_mock/signouts
         self.signin = signin
+        self.downloads: dict[str, dict] = {}
+        self.downloaded_once: set[str] = set()
+        self.forced: dict[str, dict] = {}       # PUT /api/_mock/download/{name} {fields}: the next views say exactly this (any state)
+
+    def download_view(self, name: str) -> dict:
+        if name in ("claude", "claude-subscription"):
+            name = "claude-subscription-directsdk-experimental"
+        elif name == "agy":
+            name = "antigravity-oauth"
+        product = "Claude Code" if name.startswith("claude") else "Antigravity CLI"
+        cur = self.downloads.get(name) or {"state": "absent"}
+        measured = MOCK_MEASURED.get(name, {"size": 2000000000, "took": 100.0})
+        # MOCK_MEASURED are the mock's own sample numbers; the first download on a computer has none (null).
+        has_measured = name in self.downloaded_once
+        base = {"can_manage": True, "message": "", "product": product, "started_at": 0.0, "step": None, "error": None,
+                "size": measured["size"] if has_measured else None, "took": measured["took"] if has_measured else None,
+                "restart": False, "cancel_late": False, "login_removed": bool(cur.get("login_removed")), "warning": None}
+        if name in self.forced:   # a state for an app check: failed with or without error, warning, cancel_late, restart, unknown, ...
+            return {**base, "state": "absent", **self.forced[name]}
+        if cur["state"] == "downloading":
+            elapsed = time.time() - cur["started"]
+            if elapsed >= 6.0:
+                self.downloads[name] = {"state": "ready"}
+                self.downloaded_once.add(name)
+                r = self.row(name)
+                if r and r.get("cli"):
+                    r["cli"]["installed"] = True
+                    r["cli"]["hint"] = ""
+                return {**base, "state": "ready", "size": measured["size"], "took": measured["took"]}
+            step = "preparing" if elapsed < 2.0 else "building" if elapsed < 4.0 else "starting"
+            return {**base, "state": "downloading", "step": step, "started_at": cur["started"]}
+        if cur["state"] == "removing":
+            if time.time() - cur["started"] >= 3.0:
+                self.downloads[name] = {"state": "absent", "login_removed": cur.get("login", False)}
+                return {**base, "state": "absent", "login_removed": cur.get("login", False)}
+            return {**base, "state": "removing"}
+        if cur["state"] == "ready":
+            return {**base, "state": "ready", "size": measured["size"], "took": measured["took"]}
+        if cur["state"] == "failed":
+            return {**base, "state": "failed", "error": cur.get("error")}
+        return {**base, "state": "absent"}
 
     def rows(self) -> list[dict]:
         out = []
@@ -170,15 +227,16 @@ class FreshServer:
                         "takes_key": takes_key, "key_source": "app" if key else None, "key_hint": key[-4:] if key else None,
                         "takes_url": takes_url, **({"base_url": self.urls.get(name, "")} if takes_url else {}),
                         "unofficial": False, "signin": False})
-        if self.signin:
-            for r in SIGNIN:
-                acct = self.signed.get(r["name"])
-                cli = dict(r["cli"], logged_in=True, account=acct) if r["cli"] and acct else r["cli"]
-                out.append({"cli": cli, "name": r["name"], "display_name": r["display_name"], "supported": True, "oauth": r["oauth"],
-                            "logged_in": (acct is not None) if r["oauth"] else None, "signed_in": acct is not None, "account": acct,
-                            "configured": acct is not None, "effort_levels": r["effort_levels"], "effort_note": r["effort_note"],
-                            "takes_key": False, "key_source": None, "key_hint": None, "takes_url": False, "unofficial": True, "signin": True,
-                            "vendor": r["vendor"], "consent": self.consent.get(r["name"]), "consent_version": 1})
+        for r in SIGNIN:
+            acct = self.signed.get(r["name"])
+            cli = dict(r["cli"], logged_in=True, account=acct) if r["cli"] and acct else r["cli"]
+            dl = self.download_view(r["name"]) if r["name"] in MOCK_MEASURED else None
+            out.append({"cli": cli, "name": r["name"], "display_name": r["display_name"], "supported": True, "oauth": r["oauth"],
+                        "logged_in": (acct is not None) if r["oauth"] else None, "signed_in": acct is not None, "account": acct,
+                        "configured": acct is not None, "effort_levels": r["effort_levels"], "effort_note": r["effort_note"],
+                        "takes_key": False, "key_source": None, "key_hint": None, "takes_url": False, "unofficial": True, "signin": True,
+                        "vendor": r["vendor"], "consent": self.consent.get(r["name"]), "consent_version": 1,
+                        **({"download": dl} if dl is not None else {})})
         return sorted(out, key=lambda r: r["name"])
 
     def row(self, name: str) -> dict | None:
@@ -384,9 +442,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/providers":
             return self.send_json([
                 {"name": "antigravity-oauth", "display_name": "Antigravity", "configured": True, "unofficial": True, "vendor": "Google",
-                 "company": "Google", "consent": {"accepted_at": NOW, "version": 1}, "consent_version": 1, "effort_note": "The level is part of the model's name."},
+                 "company": "Google", "consent": {"accepted_at": NOW, "version": 1}, "consent_version": 1, "effort_note": "The level is part of the model's name.",
+                 "download": {"state": "ready", "step": None, "can_manage": True, "message": "", "error": None, "size": 2140000000, "took": 120.0, "started_at": 0.0, "product": "Antigravity CLI", "restart": False, "cancel_late": False, "login_removed": False, "warning": None}},
                 {"name": "claude-subscription", "display_name": "Claude", "configured": True, "unofficial": True, "vendor": "Anthropic",
-                 "company": "Anthropic", "consent": {"accepted_at": NOW, "version": 1}, "consent_version": 1, "effort_levels": ["low", "medium", "high"]},
+                 "company": "Anthropic", "consent": {"accepted_at": NOW, "version": 1}, "consent_version": 1, "effort_levels": ["low", "medium", "high"],
+                 "download": {"state": "ready", "step": None, "can_manage": True, "message": "", "error": None, "size": 2560000000, "took": 150.0, "started_at": 0.0, "product": "Claude Code", "restart": False, "cancel_late": False, "login_removed": False, "warning": None}},
                 {"name": "openrouter", "display_name": "OpenRouter", "configured": False, "company": "OpenRouter"},
             ])
         if path == "/api/models":
@@ -579,10 +639,15 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/profile":
             if method == "PUT":
                 b = {k: v for k, v in self.body().items() if v is not None}
-                for key in ("provider", "fallback_provider"):
+                for key in ("provider", "fallback_provider", "background_provider"):
                     r = f.row(b.get(key) or "") if b.get(key) else None
-                    if r and r["unofficial"] and b.get(key) != s.profile[key] and not f.consent.get(r["name"]):
+                    if r and r["unofficial"] and b.get(key) != s.profile.get(key) and not f.consent.get(r["name"]):
                         return self.answer({"detail": f"consent_required:{r['name']}"}, 428)
+                    # as the real server: a changed choice that is not on the server is refused with its plain sentence
+                    if r and r["name"] in MOCK_MEASURED and b.get(key) != s.profile.get(key) and \
+                            f.download_view(r["name"])["state"] not in ("ready", "local"):
+                        text = NOT_DOWNLOADED["ko" if s.t is TEXT["ko"] else "en"].format(name="Claude" if r["name"].startswith("claude") else "Antigravity")
+                        return self.answer({"detail": text}, 409)
                 main, fb = b.get("provider", s.profile["provider"]), b.get("fallback_provider", s.profile["fallback_provider"])
                 if main and fb and main == fb:
                     b["fallback_provider"], b["fallback_model"] = "", ""
@@ -591,17 +656,82 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(s.profile)
         if path == "/api/providers":
             return self.answer(f.rows())
+        m_forced = re.fullmatch(r"/api/_mock/download/([^/]+)", path)
+        if m_forced and method in ("PUT", "DELETE"):   # an app check of a state the mock does not reach by itself
+            r = f.row(m_forced.group(1))
+            if r is None:
+                return self.answer({"detail": "unknown provider"}, 404)
+            if method == "PUT":
+                f.forced[r["name"]] = self.body()
+            else:
+                f.forced.pop(r["name"], None)
+            return self.answer(f.download_view(r["name"]))
         if path == "/api/_mock/signouts":
             return self.answer({"items": f.signouts})
         if path == "/api/models":
             return self.answer(f.models(q.get("provider", [""])[0]))
-        m = re.fullmatch(r"/api/providers/([^/]+)/(key|endpoint|consent|login|login/start|login/status|login/finish|login/cancel)", path)
+        m = re.fullmatch(r"/api/providers/([^/]+)/(key|endpoint|consent|login|login/start|login/status|login/finish|login/cancel|download)", path)
         if not m:
             return False
         r = f.row(m.group(1))
         if r is None:
             return self.answer({"detail": f"unknown provider {m.group(1)!r}"}, 404)
         name, what = r["name"], m.group(2)
+        if what == "download":
+            if name not in MOCK_MEASURED:
+                return self.answer({"detail": f"{name} does not have a download"}, 404)
+            if method == "GET":
+                return self.answer(f.download_view(name))
+            lang = "ko" if s.t is TEXT["ko"] else "en"
+            now_state = f.download_view(name)["state"]
+            if method == "POST":   # as the real server (cli_downloads.start)
+                if not f.consent.get(name):
+                    return self.answer({"detail": f"consent_required:{name}"}, 428)
+                if now_state == "downloading":
+                    return self.answer(f.download_view(name), 202)
+                if now_state == "removing":
+                    return self.answer({"detail": BUSY[lang]}, 409)
+                if now_state == "ready":
+                    return self.answer(f.download_view(name), 200)
+                f.forced.pop(name, None)
+                f.downloads[name] = {"state": "downloading", "started": time.time()}
+                return self.answer(f.download_view(name), 202)
+            if method == "DELETE":   # as the real server (cli_downloads.remove)
+                if now_state == "removing":
+                    return self.answer({"detail": BUSY[lang]}, 409)
+                view = f.download_view(name)
+                if now_state == "failed" and view.get("error"):   # as the real server: say why instead of "not downloaded"
+                    return self.answer({"detail": FAILED[lang].format(detail=view["error"])}, 409)
+                if now_state == "unavailable":
+                    return self.answer({"detail": NOT_HERE[lang].format(name="Claude" if name.startswith("claude") else "Antigravity")}, 503)
+                if now_state not in ("downloading", "ready"):
+                    return self.answer({"detail": "not downloaded"}, 404)
+                if f.downloads.get(name, {}).get("state") == "downloading":   # a DELETE during a download is its cancel
+                    f.downloads[name] = {"state": "absent"}
+                    return self.answer({"ok": True, "fallback_cleared": False, "background_cleared": False,
+                                        "download": f.download_view(name)}, 202)
+                if f.row(s.profile.get("provider", "")) and f.row(s.profile["provider"])["name"] == name:
+                    return self.answer({"detail": "main_model_uses_download: this is your main model; choose another main model first"}, 409)
+                fb = s.profile.get("fallback_provider")
+                fallback_cleared = bool(fb and f.row(fb) and f.row(fb)["name"] == name)
+                if fallback_cleared:
+                    s.profile["fallback_provider"], s.profile["fallback_model"] = "", ""
+                bg = s.profile.get("background_provider")
+                background_cleared = bool(bg and f.row(bg) and f.row(bg)["name"] == name)
+                if background_cleared:
+                    s.profile["background_provider"], s.profile["background_model"] = "", ""
+                login = q.get("login", ["0"])[0] in ("1", "true")
+                if login and name in f.signed:
+                    f.signed.pop(name, None)
+                    f.signouts.append(name)
+                f.downloads[name] = {"state": "removing", "started": time.time(), "login": login}   # the updater's job; the app polls until absent
+                r = f.row(name)
+                if r and r.get("cli"):
+                    r["cli"]["installed"] = False
+                    r["cli"]["hint"] = NOT_DOWNLOADED[lang].format(name="Claude" if name.startswith("claude") else "Antigravity")
+                return self.answer({"ok": True, "fallback_cleared": fallback_cleared, "background_cleared": background_cleared,
+                                    "download": f.download_view(name)}, 202)
+            return self.answer({"detail": "method not allowed"}, 405)
         if what == "key":
             if not r["takes_key"]:
                 return self.answer({"detail": f"{name} does not use an API key"}, 400)
@@ -742,7 +872,8 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--lang", choices=sorted(TEXT), default="ko")
     ap.add_argument("--fresh", action="store_true", help="answer like a brand-new server: no model, no provider ready")
-    ap.add_argument("--signin", action="store_true", help="with --fresh: also list the sign-in services (`assistant enable oauth`)")
+    ap.add_argument("--signin", action="store_true",
+                    help="accepted for old scripts; does nothing (the sign-in services are always listed)")
     ap.add_argument("--spread", action="store_true",
                     help="date the history over time (two years ago, a minute later, a week ago, yesterday) so the chat's time lines show")
     ap.add_argument("--e2e", action="store_true",

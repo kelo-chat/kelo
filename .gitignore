@@ -60,7 +60,8 @@ GoogleService-Info.plist
 google-services.json
 # ... except the Android app's Firebase client config: it is public (it is inside every APK) and the same source must build the same
 # APK as the one in the store, so it is part of the source (docs/verify-builds.md). Service-account keys are never this file.
-!/android/kelo/app/google-services.json
+# The path is from the repository root; tools/release/public_snapshot.sh stops when the public commit would leave this file out.
+!/apps/android/kelo/app/google-services.json
 .DS_Store
 
 # Microsoft Store API settings (client secret)

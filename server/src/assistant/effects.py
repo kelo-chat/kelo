@@ -284,7 +284,7 @@ def mail_connector(account: str, accounts: Any = None) -> str | None:
     `accounts`: a function giving the connected mailboxes ([{"name", "provider", "address"}]), to answer for an empty account when
     exactly one is connected and for an address."""
     from .mail import PROVIDERS
-    from .microsoft_mail import ACCOUNT as GRAPH_ACCOUNT
+    from .microsoft_accounts import is_name
     a = (account or "").strip().casefold()
     boxes: list[dict[str, Any]] = []
     if accounts is not None:
@@ -300,7 +300,7 @@ def mail_connector(account: str, accounts: Any = None) -> str | None:
             a = str(hit.get("name") or "").casefold()
     if not a:
         return None
-    if a == GRAPH_ACCOUNT:   # the Graph account's own name
+    if is_name(a):   # an Outlook account's name (outlook, outlook-2, ...): every Microsoft account is under the Outlook permissions
         return "outlook_mail"
     if a.startswith("nest-"):
         return a[5:] or None
@@ -330,6 +330,7 @@ def _item_ids() -> dict[str, str]:
 
 def credential_connector(name: str, aliases: Any = None) -> str | None:
     """The connector a tool's `name` (the vault item of a key, MCP or self-hosted connection) belongs to."""
+    from .microsoft_accounts import is_item
     key = (name or "").strip().casefold()
     if not key:
         return None
@@ -340,7 +341,25 @@ def credential_connector(name: str, aliases: Any = None) -> str | None:
             got = None
         if got:
             return str(got)
+    if is_item(key):   # every Microsoft account's vault item is the Outlook connector (microsoft_accounts.py)
+        from .oauth_connect import PROVIDERS as DEVICE
+        return DEVICE["microsoft"].serves[0]
     return _item_ids().get(key, key)
+
+
+def _box(account: str, accounts: Any = None) -> str:
+    """The mailbox an email tool's target names (`connector:<box>`): the account's own name when the typed text is that account's name or
+    address (any case), else the text without "mail-"; "mail" when nothing was typed."""
+    a = (account or "").strip().casefold()
+    if accounts is not None and a:
+        try:
+            boxes = list(accounts())
+        except Exception:  # noqa: BLE001 - a target we cannot resolve keeps the typed text
+            boxes = []
+        hit = next((b for b in boxes if a in (str(b.get("name") or "").casefold(), str(b.get("address") or "").casefold())), None)
+        if hit is not None:
+            a = str(hit.get("name") or "").casefold()
+    return a.removeprefix("mail-") or "mail"
 
 
 def preset_sends(connector: str | None) -> bool:
@@ -353,6 +372,12 @@ def preset_sends(connector: str | None) -> bool:
 
 
 ACCOUNT_COMMITS = frozenset({"security"})   # a browser step that changes an account's security or issues an official document: always a card
+# a page or phone step judged one of these (tools/commits.py, android/tools.py): no "allow on this site" rule, earlier allow in the
+# run, "keep allowing in this scheduled job" rule or task permission ever covers it, and its card offers nothing to remember. "pay"
+# (owner 2026-11-26, item 22): a payment click asks every time; the one payment that goes without a card is the purchase a schedule's
+# own permission ordered, and it goes through the payment path (schedule_grants.ordered_purchase, tools/browser.submit_refusal), never
+# through a rule. The payment's own approval (checkout_review / confirm_purchase) still finishes it (BrowserSession.use_purchase_action).
+ALWAYS_ASKS = frozenset({"unknown", *ACCOUNT_COMMITS, "pay"})
 
 
 def keeps_own_checks(tool: Any, args: dict[str, Any], commit: str = "") -> bool:
@@ -397,7 +422,7 @@ def effect_of(tool: Any, args: dict[str, Any] | None, *, site: str = "", commit:
     name = str(getattr(tool, "name", tool) or "")
     args = args if isinstance(args, dict) else {}
     if name in ("email_list", "email_read"):
-        box = str(args.get("account") or "").strip().casefold().removeprefix("mail-") or "mail"
+        box = _box(str(args.get("account") or ""), accounts)
         return Effect("read", mail_connector(str(args.get("account") or ""), accounts), [f"connector:{box}"], "", name)
     if name == "email_send":
         from .prepared_send import recipients_of   # every To, Cc and Bcc address the message will really reach
@@ -406,7 +431,7 @@ def effect_of(tool: Any, args: dict[str, Any] | None, *, site: str = "", commit:
         return Effect("send", mail_connector(str(args.get("account") or ""), accounts),
                       [norm_target(x) for x in recipients_of(args)], text, name)
     if name == "email_update":
-        box = str(args.get("account") or "").strip().casefold().removeprefix("mail-") or "mail"
+        box = _box(str(args.get("account") or ""), accounts)
         trash = str(args.get("action") or "").strip().lower() == "trash"
         # only trash changes what leaves the owner's mailbox: read, unread, flag, archive and move name no outside place (no card after outside text)
         return Effect("delete" if trash else "change", mail_connector(str(args.get("account") or ""), accounts),

@@ -3,7 +3,7 @@ import Observation
 import KeloCore
 import KeloShared
 
-/// A task in full (the page's `.task(id: tick)` runs `follow()`: it reads the task and, while it runs, again every 3 seconds; it ends
+/// A task in full (the page's `.task(id: tick)` runs `follow()`: it reads the task and, while it runs or while Kelo judges whether it is worth a skill, again every 3 seconds; it ends
 /// with the page). A read that comes back after the page asked again is dropped.
 @MainActor @Observable
 final class TaskDetailModel {
@@ -12,8 +12,12 @@ final class TaskDetailModel {
     @ObservationIgnored private let work: WorkModel
     @ObservationIgnored private let id: Int64
     @ObservationIgnored private var seq = Latest()
+    @ObservationIgnored private let pause: @MainActor () async -> Void
 
-    init(work: WorkModel, id: Int64) { self.work = work; self.id = id }
+    /// `pause`: the wait between two reads (3 seconds; ends early when the page goes). A test passes one that only counts.
+    init(work: WorkModel, id: Int64, pause: @escaping @MainActor () async -> Void = { try? await Task.sleep(nanoseconds: 3_000_000_000) }) {
+        self.work = work; self.id = id; self.pause = pause
+    }
 
     func follow() async {
         while !Task.isCancelled {
@@ -25,13 +29,13 @@ final class TaskDetailModel {
                 if Task.isCancelled { return }
                 if seq.accept(n) { failed = true }
             }
-            if detail?.running != true { break }
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if detail?.running != true && !SkillRules.awaitsJudgment(detail?.status ?? "", pending: detail?.reusablePending ?? false) { break }
+            await pause()
         }
     }
 }
 
-/// A background job in full: read again every 3 seconds while it runs.
+/// A background job in full: read again every 3 seconds while it runs or while Kelo judges whether it is worth a skill.
 @MainActor @Observable
 final class WorkerDetailModel {
     private(set) var detail: WorkerDetail?
@@ -39,8 +43,12 @@ final class WorkerDetailModel {
     @ObservationIgnored private let work: WorkModel
     @ObservationIgnored private let id: String
     @ObservationIgnored private var seq = Latest()
+    @ObservationIgnored private let pause: @MainActor () async -> Void
 
-    init(work: WorkModel, id: String) { self.work = work; self.id = id }
+    /// `pause`: the wait between two reads (3 seconds; ends early when the page goes). A test passes one that only counts.
+    init(work: WorkModel, id: String, pause: @escaping @MainActor () async -> Void = { try? await Task.sleep(nanoseconds: 3_000_000_000) }) {
+        self.work = work; self.id = id; self.pause = pause
+    }
 
     func follow() async {
         while !Task.isCancelled {
@@ -52,8 +60,8 @@ final class WorkerDetailModel {
                 if Task.isCancelled { return }
                 if seq.accept(n) { failed = true }
             }
-            if detail?.status != Worker.statusRunning { break }
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if detail?.status != Worker.statusRunning && !SkillRules.awaitsJudgment(detail?.status ?? "", pending: detail?.reusablePending ?? false) { break }
+            await pause()
         }
     }
 }

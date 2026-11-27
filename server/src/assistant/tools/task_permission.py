@@ -402,7 +402,7 @@ def task_permission_tools(grants: TaskGrants, current_host: Callable[[], str] = 
             lines.append({"label": t(STEPS_LABEL), "value": steps, "full": True})
         if not is_job(grants.scope()):
             lines.append({"label": t(HANDED_LABEL), "value": t(HANDED_TO_JOB), "full": True})
-        return {"lines": lines, "items": p["targets"]}   # at most 3 lines: room for the run's "Why" line (MAX_LINES 4)
+        return {"lines": lines, "items": p["targets"]}
 
     async def handler(args: dict[str, Any]) -> str:
         p = plan_of(args)

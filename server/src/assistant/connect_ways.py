@@ -8,6 +8,7 @@ from typing import Any
 from .calendars import generic_accounts
 from .catalog import BY_ID, HIDDEN, SIGN_IN_CAUTION
 from .mail import PROVIDERS as MAIL, Mail
+from .microsoft_accounts import MicrosoftAccounts
 from .mcp_oauth import SERVICES as MCP, refused
 from .oauth_connect import PROVIDERS as DEVICE
 from .presets import BROWSER, GOOGLE, GOOGLE_CONNECTORS, KEYS, UNSUPPORTED, browser_hint
@@ -41,7 +42,14 @@ def ways(store: Store, mail: Mail, *, browser: bool, google_open: bool = False, 
     have = {c["name"] for c in store.credentials() if c["has_secret"]}
     out: dict[str, dict[str, Any]] = {}
     for p in DEVICE.values():
+        accs = MicrosoftAccounts(store).all() if p.many else []   # every connected account of a service with several (microsoft_accounts.py)
         for cid in p.serves:
+            if p.many:
+                out[cid] = {"connect": "device", "via": p.id, "item": accs[0].item if accs else p.item, "blurb": t(p.blurb),
+                            "connected": bool(accs), "items": [a.item for a in accs],
+                            "accounts": [{"item": a.item, "name": a.name, "address": a.address} for a in accs],
+                            **({"account": ", ".join(a.address for a in accs if a.address)} if any(a.address for a in accs) else {})}
+                continue
             out[cid] = {"connect": "device", "via": p.id, "item": p.item, "blurb": t(p.blurb), "connected": p.item in have}
     for s in MCP.values():
         out[s.id] = {"connect": "mcp", "via": s.id, "item": s.item, "blurb": t(s.blurb), "connected": s.item in have}

@@ -75,6 +75,18 @@ class AppVersionTest {
         }
     }
 
+    @Test fun thePlainWebSocketSaysItDrawsEveryLine() {
+        val server = MockWebServer().apply { start() }
+        try {
+            server.enqueue(MockResponse().withWebSocketUpgrade(object : okhttp3.WebSocketListener() {}))
+            val socket = KeloApi(server.url("/").toString(), "t").newWebSocket("/api/browser/sessions/t1/live?ticket=a", object : okhttp3.WebSocketListener() {})
+            assertEquals("all", server.takeRequest(10, java.util.concurrent.TimeUnit.SECONDS)!!.getHeader("X-Kelo-App-Lines"))
+            socket.cancel()
+        } finally {
+            server.shutdown()
+        }
+    }
+
     @Test fun theChannelGoesOutAndANewerAppComesBackOnAboutAndProfileOnly() = runBlocking {
         val server = MockWebServer().apply { start() }
         try {
@@ -84,7 +96,9 @@ class AppVersionTest {
             server.enqueue(json("0.10.3")); server.enqueue(json(null)); server.enqueue(json(null)); server.enqueue(json(null))
             val api = KeloApi(server.url("/").toString(), "t")
             api.get<JsonElement>("/api/about")
-            assertEquals("play", server.takeRequest().getHeader("X-Kelo-App-Channel"))
+            val r = server.takeRequest()
+            assertEquals("play", r.getHeader("X-Kelo-App-Channel"))
+            assertEquals("all", r.getHeader("X-Kelo-App-Lines"))   // this app draws every approval line
             assertEquals("0.10.3", AppVersion.update.value)
             api.get<JsonElement>("/api/goals")                      // another call says nothing about it: kept
             assertEquals("0.10.3", AppVersion.update.value)

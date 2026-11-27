@@ -5,6 +5,7 @@ import socket
 import httpx
 import pytest
 import uvicorn
+from uvicorn.protocols.http.auto import AutoHTTPProtocol
 
 from assistant.agent import Tool
 from assistant.providers import Done, TextDelta, ToolCall, Usage
@@ -20,10 +21,23 @@ def free_port():
         return s.getsockname()[1]
 
 
+class KeptOpen(AutoHTTPProtocol):
+    """uvicorn's HTTP connection, except that an idle keep-alive connection is never closed on the server's own clock. The test's
+    client and server share one event loop: when it stalls (a long garbage collection, a busy machine) past uvicorn's keep-alive
+    right after a response, the close lands just after the client wrote its next request on that connection, and that request
+    fails with httpx.ReadError. Here the client closes its connections, and the server's stop closes whatever is left."""
+
+    def timeout_keep_alive_handler(self) -> None:
+        pass
+
+
+assert callable(getattr(AutoHTTPProtocol, "timeout_keep_alive_handler", None))   # the name KeptOpen replaces (uvicorn's own)
+
+
 class Running:
     def __init__(self, app):
         self.port = free_port()
-        self.server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=self.port, log_level="error"))
+        self.server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=self.port, log_level="error", http=KeptOpen))
         self.url = f"http://127.0.0.1:{self.port}"
 
     async def __aenter__(self):
@@ -410,7 +424,7 @@ async def test_install_agy_refuses_when_present_and_reports_failures(monkeypatch
 async def test_cli_install_and_status_refuse_inside_docker(monkeypatch):
     from assistant.providers import cli_manage
     monkeypatch.setattr(cli_manage, "in_container", lambda: True)
-    with pytest.raises(cli_manage.ProviderError, match="run the Kelo server outside a container"):
+    with pytest.raises(cli_manage.ProviderError, match="can't be downloaded in the app"):
         await cli_manage.install_agy()
 
 

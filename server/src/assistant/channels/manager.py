@@ -786,7 +786,7 @@ class ChannelManager:
         head = str(ev.get("ask") or ev.get("label") or "")
         text = f"{head}\n{ev.get('detail') or ''}".strip()
         detail = str(ev.get("detail") or "")
-        pairs = [f"{ln.get('label')}: {ln.get('value')}" for ln in (ev.get("lines") or [])[:4]
+        pairs = [f"{ln.get('label')}: {ln.get('value')}" for ln in (ev.get("lines") or [])
                  if isinstance(ln, dict) and str(ln.get("value")) not in detail]   # what the detail already says is not repeated
         if pairs:
             text += "\n" + "\n".join(pairs)

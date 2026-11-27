@@ -419,7 +419,10 @@ async def test_a_card_closed_by_the_owners_stop_is_never_told_to_the_model_as_a_
         assert not any("멈췄어요" in x for x in texts)
 
 
-async def test_a_card_the_user_closes_while_the_reply_goes_on_is_told_to_the_model_after_the_moment(tmp_path):
+async def test_a_card_the_user_closes_while_the_reply_goes_on_is_told_to_the_model_after_the_moment(tmp_path, monkeypatch):
+    # only the user's close ends the reply's wait for the card: the suite's short wait (conftest short_entry_wait) raced it on a slow
+    # machine, ran out before the close arrived, and the model was told the card is shown instead
+    monkeypatch.setattr("assistant.server.ENTRY_WAIT_SECONDS", None)
     model = Model([ToolCall("c1", "request_login", json.dumps({"site": "https://shop.example.com/login", "label": "Example shop"})),
                    Done("tool_calls")], [TextDelta("알겠어요."), Done("stop")])
     app = make_app(tmp_path, model)

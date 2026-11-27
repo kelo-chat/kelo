@@ -170,6 +170,8 @@ class Activity:
                              ("wait_noted", "INTEGER NOT NULL DEFAULT 0"), ("steps", "TEXT NOT NULL DEFAULT ''")):
                 if col not in have:   # going on after a restart or a model outage (resume.py)
                     store._db.execute(f"ALTER TABLE tasks ADD COLUMN {col} {ddl}")
+            if "reusable" not in have:   # whether the finished run is worth keeping as a skill (skill_worth.py); NULL = not judged yet
+                store._db.execute("ALTER TABLE tasks ADD COLUMN reusable INTEGER")
             store._db.execute("CREATE TABLE IF NOT EXISTS resume_offers (message_id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, "
                               "why TEXT NOT NULL, label TEXT NOT NULL, created_at REAL NOT NULL, state TEXT NOT NULL DEFAULT 'open')")
             log_cols = {r[1] for r in store._db.execute("PRAGMA table_info(approval_log)")}
@@ -329,7 +331,7 @@ class Activity:
         else:
             result = result_line(result_from or answer) or t("Finished")
         self.store._run("UPDATE tasks SET status = ?, result = ?, answer = ?, error = ?, finished_at = ?, seen = ?, input_tokens = ?, "
-                        "output_tokens = ? WHERE id = ?",
+                        "output_tokens = ?, reusable = NULL WHERE id = ?",   # a new finish is judged on its own (skill_worth.py)
                         (status, result, answer[:20000], error[:500], self._clock(), int(seen), input_tokens, output_tokens, task_id))
         return self.task(task_id)
 
@@ -347,6 +349,23 @@ class Activity:
         """The tool steps of a finished run as a short JSON summary (skill_lessons.run_steps): read by the nightly look-back for lessons.
         Never the tool arguments or results."""
         self.store._run("UPDATE tasks SET steps = ? WHERE id = ?", (steps[:4000], task_id))
+
+    def steps_json(self, task_id: int) -> str:
+        """tasks.steps of one task ("" when none): the tool names a finished run kept (skill_lessons.run_steps)."""
+        rows = self.store._all("SELECT steps FROM tasks WHERE id = ?", (task_id,))
+        return str(rows[0]["steps"] or "") if rows else ""
+
+    def reusable(self, task_id: int) -> bool | None:
+        """Kelo's judgment whether this finished run is worth keeping as a skill (skill_worth.py); None = not judged yet."""
+        rows = self.store._all("SELECT reusable FROM tasks WHERE id = ?", (task_id,))
+        v = rows[0]["reusable"] if rows else None
+        return None if v is None else bool(v)
+
+    def set_reusable(self, task_id: int, value: bool, finished_at: float) -> bool:
+        """Keep the verdict for the finish it was made for (`finished_at` as read when the judgment began). A task that finished again
+        since then is left alone. True when it was kept."""
+        return self.store._run("UPDATE tasks SET reusable = ? WHERE id = ? AND status = 'done' AND finished_at = ?",
+                               (int(value), task_id, finished_at)).rowcount > 0
 
     def _task(self, r: dict[str, Any], full: bool = False) -> dict[str, Any]:
         src = r["source"]

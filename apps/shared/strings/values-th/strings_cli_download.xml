@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- th text for strings_cli_download.xml (generated from values/strings_cli_download.xml by tools/strings_sync.py; edit freely, keep the names) -->
+<resources>
+    <string name="cli_download_title">ดาวน์โหลด %1$s หรือไม่?</string>
+    <string name="cli_download_body">%1$s จะถูกดาวน์โหลดไปยังเซิร์ฟเวอร์ Kelo ของคุณ หลังจากดาวน์โหลดเสร็จแล้ว ให้ลงชื่อเข้าใช้หนึ่งครั้งเพื่อเริ่มใช้งาน</string>
+    <string name="cli_download_last_size">ขนาดครั้งก่อนบนเซิร์ฟเวอร์นี้: %1$s</string>
+    <string name="cli_download_last_time">ครั้งก่อนใช้เวลา %1$s</string>
+    <plurals name="cli_download_minutes">
+        <item quantity="other">%d นาที</item>
+    </plurals>
+    <string name="cli_download_yes">ดาวน์โหลด</string>
+    <string name="cli_download_button">ดาวน์โหลด</string>
+    <string name="cli_download_step_preparing">กำลังเตรียม…</string>
+    <string name="cli_download_step_building">กำลังดาวน์โหลด…</string>
+    <string name="cli_download_step_starting">กำลังเริ่ม…</string>
+    <string name="cli_download_elapsed">ผ่านมาแล้ว %1$s</string>
+    <string name="cli_download_cancel">ยกเลิกการดาวน์โหลด</string>
+    <string name="cli_download_retry">ลองอีกครั้ง</string>
+    <string name="cli_download_failed">การดาวน์โหลดไม่เสร็จ</string>
+    <string name="cli_download_cancel_late">ดาวน์โหลดเสร็จไปแล้ว จึงไม่ได้ยกเลิก</string>
+    <string name="cli_download_delete">ลบที่ดาวน์โหลดไว้</string>
+    <string name="cli_download_removing">กำลังลบ…</string>
+    <string name="cli_download_delete_confirm">ลบ %1$s ออกจากเซิร์ฟเวอร์ Kelo หรือไม่?</string>
+    <string name="cli_download_delete_login">ลบข้อมูลการลงชื่อเข้าใช้ด้วย</string>
+    <string name="cli_download_delete_login_kept">ข้อมูลการลงชื่อเข้าใช้จะยังคงอยู่ หากดาวน์โหลดอีกครั้งจะสามารถใช้งานได้ทันที</string>
+    <string name="cli_download_delete_login_gone">คุณจะต้องลงชื่อเข้าใช้อีกครั้งหลังจากดาวน์โหลดใหม่อีกครั้ง</string>
+    <string name="cli_download_delete_main">นี่คือโมเดลหลักของคุณ เลือกโมเดลหลักอื่นก่อน</string>
+    <string name="cli_download_restart_note">เซิร์ฟเวอร์ Kelo จะเริ่มใหม่หนึ่งครั้งเมื่อการดาวน์โหลดนี้จบ แชทและข้อมูลยังอยู่ครบ</string>
+    <string name="cli_download_work_title">กำลังทำงานอยู่ การรีสตาร์ทจะตัดงานนี้:</string>
+    <string name="cli_download_work_after">งานเบื้องหลังและการทำงานอัตโนมัติจะทำต่อเองหลังจากนั้น คำตอบในแชทจะมีปุ่มทำต่อ และคำขออนุมัติที่ค้างอยู่จะถามอีกครั้ง</string>
+    <string name="cli_download_work_unknown">อ่านสิ่งที่กำลังทำงานบนเซิร์ฟเวอร์ตอนนี้ไม่ได้</string>
+    <string name="cli_download_work_chat">คำตอบในแชท</string>
+    <string name="cli_download_work_schedule">การทำงานอัตโนมัติ</string>
+    <string name="cli_download_work_background">งานเบื้องหลัง</string>
+    <string name="cli_download_work_job">งานเบื้องหลัง</string>
+    <string name="cli_download_work_approval">คำขออนุมัติ</string>
+    <string name="cli_download_work_payment">การชำระเงิน</string>
+    <string name="cli_download_work_running">กำลังทำตั้งแต่ %1$s</string>
+    <string name="cli_download_work_waiting">รอคุณตั้งแต่ %1$s</string>
+    <string name="cli_download_work_starts">เริ่มเวลา %1$s</string>
+    <string name="cli_download_yes_anyway">ดาวน์โหลดต่อไป</string>
+    <string name="cli_download_step_restarting">กำลังรีสตาร์ทเซิร์ฟเวอร์ Kelo…</string>
+</resources>

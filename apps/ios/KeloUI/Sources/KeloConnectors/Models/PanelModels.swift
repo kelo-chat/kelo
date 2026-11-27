@@ -404,12 +404,16 @@ final class DeviceConnectModel {
     private(set) var scopeId = ""
     private(set) var err = ""
     private(set) var busy = false
+    /// The account the attempt signs in again; "" when adding one or connecting the first.
+    private(set) var wanted = ""
+    /// "Add another account" is under way (ends with the sign-in, a cancel or a disconnect).
+    private(set) var adding: Bool
     @ObservationIgnored private let api: KeloApi
     @ObservationIgnored private let provider: String
     @ObservationIgnored private var loading: Task<Void, Never>?
     @ObservationIgnored let jobs = Jobs()
 
-    init(api: KeloApi, provider: String) { self.api = api; self.provider = provider }
+    init(api: KeloApi, provider: String, addAccount: Bool = false) { self.api = api; self.provider = provider; self.adding = addAccount }
 
     private static func now() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
 
@@ -448,7 +452,7 @@ final class DeviceConnectModel {
                 flow = f
                 switch DeviceFlowClock.after(f) {
                 case .keepPolling: continue
-                case .connected: await load(); connected(); return
+                case .connected: adding = false; await load(); connected(); return
                 case .ended: await load(); return
                 }
             } catch let e as ApiError {
@@ -480,18 +484,38 @@ final class DeviceConnectModel {
         }
     }
 
-    func startCode() {
+    /// The first account, another one, or, after a failed "Sign in again", that account again (`wanted` survives a failure).
+    func startCode() { start(item: wanted) }
+
+    /// "Add another account": the code form, with the first (the default) permission, although an account is connected.
+    func beginAdd() {
+        flow = nil; wanted = ""; err = ""; adding = true
+        if let first = p?.scopes.first?.id { scopeId = first }
+    }
+
+    /// Signs `a` in again (its sign-in stopped working), with the permission it was given.
+    func reconnect(_ a: OAuthAccount) {
+        adding = false
+        if !a.grantedScope.isEmpty { scopeId = a.grantedScope }
+        start(item: a.item)
+    }
+
+    private func start(item: String) {
         act { [self] in
-            let started = try await api.startDeviceFlow(provider, scope: scopeId)
+            let started = try await api.startDeviceFlow(provider, scope: scopeId, item: item)
             let now = Self.now()
             deadlineMs = DeviceFlowClock.deadline(nowMs: now, expiresIn: started.expiresIn)
             nowMs = now
+            wanted = item
             flow = started
         }
     }
 
+    /// Leaves an attempt that ended (back to the account list, or the start of adding another account).
+    func clearFlow() { flow = nil; wanted = ""; err = ""; adding = false }
+
     func cancelFlow(_ f: OAuthFlow) {
-        flow = nil
+        flow = nil; wanted = ""; adding = false
         jobs.run { [self] in try? await api.cancelDeviceFlow(f.id) }
     }
 
@@ -499,6 +523,8 @@ final class DeviceConnectModel {
         jobs.run { [self] in
             if let ask = await ForgetRules.disconnect(api, item: item, name: name) { report.show(ask) }
             flow = nil
+            wanted = ""
+            adding = false
             await load(); changed()
         }
     }

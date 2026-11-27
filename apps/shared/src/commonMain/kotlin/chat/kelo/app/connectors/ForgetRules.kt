@@ -36,11 +36,12 @@ suspend fun forgetCountsText(data: ConnectorData): String =
 
 /**
  * After a disconnect (or a login deleted from the vault): offer to forget what it left, when something is kept. [id] is the credential
- * name; the shown name is the connector's own name when the list has it, else [fallbackName].
+ * name; the shown name is [name] when given, else the connector's own name when the list has it, else [fallbackName].
  */
-internal suspend fun Sessions.askToForget(id: String, data: ConnectorData?, fallbackName: String) {
+internal suspend fun Sessions.askToForget(id: String, data: ConnectorData?, fallbackName: String, name: String = "") {
     if (!ForgetRules.offer(data)) return
-    val name = runCatching { ConnectorCalls.list(requireApi()).firstOrNull { it.item == id }?.name }.getOrNull()
-        ?.takeIf { it.isNotBlank() } ?: fallbackName
-    offerForget(ForgetOffer(id, name, data!!))
+    val shown = name.ifBlank {
+        runCatching { ConnectorCalls.list(requireApi()).firstOrNull { it.item == id }?.name }.getOrNull()?.takeIf { it.isNotBlank() } ?: fallbackName
+    }
+    offerForget(ForgetOffer(id, shown, data!!))
 }

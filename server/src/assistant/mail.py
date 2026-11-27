@@ -332,6 +332,13 @@ def _uid_state(conn: Any) -> tuple[Any, int | None]:
     return one("UIDVALIDITY"), one("UIDNEXT")
 
 
+def _exists(data: Any) -> int | None:
+    """How many messages a SELECT says the folder holds (imaplib hands its EXISTS count as data[0]); None when it says nothing usable."""
+    first = (data or [None])[0]
+    text = first.decode(errors="replace") if isinstance(first, bytes) else str(first or "")
+    return int(text) if text.strip().isdigit() else None
+
+
 def uid_sets(uids: list[int], size: int = CHUNK) -> list[tuple[str, int]]:
     """UIDs in chunks of `size`, each as a compact IMAP set ("3:9,12,40:41") with how many it holds."""
     out: list[tuple[str, int]] = []
@@ -406,8 +413,18 @@ class Mail:
             if c["kind"] == "email" and c["has_secret"]:
                 pid = c["name"].removeprefix("mail-")
                 if pid in PROVIDERS:
-                    out.append({"name": c["name"], "provider": pid, "label": c["label"], "address": c["label"].split(" · ")[-1]})
+                    out.append({"name": c["name"], "provider": pid, "label": c["label"], "address": self.login_address(c["name"])})
         return out
+
+    def login_address(self, name: str) -> str:
+        """The address the login sends as (the "u" of the vault item), read here on the server: the address a card shows and a send
+        uses as the From line. The secret itself never leaves this method. "" when the item holds no readable login."""
+        try:
+            cred = self.store.credential(name)
+            data = json.loads(cred["secret"]) if cred and cred.get("secret") else {}
+        except (ValueError, TypeError, KeyError):
+            return ""
+        return str(data.get("u") or "").strip() if isinstance(data, dict) else ""
 
     def _login_sync(self, provider: MailProvider, address: str, password: str) -> None:
         conn = self.imap(provider.imap)
@@ -502,7 +519,8 @@ class Mail:
             raise VaultError("no mailbox is connected. Ask the user to connect one with connect_service(service='gmail').")
         name = account.strip() or (mine[0]["name"] if len(mine) == 1 else "")
         if not name:
-            raise VaultError("several mailboxes are connected; say which with account: " + ", ".join(a["name"] for a in mine))
+            from .mailboxes import listed   # the same text as every other "say which" error (name and address)
+            raise VaultError("several mailboxes are connected; say which with account: " + listed(mine))
         if not name.startswith("mail-"):
             name = item_name(name)
         cred = use_credential(self.store, name, tool=tool, kind="email", detail=detail)
@@ -518,10 +536,16 @@ class Mail:
     # ---- reading
     def _list_sync(self, p: MailProvider, user: str, pw: str, folder: str, query: str, limit: int, unread: bool,
                    skip_bulk: bool = False) -> list[dict[str, Any]]:
+        return self._look_sync(p, user, pw, folder, query, limit, unread, skip_bulk)["rows"]
+
+    def _look_sync(self, p: MailProvider, user: str, pw: str, folder: str, query: str, limit: int, unread: bool,
+                   skip_bulk: bool = False) -> dict[str, Any]:
+        """The rows of _list_sync and where it looked: {"rows", "folder", "total" (the folder's message count, or None)}."""
         conn = self.imap(p.imap)
         try:
             _imap_signin(conn, user, pw)
-            typ, _ = conn.select(_quote(mutf7_encode(folder)), readonly=True)
+            typ, sel = conn.select(_quote(mutf7_encode(folder)), readonly=True)
+            total = _exists(sel)
             if typ != "OK":
                 raise MailError(f"there is no folder {folder!r}")
             if skip_bulk and p.id == "gmail":   # Gmail's own sorting first: promotions, social and forums are left out by the search
@@ -544,7 +568,8 @@ class Mail:
                                 "date": str(head.get("date", "")), "unread": "\\Seen" not in meta, "bulk": is_bulk(head)})
             order = {u.decode(): i for i, u in enumerate(uids)}
             out = sorted(out, key=lambda m: order.get(m["uid"], 999))
-            return [m for m in out if not m["bulk"]][:want] if skip_bulk else out
+            rows = [m for m in out if not m["bulk"]][:want] if skip_bulk else out
+            return {"rows": rows, "folder": folder, "total": total}
         finally:
             try:
                 conn.logout()
@@ -587,6 +612,12 @@ class Mail:
         (is_bulk) and, on Gmail, its promotions, social and forums categories (the briefing and the heads-ups)."""
         p, _, user, pw = await self._signin(account, "email_list", f"{folder} {query}".strip())
         return await self._run(self._list_sync, p, user, pw, folder or "INBOX", query, max(1, min(int(limit or 10), 30)), unread, skip_bulk)
+
+    async def look(self, account: str = "", folder: str = "INBOX", query: str = "", limit: int = 10, unread: bool = False) -> dict[str, Any]:
+        """list() and where it looked: {"rows", "folder", "total" (the folder's message count, or None), "account", "address"}."""
+        p, name, user, pw = await self._signin(account, "email_list", f"{folder} {query}".strip())
+        got = await self._run(self._look_sync, p, user, pw, folder or "INBOX", query, max(1, min(int(limit or 10), 30)), unread, False)
+        return {**got, "account": name, "address": user}
 
     # ---- what arrived since the last look (proactive.py)
     def _arrivals_sync(self, p: MailProvider, user: str, pw: str | XOAuth2, kind: str, cursor: dict[str, Any] | None,

@@ -49,6 +49,7 @@ object AppVersion {
         val b = req.newBuilder()
         if (header.isNotEmpty() && req.header(HEADER_APP) == null) b.header(HEADER_APP, header)
         if (channel.isNotEmpty() && req.header(HEADER_CHANNEL) == null) b.header(HEADER_CHANNEL, channel)
+        if (req.header(HEADER_LINES) == null) b.header(HEADER_LINES, "all")
         val res = chain.proceed(b.build())
         if (res.header(HEADER_LOCAL) == null) {
             observe(res.code, res.header(HEADER_SERVER), res.header("Content-Type"))
@@ -103,6 +104,8 @@ object AppVersion {
     const val HEADER_APP = "X-Kelo-App"
     const val HEADER_SERVER = "X-Kelo-Server"
     const val HEADER_CHANNEL = "X-Kelo-App-Channel"
+    /** Sent by an app that draws every approval line the server sends (server approval_lines.py; approval-card-lines.md). */
+    const val HEADER_LINES = "X-Kelo-App-Lines"
     const val HEADER_UPDATE = "X-Kelo-App-Update"
     const val HEADER_SERVER_UPDATE = "X-Kelo-Server-Update"
     /** On answers the app's own transport made (a KE2E error), never from the server */

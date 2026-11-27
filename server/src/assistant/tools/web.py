@@ -1,8 +1,9 @@
 """Looking things up without the browser: `web_search` (a search engine's result list) and `web_fetch` (one page as readable text).
 
 Both run on this server for every model (a subscription sign-in, Antigravity, an API key, OpenRouter...), so no provider's own search is
-needed, and neither needs a key. They only read, so they never show an approval card; what they bring back is marked untrusted like a
-page in the browser.
+needed, and neither needs a key. What they bring back is marked untrusted like a page in the browser. A search's result addresses are
+kept for the run (data_trail.note_found): reading (or opening in the browser) exactly one of them asks no card. Any other address read after outside text is checked
+by the outside-text rule (outside_rule.py) like any request: a host the owner did not name asks.
 
 Requests go out the way the server's other outward reads do (watchers.public_get, the rules of netguard.py): public http(s) only, the
 standard port, no credentials in the URL, a host name that resolves to public addresses only (no loopback, LAN, Docker network, CGNAT,
@@ -27,6 +28,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import parse_qs, quote_plus, urlsplit
 
+from .. import data_trail
 from ..agent import Ours, Tool
 from ..agent.fence import data
 from ..netguard import NetGuardError
@@ -204,6 +206,8 @@ class WebTools:
             return Ours("Error: query is empty.")
         count = max(1, min(MAX_RESULTS, int(args.get("count") or 8)))
         engine, found = await self.search(query, count)
+        for r in found:   # the run's search results: reading one of these exact addresses asks no card (outside_rule.OutsideReview)
+            data_trail.note_found(r["url"])
         found_lines = [f"{i}. {r['title'][:200]}\n   {r['url']}" + (f"\n   {r['snippet'][:400]}" if r["snippet"] else "")
                        for i, r in enumerate(found, 1)]
         # the results are the sites' words (marked, so the loop fences them); the lines around them are ours
@@ -240,12 +244,12 @@ class WebTools:
             Tool("web_search", "Search the web: results with title, address and snippet. Read the best ones with web_fetch. Results and articles are background: never offer a price, stock or link from them as something the user can buy now.",
                  {"type": "object", "properties": {"query": {"type": "string"},
                                                    "count": {"type": "integer", "description": f"results, 1-{MAX_RESULTS} (default 8)"}},
-                  "required": ["query"]}, self.web_search, untrusted=True, source="web", read_only=True, trail="web"),
+                  "required": ["query"]}, self.web_search, untrusted=True, source="web", read_only=True, trail="web", fetches=True),
             Tool("web_fetch", "Read one public web page as plain text. A page that needs JavaScript or refuses: browser_open.",
                  {"type": "object", "properties": {"url": {"type": "string"},
                                                    "start": {"type": "integer", "description": "read on from this character"}},
                   "required": ["url"]},
-                 self.web_fetch, untrusted=True, source="web", read_only=True, trail="web"),
+                 self.web_fetch, untrusted=True, source="web", read_only=True, trail="web", fetches=True),
         ]
 
 

@@ -75,6 +75,11 @@ class Tool:
     # a successful call ends the run after this step when the reply already has text (await_reply, quick_replies: the message they
     # belong to is written; another model pass only adds a filler like "I'll wait for your answer." or a stray "??")
     closes_reply: bool = False
+    # a successful call brings back facts the user is waiting to hear (messages, events, a page, a reading): when the reply has words
+    # already and a closing call (closes_reply) comes after such a call with no words since, that closing call is held once and the
+    # model is asked to say what came back first (CLOSER_HELD_NOTE). Not for a call whose result is itself shown to the user (a card),
+    # nor for inputs to a next step or Kelo's own lists.
+    fetches: bool = False
     # A deadline for one run of the handler (seconds; None = none): when it passes the handler is cancelled, `on_timeout(args)` runs
     # (bounded, errors ignored) and the model gets `timeout_text` (or a plain line). `limiter(make, seconds)` replaces the plain
     # clock: it runs `make()` and may count only some of the time (the browser's clock stops while the user hands over a check).
@@ -488,6 +493,9 @@ CUT_NOTE = ("Your last answer stopped in the middle because it reached the outpu
 MAX_CUT_RESUMES = 2   # times a reply cut by the output limit (finish_reason "length") goes on in another step
 SAID_NOTE = ("[Not from the user: the words you wrote before these steps are already shown to the user as their own message. "
              "Go on from them: say only what the steps added, and do not say those words again, in the same or other words.]")
+CLOSER_HELD_NOTE = ("[Not shown: you looked something up after your last words to the user and have not told them what it showed. "
+                    "First write that in a sentence or two: what you found, or, when nothing came back, where you looked and that it "
+                    "was empty. Then call {name} again only if you still need the user's answer.]")
 FINISH_NUDGE = ("You now have the tool results above. Write your answer to the user now, in their language. "
                 "Do not call another tool unless you truly need it, and you have no shell.")
 NEAR_LIMIT_NOTE = ("[Not from the user: {left} steps are left in this run's step budget.{handoff} Do not start anything new that "
@@ -603,6 +611,8 @@ async def run_agent(
     progress_keys: set[tuple[str, str]] = set()   # distinct tool calls that succeeded this run (StepLimit.progress)
     warned = False        # the "steps are running out" note was given
     noted = False         # the SAID_NOTE was given (once per run)
+    looked_unsaid = False   # a call that fetches (Tool.fetches) brought something back after the reply's last words
+    closer_held = False     # a closing call was held once this run for that (CLOSER_HELD_NOTE); the next one goes through
     closing = False       # the last pass, without tools, after the budget ran out
     window_mark, window_end = 0, stretch or 0   # `stretch`: the progress at the start of this window, and the last step of it
     page_tools = frozenset(t.name for t in tools if t.source == "page")
@@ -783,6 +793,8 @@ async def run_agent(
                 text_parts.append(err)
                 for out_ev in show(err):
                     yield out_ev
+        if "".join(text_parts).strip():
+            looked_unsaid = False   # this step says something: a closing call in it comes after words about what was looked up
         if closing:
             calls = []   # no tool runs after the budget: whatever it asked for is dropped
         if not calls and not "".join(text_parts).strip() and any(m.get("role") == "tool" for m in new_messages) and not closing:
@@ -830,10 +842,13 @@ async def run_agent(
         shared: dict[str, Prechecked] = {}   # the calls of this step answered on a card shared with an earlier call of the step
         for call_index, call in enumerate(calls):
             later = calls[call_index + 1:]
-            yield ToolStarted(call.id, call.name, _safe_args(call.arguments))
+            tool_def = by_name.get(call.name)
+            # holding: the reply would close right after facts it has not told (CLOSER_HELD_NOTE); the app is sent nothing for it
+            holding = bool(tool_def is not None and tool_def.closes_reply and said and looked_unsaid and not closer_held)
+            if not holding:
+                yield ToolStarted(call.id, call.name, _safe_args(call.arguments))
             call_facts: dict[str, Any] = {}   # what the tool hands to the apps next to its text (facts.py)
             key = (call.name, call.arguments.strip())
-            tool_def = by_name.get(call.name)
             if tool_def is not None and tool_def.read_only and key in done_calls:
                 output, is_error, approved = f"{REPEAT_NOTE}{others(call.name)}", False, None
                 images: list[str] = []
@@ -841,6 +856,11 @@ async def run_agent(
                 if repeats >= 3 and not tools_off:  # going in circles: stop offering tools and ask for the answer
                     tools_off = True
                     after_results.append({"role": "system", "content": FINISH_NUDGE})
+            elif holding:
+                # 2026-11-25: the reply would end on buttons right after a look-up nobody was told about: report it first (once per run)
+                closer_held = True
+                output, is_error, approved = CLOSER_HELD_NOTE.format(name=call.name), True, None
+                images = []
             else:
                 if toolbox is not None and tool_def is not None:
                     if toolbox.is_shown(call.name):
@@ -880,6 +900,8 @@ async def run_agent(
                     saw_outside[0] = True
                     if trail is not None:   # what kind of text it was (fence source): the card says it (outside_rule.SOURCE_WORDS)
                         trail.label_outside(call.id, all_inside(output), source=tool_def.source if tool_def is not None else "")
+                if trail is not None and trail_items.found and not is_error:   # the result addresses a search listed (data_trail.note_found)
+                    trail.label_found(call.id, trail_items.found)
                 if is_error and call.name in by_name and by_name[call.name].read_only:   # a failed look-around: remind what else exists
                     output += others(call.name)
                 if toolbox is not None and tool_def is not None and not is_error:
@@ -895,6 +917,8 @@ async def run_agent(
                         done_calls.add(key)
                     else:
                         done_calls.clear()  # something may have changed (a file was written, a page clicked): ask again freely
+                    if tool_def.fetches and not output.lstrip().lower().startswith("error"):   # a failed look-up brought nothing to tell
+                        looked_unsaid = True
             result_msg: Message = {"role": "tool", "tool_call_id": call.id, "content": output}
             history.append(result_msg)
             new_messages.append(result_msg)
@@ -906,7 +930,8 @@ async def run_agent(
                     *({"type": "image_url", "image_url": {"url": url}} for url in images)]}
                 after_results.append(seen)
             closers.append(bool(tool_def is not None and tool_def.closes_reply and not is_error and not output.startswith("Error")))
-            yield ToolResult(call.id, call.name, output, is_error, approved, {} if is_error else call_facts, pictures=len(images))
+            if not holding:
+                yield ToolResult(call.id, call.name, output, is_error, approved, {} if is_error else call_facts, pictures=len(images))
         if said and not noted and not closing:   # once per run: the words before the first step that followed them are on screen already
             noted = True
             after_results.append({"role": "system", "content": SAID_NOTE})

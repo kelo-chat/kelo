@@ -206,7 +206,7 @@ def home_tools(home: Home, skills: Skills | None, extractor: Any = None, catalog
                           [url], no_vision=NO_VISION)
 
     tools.append(Tool("view_image", "Look at a photo the user uploaded (you get the picture when your model can see images).",
-                      obj({"name": {"type": "string", "description": "its file name in uploads/"}}, ["name"]), view_image, read_only=True, trail="photos"))
+                      obj({"name": {"type": "string", "description": "its file name in uploads/"}}, ["name"]), view_image, read_only=True, trail="photos", fetches=True))
 
     async def search_skills(args: dict[str, Any]) -> str:
         if not skills:

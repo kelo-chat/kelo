@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import secrets
+import threading
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -59,9 +60,11 @@ def create_app(provider_key: str, token: str, *, stream_fn: Any = None, login: c
     retired: list[Any] = []                   # clients of the previous binary, closed once no chat uses them
 
     def close_retired() -> None:
+        # Runs on the event loop (a run's end, a switch to another binary), so it never closes a client itself: closing an agy pool
+        # waits for each session's lock, which an agy start holds for seconds, then for agy to exit and its workspace to be removed.
+        # The event loop waiting for a client's lock is what left /healthz unanswered on 2026-11-25 (see agy_pool._replace_soon).
         while retired and not running["runs"]:
-            with contextlib.suppress(Exception):
-                retired.pop().close()
+            _close_soon(retired.pop())
 
     def switched() -> None:
         old = cli_agents.retire_client(provider)
@@ -93,7 +96,7 @@ def create_app(provider_key: str, token: str, *, stream_fn: Any = None, login: c
     @app.get("/status", dependencies=[Depends(require_auth)])
     async def status() -> dict[str, Any]:
         st = await cli_manage.cli_status(provider, local=True)
-        return {**st, "self_update": True, "cli_source": upd.source}   # self_update: this runner has POST /update
+        return {**st, "self_update": True, "cli_source": upd.source, "busy": running["runs"] > 0}
 
     # ---- the CLI updating itself into the home volume (no Docker involved; see providers/cli_update.py)
     @app.post("/update", dependencies=[Depends(require_auth)])
@@ -186,6 +189,14 @@ def create_app(provider_key: str, token: str, *, stream_fn: Any = None, login: c
             return {"warm": False, "error": type(e).__name__}
 
     return app
+
+
+def _close_soon(client: Any) -> None:
+    """Close a client of the previous binary off the caller's thread (as agy_pool closes the sessions it drops)."""
+    def close() -> None:
+        with contextlib.suppress(Exception):
+            client.close()
+    threading.Thread(target=close, daemon=True, name="cli-retired-close").start()
 
 
 def _show_own_logs() -> None:

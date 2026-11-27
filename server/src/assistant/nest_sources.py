@@ -111,6 +111,12 @@ class NestMail:
             out = [m for m in out if m["unread"]]
         return ([m for m in out if not m["bulk"]] if skip_bulk else out)[:limit]
 
+    async def look(self, account: str = "", folder: str = "INBOX", query: str = "", limit: int = 10, unread: bool = False) -> dict[str, Any]:
+        """list() and where it looked; a package gives no folder count (None)."""
+        p = self._pkg(account)
+        rows = await self.list(account, folder, query, limit, unread)
+        return {"rows": rows, "folder": folder or "INBOX", "total": None, "account": PREFIX + p.id, "address": ""}
+
     @staticmethod
     def cursor_at(ts: float) -> dict[str, Any]:
         """A package gives no received time: from any cursor, arrivals() gives what the package shows as unread."""

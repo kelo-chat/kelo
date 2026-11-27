@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- it text for strings_multi_account.xml (edit freely, keep the names) -->
+<resources>
+    <string name="device_add_account">Aggiungi un altro account %1$s</string>
+    <string name="device_account_problem">L\'accesso di questo account non funziona più. Accedi di nuovo.</string>
+    <string name="device_sign_in_again">Accedi di nuovo</string>
+    <string name="device_disconnect_account_confirm">Scollegare %1$s? Il token salvato per questo account verrà cancellato.\nPuoi revocare l\'accesso dal lato di %2$s separatamente, in “App autorizzate” nelle impostazioni di %2$s.</string>
+    <string name="device_other_account">Hai effettuato l\'accesso come %1$s, un altro account, quindi è stato aggiunto come nuovo account.</string>
+    <string name="device_account_renewed">%1$s era già collegato, quindi è stato rinnovato solo il suo accesso.</string>
+</resources>

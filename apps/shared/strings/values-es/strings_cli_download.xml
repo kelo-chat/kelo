@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- es text for strings_cli_download.xml (generated from values/strings_cli_download.xml by tools/strings_sync.py; edit freely, keep the names) -->
+<resources>
+    <string name="cli_download_title">¿Descargar %1$s?</string>
+    <string name="cli_download_body">%1$s se descargará en tu servidor Kelo. Tras la descarga, inicia sesión una vez para usarlo.</string>
+    <string name="cli_download_last_size">Último tamaño en este servidor: %1$s</string>
+    <string name="cli_download_last_time">La última vez tardó %1$s</string>
+    <plurals name="cli_download_minutes">
+        <item quantity="one">%d min</item>
+        <item quantity="many">%d min</item>
+        <item quantity="other">%d min</item>
+    </plurals>
+    <string name="cli_download_yes">Descargar</string>
+    <string name="cli_download_button">Descargar</string>
+    <string name="cli_download_step_preparing">Preparando…</string>
+    <string name="cli_download_step_building">Descargando…</string>
+    <string name="cli_download_step_starting">Iniciando…</string>
+    <string name="cli_download_elapsed">Hasta ahora %1$s</string>
+    <string name="cli_download_cancel">Cancelar descarga</string>
+    <string name="cli_download_retry">Reintentar</string>
+    <string name="cli_download_failed">La descarga no terminó.</string>
+    <string name="cli_download_cancel_late">La descarga ya había terminado, así que no se canceló.</string>
+    <string name="cli_download_delete">Eliminar descarga</string>
+    <string name="cli_download_removing">Eliminando…</string>
+    <string name="cli_download_delete_confirm">¿Eliminar %1$s de tu servidor Kelo?</string>
+    <string name="cli_download_delete_login">Eliminar también la sesión</string>
+    <string name="cli_download_delete_login_kept">Tu sesión se conserva, por lo que funcionará de inmediato si lo descargas de nuevo.</string>
+    <string name="cli_download_delete_login_gone">Tendrás que iniciar sesión de nuevo tras descargarlo otra vez.</string>
+    <string name="cli_download_delete_main">Este es tu modelo principal. Elige primero otro modelo principal.</string>
+    <string name="cli_download_restart_note">Tu servidor de Kelo se reinicia una vez al final de esta descarga. Los chats y los datos se mantienen.</string>
+    <string name="cli_download_work_title">Ahora mismo está en marcha; el reinicio lo corta:</string>
+    <string name="cli_download_work_after">Las tareas en segundo plano y las ejecuciones automáticas siguen solas después, una respuesta del chat tiene un botón Continuar, y una aprobación abierta se vuelve a pedir.</string>
+    <string name="cli_download_work_unknown">No se pudo leer lo que se está ejecutando en el servidor ahora mismo.</string>
+    <string name="cli_download_work_chat">Respuesta del chat</string>
+    <string name="cli_download_work_schedule">Ejecución automática</string>
+    <string name="cli_download_work_background">Tarea en segundo plano</string>
+    <string name="cli_download_work_job">Trabajo en segundo plano</string>
+    <string name="cli_download_work_approval">Solicitud de aprobación</string>
+    <string name="cli_download_work_payment">Pago</string>
+    <string name="cli_download_work_running">en marcha desde %1$s</string>
+    <string name="cli_download_work_waiting">esperando tu respuesta desde %1$s</string>
+    <string name="cli_download_work_starts">empieza a las %1$s</string>
+    <string name="cli_download_yes_anyway">Descargar igualmente</string>
+    <string name="cli_download_step_restarting">Reiniciando el servidor de Kelo…</string>
+</resources>

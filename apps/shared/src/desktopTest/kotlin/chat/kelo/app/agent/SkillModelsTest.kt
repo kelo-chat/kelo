@@ -74,4 +74,32 @@ class SkillModelsTest {
         assertEquals("도서관 책 연장", SkillRules.name(SkillProposal(id = "a", skill = "renew-library-book", name = "도서관 책 연장")))
         assertEquals("Renew library book", SkillRules.name(SkillProposal(id = "a", skill = "renew-library-book", name = " ")))
     }
+
+    @Test fun `save as skill shows only when the server judged the run worth reusing`() {
+        assertFalse(SkillRules.canSave("done", reusable = false))   // the one-step check
+        assertTrue(SkillRules.canSave("done", reusable = true))
+        assertTrue(SkillRules.canSave("done", reusable = null))     // a server from before that judgment: shown as before
+        assertFalse(SkillRules.canSave("failed", reusable = true))
+    }
+
+    @Test fun `a finished page is read again while its worth is judged`() {
+        assertTrue(SkillRules.awaitsJudgment("done", true))
+        assertFalse(SkillRules.awaitsJudgment("done", false))
+        assertFalse(SkillRules.awaitsJudgment("failed", true))
+    }
+
+    @Test fun `task and job details read the judgment and old servers have none`() {
+        val task = KeloApi.json.decodeFromString(TaskDetail.serializer(), """{"id": 3, "status": "done", "reusable": false, "reusable_pending": true}""")
+        assertEquals(false, task.reusable)
+        assertTrue(task.reusablePending)
+        val oldTask = KeloApi.json.decodeFromString(TaskDetail.serializer(), """{"id": 3}""")
+        assertEquals(null, oldTask.reusable)
+        assertFalse(oldTask.reusablePending)
+        val job = KeloApi.json.decodeFromString(WorkerDetail.serializer(), """{"id": "w1", "status": "done", "reusable": true, "reusable_pending": false}""")
+        assertEquals(true, job.reusable)
+        assertFalse(job.reusablePending)
+        val oldJob = KeloApi.json.decodeFromString(WorkerDetail.serializer(), """{"id": "w1"}""")
+        assertEquals(null, oldJob.reusable)
+        assertFalse(oldJob.reusablePending)
+    }
 }

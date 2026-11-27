@@ -215,13 +215,10 @@ async def test_a_session_cookie_survives_a_restart_with_the_restore_switch(serve
 
 
 async def test_without_the_restore_switch_a_session_cookie_is_lost(server, tmp_path):
-    """Why the switch is passed: without it Chrome deletes session cookies at start (the profile preference alone did not keep them)."""
-    import json
-
-    profile = tmp_path / "profile"
-    (profile / "Default").mkdir(parents=True)
-    (profile / "Default" / "Preferences").write_text(json.dumps({"session": {"restore_on_startup": 1}}))
-    assert not await _restart_keeps(server, profile, [])
+    """Why the switch is passed: without it Chrome deletes session cookies at start. A restore_on_startup written into Preferences from
+    outside is no stand-in for it: Chrome on macOS resets that protected preference (prefs.tracked_preferences_reset), while Chrome on
+    Linux (the browser container, the public CI runner) keeps it and then keeps the cookie too, so that check depended on the machine."""
+    assert not await _restart_keeps(server, tmp_path / "profile", [])
 
 
 @pytest.mark.xfail(strict=True, reason="card p-browser-signin-shared C1c live result: a tab made with Target.createTarget (no newWindow) "

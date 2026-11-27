@@ -4,10 +4,11 @@ import KeloCore
 @testable import KeloChat
 
 private func pa(_ id: String, at: Double = 0, source: String = "", worker: String? = nil, unattended: Bool = false, kind: String = "",
-                canRemember: Bool = false, schedule: Bool = false) -> PendingApproval {
+                canRemember: Bool = false, schedule: Bool = false,
+                site: String = "s.example") -> PendingApproval {
     PendingApproval(event: TurnEvent.ApprovalRequest(approvalId: id, name: "n", detail: nil, label: "", payment: nil, card: nil,
                                                      canRememberSchedule: schedule, lines: [], kind: kind),
-                    site: "s.example", canRemember: canRemember, askedAt: at, unattended: unattended, canRememberSchedule: schedule,
+                    site: site, canRemember: canRemember, askedAt: at, unattended: unattended, canRememberSchedule: schedule,
                     source: source, workerId: worker)
 }
 
@@ -31,6 +32,13 @@ private func pa(_ id: String, at: Double = 0, source: String = "", worker: Strin
         // one being answered stays until that settles
         let working = ChatAsks.working(ChatAsks.merge([], pending: [pa("c")], newestKey: nil), "c", on: true)
         #expect(ChatAsks.merge(working, pending: [], newestKey: nil).count == 1)
+    }
+
+    @Test func endedSiteIsTheSiteOrNilWhenThereIsNone() {
+        #expect(ChatAsks.endedSite(pa("1")) == "s.example")
+        #expect(ChatAsks.endedSite(pa("1", site: " ramen-a.com ")) == "ramen-a.com")
+        #expect(ChatAsks.endedSite(pa("1", site: "")) == nil)
+        #expect(ChatAsks.endedSite(pa("1", site: "   ")) == nil)
     }
 
     @Test func handOverFoldsToItsOutcome() {

@@ -175,7 +175,7 @@ async def test_outlook_is_connected_with_a_code_and_its_hour_long_token_is_renew
         return {"access_token": "ms-at-1", "refresh_token": "ms-rt-1", "expires_in": 3600, "token_type": "Bearer"}
 
     async def get(url, token):
-        return {"userPrincipalName": "me@outlook.com"}
+        return {"id": "ms-user-1", "userPrincipalName": "me@outlook.com"}   # Microsoft gives the account's id with the address
 
     st = Store(tmp_path / "s.db")
     flows = DeviceFlows(st, post_form=post, get_json=get)

@@ -14,7 +14,10 @@ from dataclasses import dataclass, field
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from .providers import cli_remote
+from .providers.cli_remote import SidecarUnreachable
 from . import approval_edit
+from .effects import ALWAYS_ASKS
 from .activity import host_of, is_short_reply, rule_kind, task_title
 from .run_asks import RunAsks, purpose_body, purpose_lines, said_key
 from .chat_views import view_wanted
@@ -113,7 +116,7 @@ class Turn:
         self.promise_checked = False       # the promise rule ran in this reply (promise_round): once per reply
         self.owner = "owner"               # whose browser tab it drives
         self.status_text = ""              # the live line for the agent screen ("Opening a site", ...)
-        self.thinking_since: float | None = None   # monotonic time the model began its current reasoning (live_line: a long think)
+        self.thinking_since: float | None = None   # thinking_clock() when the model began its current reasoning (live_line: a long think)
         self.thinking_text = ""            # the status_text that reasoning set (another status since then: not thinking any more)
         self.waiting = 0                   # approvals waiting for an answer right now
         self.handing = 0                   # human checks handed to the user right now (the reply is not stopped for want of a reader)
@@ -184,10 +187,34 @@ class Turn:
 
 
 
+def judged_kind(browser: Any, phone: Any, name: str, args: dict[str, Any]) -> str:
+    """The commit kind the step's own tool judged just before it asked (tools/commits.py for a page, android/tools.py for a phone app):
+    "" for any other tool or a step not judged. A phone step that acts like a tap counts: a tap, typing, a swipe that is a tap (a
+    "slide to pay" handle) and Enter (AndroidSession.step_kind). A phone screen that cannot be read now counts as "unknown"."""
+    from .tools.browser import POINT_TOOLS, step_key
+    if browser is not None and name in ("browser_click", *POINT_TOOLS, "browser_type"):
+        return browser.judged(step_key(name, args))
+    if phone is not None and name in ("android_tap", "android_type", "android_swipe", "android_key"):
+        try:
+            step = getattr(phone, "step_kind", None)
+            if step is not None:
+                return str(step(name, args) or "")
+            return str(phone.judge(name, args) or "") if name in ("android_tap", "android_type") else ""
+        except Exception:  # noqa: BLE001 - not readable now: no rule covers it
+            return "unknown"
+    return ""
+
+
 def _server() -> Any:
     """The server module, read at call time: tests tune its timing constants (TURN_IDLE_SECONDS, LONG_THINKING_SECONDS, ...)."""
     from . import server
     return server
+
+
+def thinking_clock() -> float:
+    """The clock of a reasoning's length (monotonic seconds): when it began and how long it has gone on. Looked up at call time, so a
+    test moves it instead of waiting."""
+    return time.monotonic()
 
 
 class TurnRegistry:
@@ -217,7 +244,7 @@ class TurnRegistry:
         from . import i18n
         s = _server()
         if (t.thinking_since is not None and t.status_text and t.status_text == t.thinking_text
-                and time.monotonic() - t.thinking_since >= s.LONG_THINKING_SECONDS):
+                and thinking_clock() - t.thinking_since >= s.LONG_THINKING_SECONDS):
             return i18n.t(s.LONG_THINKING)
         return t.status_text or i18n.t("Thinking")
 
@@ -244,6 +271,18 @@ class TurnRegistry:
                 if t.on_leave is not None and t.on_leave():
                     continue   # owner 2026-11-22 (Q-R3 c): its work goes on in a background job from its next step (run_turn `leave_now`)
                 self.cancel(t)
+
+
+def event_detail(e: BaseException, limit: int, provider: str = "") -> str:
+    """The `detail` of a chat event, which is also the task's `error` (GET /api/tasks/{id}, the "Failed: ..." result line): the
+    exception's class and text, except on Claude / Antigravity (`provider`, cli_remote.is_cli; or the error says it is one). What
+    reaches the server from there is the CLI's or the runner's own text (files, class names, "agy", "sidecar"), so the detail is
+    the chat's own plain sentence (server.chat_error_text: "not answering" for SidecarUnreachable; model_limits.USED_UP for a
+    usage limit). The technical text goes to the log (the callers log it)."""
+    if isinstance(e, SidecarUnreachable) or cli_remote.is_cli(provider):
+        S = _server()
+        return (S.i18n.t(S.model_limits.USED_UP) if S.limit_of(e) is not None else S.chat_error_text(e))[:limit]
+    return f"{type(e).__name__}: {str(e)[:limit]}"
 
 
 def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]],
@@ -352,6 +391,7 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
     TurnContext = ctx.TurnContext
     activity = ctx.activity
     approval_site = ctx.approval_site
+    android_session = getattr(ctx, "android_session", None)   # the phone app's screen (android/tools.py); None = no device set up
     held_by = getattr(ctx, "held_by", None)   # the owner's hold of a tab (server: the browser or the phone is held by the owner)
     broker = ctx.broker
     chat_images = ctx.chat_images
@@ -467,7 +507,7 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
         elif kind == "thinking":
             turn.status_text = i18n.t("Thinking")
             if turn.thinking_since is None:
-                turn.thinking_since, turn.thinking_text = time.monotonic(), turn.status_text
+                turn.thinking_since, turn.thinking_text = thinking_clock(), turn.status_text
         elif kind == "tool_started":
             turn.status_text = item.get("label") or turn.status_text
         elif kind in ("browser", "device"):   # the phone card is a browser card for the Android device
@@ -495,12 +535,20 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
     # the model's working folder (a provider sandbox path) in the reply's text becomes Kelo's own file name (reply_paths.py)
     reply_paths = ReplyPaths(getattr(ctx, "home_relativize", None))
 
+    def job_parent() -> str:
+        """The source of the run that handed this job its work (workers.parent_source: "chat", "schedule:<id>", ...); "" for a reply
+        that is no job, or when the job's row cannot be read."""
+        try:
+            return str((workers._row(turn.worker_id) or {}).get("parent_source") or "") if turn.worker_id else ""
+        except Exception:  # noqa: BLE001 - read as no parent: the rules that use it take a job as its own run
+            log.exception("could not read the parent of job %s", turn.worker_id)
+            return ""
+
     def show_view(item: dict[str, Any]) -> None:
         """A browser or phone card of a chat reply (or of a job a chat asked for) makes its view: it stays in the chat until closed."""
         if chat_views is None or item.get("type") not in ("browser", "device"):
             return
-        parent = str((workers._row(turn.worker_id) or {}).get("parent_source") or "") if turn.worker_id else ""
-        if not view_wanted(turn, parent):
+        if not view_wanted(turn, job_parent()):
             return
         if item["type"] == "device":
             chat_views.card("android", "phone", item, turn_id=turn.id, worker_id=turn.worker_id or None)
@@ -742,21 +790,24 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
         from .tools.browser import POINT_TOOLS, step_key
         clicks = ("browser_click", *POINT_TOOLS)
         sel = step_key(req.name, req.arguments)   # the selector, or "point:x,y" of a browser_click_at / browser_drag
-        # a step whose target Kelo could not read at all (commit kind "unknown"): no rule ever allows it
-        final_click = session is not None and req.name in (*clicks, "browser_type") and session.judged(sel) == "unknown"
-        if not final_click and not req.force and (rule := activity.matching_rule(req.name, site)):
-            # the user allowed this kind of step on this site before ("allow on this site"); payments never get here
+        commit = session.judged(sel) if session is not None and req.name in (*clicks, "browser_type") else ""
+        # a step its own tool judged "unknown" (Kelo could not read its target), "security" (an account's protection, an official
+        # document) or "pay" (it spends money), on a page or in a phone app: no rule, earlier allow in this run or task permission ever
+        # covers it (effects.ALWAYS_ASKS)
+        always_asks = judged_kind(session, android_session, req.name, req.arguments) in ALWAYS_ASKS
+        if not always_asks and not req.force and (rule := activity.matching_rule(req.name, site)):
+            # the user allowed this kind of step on this site before ("allow on this site")
             activity.log_approval(uuid.uuid4().hex, task_id=turn.task_id, tool=req.name, label=label, site=site, detail=req.detail,
                                   decision="allowed_by_rule", rule_id=rule["id"], unattended=turn.unattended, kind=kind, target=target)
             return True
         # a site the owner allowed a kind of step on earlier in this same run: not asked again in it (never for a step that cannot be remembered)
         run_kind, run_host = rule_kind(req.name), host_of(site)
-        if not final_click and not req.force and turn.asks.allowed_before(run_kind, run_host):
+        if not always_asks and not req.force and turn.asks.allowed_before(run_kind, run_host):
             activity.log_approval(uuid.uuid4().hex, task_id=turn.task_id, tool=req.name, label=label, site=site, detail=req.detail,
                                   decision="allowed_this_run", unattended=turn.unattended, kind=kind, target=target)
             return True
         sched_id = int(turn.source[9:]) if turn.source.startswith("schedule:") and turn.source[9:].isdigit() else None
-        if not final_click and not req.force and sched_id and activity.matching_schedule_rule(sched_id, req.name, site):
+        if not always_asks and not req.force and sched_id and activity.matching_schedule_rule(sched_id, req.name, site):
             # "keep allowing in this scheduled job": the same step on the same site in this schedule's runs; never payments
             activity.log_approval(uuid.uuid4().hex, task_id=turn.task_id, tool=req.name, label=label, site=site, detail=req.detail,
                                   decision="allowed_by_rule", unattended=turn.unattended, kind=kind, target=target)
@@ -766,10 +817,9 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
         page_key = (req.name, site, req.detail or "")
         if req.name in URL_TOOLS and page_key in turn.opened_sites:   # allowed earlier in this reply: no second card for the same site
             return True
-        commit = session.judged(sel) if session is not None and req.name in (*clicks, "browser_type") else ""
         secret = session is not None and req.name == "browser_type" and session.judged_secret(sel)
         # (a card the owner's own setting or the privacy guard asked for is never skipped by a task's permission either)
-        grant_check = schedule_grants.action_check(req.name, req.arguments, site, commit) if not secret and not final_click and not req.force else None
+        grant_check = schedule_grants.action_check(req.name, req.arguments, site, commit) if not secret and not always_asks and not req.force else None
         if grant_check is not None and grant_check.grant is not None:
             g = grant_check.grant
             if schedule_grants.use_action(g, req.name, site, commit):
@@ -782,14 +832,14 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
             log.info("turn %s (%s): %s on %s skipped, it would need the owner's OK", turn.id, turn.source, req.name, site or "-")
             req.outcome = "skipped"
             return False
-        ctx.update(label=label, site=site, kind=kind, target=target, commit=commit, final_click=final_click, run_kind=run_kind,
+        ctx.update(label=label, site=site, kind=kind, target=target, commit=commit, always_asks=always_asks, run_kind=run_kind,
                    run_host=run_host, sched_id=sched_id, grant_check=grant_check, page_key=page_key)
         return None
 
     async def card(req: ApprovalRequest, ctx: dict[str, Any]) -> bool:
         """The card for one request (settle said it needs one): the owner's answer, or nobody's (skipped, expired)."""
         label, site, kind, target, commit = ctx["label"], ctx["site"], ctx["kind"], ctx["target"], ctx["commit"]
-        final_click, run_kind, run_host, sched_id = ctx["final_click"], ctx["run_kind"], ctx["run_host"], ctx["sched_id"]
+        always_asks, run_kind, run_host, sched_id = ctx["always_asks"], ctx["run_kind"], ctx["run_host"], ctx["sched_id"]
         grant_check, page_key = ctx["grant_check"], ctx["page_key"]
         approval_id, fut = broker.create()
         turn.approvals.add(approval_id)
@@ -806,7 +856,7 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
         notice_body = str(extra.pop("notice_body", "") or "")     # the notice's own text (a designed mail: its words, not the card's detail)
         if grant_check is not None and grant_check.reason:   # the task has a permission of this kind, but this step is outside it
             extra["lines"] = [{"label": i18n.t("Why it asks"), "value": i18n.t(GRANT_REASONS.get(grant_check.reason, grant_check.reason))},
-                              *(extra.get("lines") or arg_lines(req.arguments))][:4]
+                              *(extra.get("lines") or arg_lines(req.arguments))]
         if turn.why:   # the run's own reason, from its record: the card says what it checks and why
             extra["lines"] = purpose_lines(turn.why, list(extra.get("lines") or arg_lines(req.arguments)))
         urgent, missed = schedule_grants.urgency() if turn.unattended else (False, "")
@@ -819,9 +869,9 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
         event = {"type": "approval_request", "approval_id": approval_id, "id": req.id, "name": req.name, "arguments": req.arguments,
                  "detail": req.detail or readable_args(req.arguments), "lines": arg_lines(req.arguments), "label": label,
                  "ask": tool_labels.ask(req.name, req.arguments), "site": site, "commit": commit,
-                 "can_remember": bool(rule_kind(req.name) and site and not final_click and not req.force),
+                 "can_remember": bool(rule_kind(req.name) and site and not always_asks and not req.force),
                  "can_remember_recipient": bool(req.trail), "trail": req.trail,
-                 "can_remember_schedule": bool(sched_id and schedule_rule_ok(req.name) and not final_click and not req.force
+                 "can_remember_schedule": bool(sched_id and schedule_rule_ok(req.name) and not always_asks and not req.force
                                                and not extra.get("payment")),
                  "schedule_id": sched_id, "task_id": turn.task_id, "expires_at": int(time.time() + timeout), "issued_at": issued_at,
                  **extra}
@@ -849,8 +899,8 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
         allowed = False
         try:
             allowed = await asyncio.wait_for(fut, timeout)
-            if allowed:
-                turn.asks.allow(run_kind, run_host)   # the same site, the same kind in this run: not asked again
+            if allowed and not always_asks:
+                turn.asks.allow(run_kind, run_host)   # the same site, the same kind in this run: not asked again (never from such a step)
             if not allowed:
                 await stop_grace()
             elif (pending_approvals.get(approval_id) or {}).get("edited"):
@@ -1361,7 +1411,7 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
 
     async def pump() -> None:
         ui_sink.set(put)   # browser cards and other extra events from tools reach this reply (this task only)
-        current_turn.set({"task_id": turn.task_id, "turn_id": turn.id, "source": turn.source, "unattended": turn.unattended,
+        current_turn.set({"task_id": turn.task_id, "turn_id": turn.id, "source": turn.source, "parent_source": job_parent(), "unattended": turn.unattended,
                           "cond": turn.cond, "request": turn.request, "picked": sorted(turn.picked),
                           "owner_message": turn.owner_message, "can_call": turn.can_call,
                           "self_started": turn.self_started, "owner_asked": turn.owner_asked,
@@ -1439,14 +1489,14 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
                     if i + 1 < len(attempts) and not committed:
                         nxt = attempts[i + 1]
                         await put({"type": "fallback", "provider": nxt[0], "model": nxt[1],
-                                   "reason": i18n.t(FALLBACK_REASON), "detail": f"{type(e).__name__}: {str(e)[:160]}"})
+                                   "reason": i18n.t(FALLBACK_REASON), "detail": event_detail(e, 160, prov_)})
                         continue
                     lim = limit_of(e)
                     turn.outage = is_outage(e)
                     if lim is not None:
                         turn.limited, turn.limit_reset = True, lim.until   # what the usage limit holds it for (workers.py reads it)
                     if turn.resume is not None and is_outage(e):   # the provider is down, not the request: wait for it
-                        await model_down(e)
+                        await model_down(e, prov_)
                         return
                     if lim is not None:   # the usage is used up: say when it can be used again, not a stack line
                         if turn.unattended:
@@ -1459,8 +1509,12 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
                         await put({"type": "error", "message": disk_full_text(), "code": DISK_FULL_CODE})
                     else:   # the user's words; the exception itself goes to the log and the task's record, never the chat
                         log.warning("turn %s failed: %s: %s", turn.id, type(e).__name__, str(e)[:300])
-                        await put({"type": "error", "message": chat_error_text(e), "code": "failed",
-                                   "detail": f"{type(e).__name__}: {str(e)[:300]}"})
+                        message = chat_error_text(e)
+                        cd = getattr(ctx, "cli_downloads", None)
+                        if isinstance(e, SidecarUnreachable) and cd is not None:   # why: not downloaded / not addable here / not answering
+                            message = await cd.unready_text(e.provider) or message
+                        await put({"type": "error", "message": message, "code": "failed",
+                                   "detail": event_detail(e, 300, prov_)})
                     return
         finally:
             mon_task.cancel()
@@ -1566,14 +1620,14 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
         if nxt != "background":
             await offer_continue_button()
 
-    async def model_down(e: BaseException) -> None:
+    async def model_down(e: BaseException, provider: str) -> None:
         """Every model failed for a reason of the provider. An unattended turn waits for the model (its task: waiting_model); a chat
         turn ends with the "connection dropped" line and a Continue button, and goes on by itself once the model is back."""
-        turn.down_error = f"{type(e).__name__}: {str(e)[:300]}"
         lim = limit_of(e)
-        if lim is not None:   # the usage limit, not an outage: it waits for the reset (model_wait_tick), the reply says when
-            turn.down_error = f"QuotaExhausted: {str(lim)[:300]}"
-        log.warning("model unreachable, task %s waits for it: %s", turn.task_id, turn.down_error)
+        # the task detail shows it: Claude / Antigravity in plain words (event_detail), another provider's text as it was
+        turn.down_error = (event_detail(e, 300, provider) if lim is None or cli_remote.is_cli(provider)
+                           else f"QuotaExhausted: {str(lim)[:300]}")   # the usage limit: it waits for the reset (model_wait_tick)
+        log.warning("model unreachable, task %s waits for it: %s: %s", turn.task_id, type(e).__name__, str(e)[:300])
         if not turn.unattended:
             label = i18n.t(CONTINUE_LABEL)
             line = model_limits.chat_line(lim, store.profile()["timezone"]) if lim is not None else i18n.t(MODEL_DOWN_LINE)

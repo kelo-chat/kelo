@@ -17,6 +17,8 @@ data class ConnectorDetailState(
     val permissions: ConnectorPermissions? = null,
     val permsMissing: Boolean = false,
     val permsBusy: Boolean = false,
+    /** The code-connected service as GET /api/oauth/providers gives it (read by [ConnectorDetailViewModel.loadGranted]). */
+    val device: OAuthProvider? = null,
 )
 
 /** What one connector's own page reads and does besides its connect panel. */
@@ -24,11 +26,14 @@ class ConnectorDetailViewModel(private val sessions: Sessions) : ViewModel() {
     private val _state = MutableStateFlow(ConnectorDetailState())
     val state: StateFlow<ConnectorDetailState> = _state.asStateFlow()
 
-    /** GET /api/oauth/providers: the provider's `granted_scope` among its `scopes`. */
+    /** GET /api/oauth/providers: the provider's `granted_scope` among its `scopes` (none for a service with several accounts: each account's block in the panel says its own). */
     fun loadGranted(provider: String) {
         viewModelScope.launch {
             runCatching { ConnectorCalls.oauthProviders(sessions.requireApi()) }
-                .onSuccess { l -> _state.update { it.copy(granted = ConnectorRules.grantedScope(l.firstOrNull { p -> p.id == provider })) } }
+                .onSuccess { l ->
+                    val p = l.firstOrNull { it.id == provider }
+                    _state.update { it.copy(granted = DeviceAccountRules.detailScope(p), device = p) }
+                }
         }
     }
 

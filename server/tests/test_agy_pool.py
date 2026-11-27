@@ -815,3 +815,457 @@ def test_an_agy_session_goes_on_after_a_reply_stored_as_two_messages():
            {"role": "assistant", "content": "It opens at 9."}, {"role": "user", "content": TURN_NOTE + "t2"}, {"role": "user", "content": "thanks"}]
     j, why = agy_pool._parting(prev, inc, said)
     assert j is not None and why == ""
+
+
+
+
+# ---------------------------------------------------------------- the sidecar stays up while agy starts (2026-11-25 hang)
+
+class _Sidecar:
+    """The real sidecar app (cli_runner) over http on 127.0.0.1 in a thread of this process (as tests/fixtures/fake_shop.py serves
+    its shop), so a blocked event loop shows as a /healthz that does not answer. No lifespan: it would look for a real agy on PATH."""
+
+    def __init__(self, app):
+        import socket
+        import threading
+        import uvicorn
+        self._sock = socket.socket()
+        self._sock.bind(("127.0.0.1", 0))
+        self.url = f"http://127.0.0.1:{self._sock.getsockname()[1]}"
+        self.server = uvicorn.Server(uvicorn.Config(app, log_level="warning", lifespan="off"))
+        self.thread = threading.Thread(target=lambda: self.server.run(sockets=[self._sock]), daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        deadline = time.time() + 10
+        while not self.server.started and time.time() < deadline:
+            time.sleep(0.05)
+        assert self.server.started
+        return self
+
+    def __exit__(self, *exc):
+        self.server.should_exit = True
+        self.thread.join(10)
+        self._sock.close()
+
+
+HEALTHZ_TIMEOUT = 3   # compose.yml, agy-cli healthcheck: urlopen('http://127.0.0.1:9300/healthz', timeout=3)
+
+
+def _open_agy_streams():
+    import gc
+    from assistant.providers.vendor.antigravity.stream import AntigravityStream
+    return [o for o in gc.get_objects() if isinstance(o, AntigravityStream) and not o._closed]
+
+
+async def test_runs_at_once_finish_and_healthz_answers_while_agy_starts_wait(agy, monkeypatch):
+    """2026-11-25: two /run at once, one given up while its agy start waited for another; the sidecar's event loop then waited for
+    that start (healthz unanswered) and the given-up reply's stream was left open for the garbage collector."""
+    import asyncio
+    import gc
+    import threading
+    import httpx
+    from assistant.cli_runner import create_app
+    gate, held = threading.Event(), []
+    real_guard = agy_pool.guard_token
+
+    def guard():   # the first agy start stays inside its start (holding the start lock) until the test lets it go
+        if not held:
+            held.append(1)
+            gate.wait(10)
+        return real_guard()
+    monkeypatch.setattr(agy_pool, "guard_token", guard)
+    token = "r" * 32
+    auth = {"authorization": f"Bearer {token}"}
+
+    def body(prompt):
+        return {"request": {"model": "gemini-test-low", "purpose": "other", "tools": [],
+                            "messages": [{"role": "system", "content": prompt}, {"role": "user", "content": "hi [[tools:0]]"}]}}
+
+    async def run(prompt, give_up=None):   # one connection per run, as the server's calls come in on connections of their own
+        text = ""
+        async with httpx.AsyncClient(base_url=side.url) as c, c.stream("POST", "/run", headers=auth, json=body(prompt), timeout=None) as r:
+            if give_up is not None:
+                await give_up.wait()
+                return None   # the connection closes here: the server gave up on this reply
+            async for line in r.aiter_lines():
+                if line.startswith("data: ") and (ev := json.loads(line[6:])).get("type") == "text":
+                    text += ev["text"]
+        return text
+
+    def busy(prompt):
+        key = agy_pool.rules_key(body(prompt)["request"]["messages"])
+        return any(c.kelo_busy for c in agy.pool.clients if c.kelo_key == key)
+
+    gc.disable()   # a stream left open must still be there to be seen, not closed by a collection at some moment
+    try:
+        with _Sidecar(create_app("agy", token)) as side:
+            async with httpx.AsyncClient(base_url=side.url) as c:
+                r1 = asyncio.create_task(run("prompt one"))
+                r2 = asyncio.create_task(run("prompt two"))
+                given_up = asyncio.Event()
+                r3 = asyncio.create_task(run("prompt three", given_up))
+                deadline = time.monotonic() + 10
+                while not (cli_agents._clients.get(cli_agents.AGY) and len(agy.pool.clients) == 3) and time.monotonic() < deadline:
+                    await asyncio.sleep(0.05)
+                assert len(agy.pool.clients) == 3 and held   # three sessions leased, the first start held inside its start
+                given_up.set()   # the server gives up on one reply while its agy start still waits
+                await r3
+                deadline = time.monotonic() + 10
+                while busy("prompt three") and time.monotonic() < deadline:   # the sidecar lets the given-up session go ...
+                    h = await c.get("/healthz", timeout=HEALTHZ_TIMEOUT)   # ... and answers meanwhile
+                    assert h.status_code == 200
+                    await asyncio.sleep(0.05)
+                assert not busy("prompt three")
+                assert (await c.get("/healthz", timeout=HEALTHZ_TIMEOUT)).status_code == 200
+                gate.set()
+                t1, t2 = await asyncio.gather(r1, r2)
+                assert t1.startswith("done") and t2.startswith("done")      # both runs that were not given up complete
+        deadline = time.monotonic() + 10
+        while _open_agy_streams() and time.monotonic() < deadline:   # the given-up reply's stream, opened after it was given up, is closed
+            time.sleep(0.05)
+        assert not _open_agy_streams()
+        assert not any(c.kelo_busy for c in agy.pool.clients)
+    finally:
+        gate.set()
+        gc.enable()
+
+
+def test_a_stream_the_garbage_collector_finishes_inside_an_agy_start_does_not_stop_it(agy, monkeypatch):
+    """2026-11-25: a reply's stream nobody closed was finished by the garbage collector inside another agy start (after its pipes
+    were made, before the process existed); finishing it started that session's replacement right there, which waited for the start
+    lock this same thread held: the start never ended, and its client's lock was never let go."""
+    import gc
+    import subprocess
+    import threading
+    pool = cli_agents._get_client(cli_agents.AGY)
+    gc.disable()
+    try:
+        lease_a = pool.lease(turn([], "n", "talk [[slow]]"), None, "gemini-test-low", None, "other")
+        a = lease_a.client
+        s = a.chat.completions.create(model="gemini-test-low", messages=lease_a.messages, stream=True)
+        next(iter(s))           # the reply is under way ...
+        lease_a.release(False)
+        reader = s._reader_thread
+        del s                   # ... and its stream is dropped without close()
+        reader.join(10)         # agy's reply ended: only the garbage collector holds the stream now
+        assert not reader.is_alive()
+        b = pool.lease([{"role": "system", "content": "another prompt"}, {"role": "user", "content": "x"}], None,
+                       "gemini-test-low", None, "other").client
+        real, ran = subprocess.Popen._execute_child, []
+
+        def execute_child(self, *args, **kw):   # a collection inside the start, after its pipes exist (any allocation there can run one)
+            if not ran:
+                ran.append(1)
+                gc.collect()
+            return real(self, *args, **kw)
+        monkeypatch.setattr(subprocess.Popen, "_execute_child", execute_child)
+        t = threading.Thread(target=b._get_or_spawn_worker, args=("gemini-test-low", None), daemon=True)
+        t.start()
+        t.join(10)
+        if t.is_alive():   # stuck for good: leave the pool alone (closing it would wait for the stuck start too)
+            cli_agents._clients.pop(cli_agents.AGY, None)
+        assert ran and not t.is_alive()
+        assert b.kelo_alive("gemini-test-low", None)
+        assert agy.wait_spawns(3)   # A's first process, B's, and A's replacement (started off that thread)
+    finally:
+        gc.enable()
+
+
+# ---------------------------------------------------------------- the previous binary's sessions are closed off the event loop
+
+class _SwitchNow:
+    """Stands in for cli_update.CliUpdater: POST /update switches to another binary at once, on the event loop, as select() does
+    when an update has finished."""
+    source = "image"
+
+    def __init__(self):
+        self.busy = self.on_switch = None
+
+    async def select(self):
+        return {}
+
+    def status(self):
+        return {}
+
+    async def start(self, version=None):
+        self.on_switch()
+        return {"state": "done"}
+
+
+class _HeldStart:
+    """Once armed, the next agy start stays inside its start (holding the start lock and its session's lock) until let go."""
+
+    def __init__(self, monkeypatch):
+        import threading
+        self.armed, self.inside, self.gate = threading.Event(), threading.Event(), threading.Event()
+        real = agy_pool.guard_token
+
+        def guard():
+            if self.armed.is_set() and not self.inside.is_set():
+                self.inside.set()
+                self.gate.wait(10)
+            return real()
+        monkeypatch.setattr(agy_pool, "guard_token", guard)
+
+
+@pytest.mark.parametrize("closed_by", ["switch", "run_end"])
+async def test_healthz_answers_while_the_previous_binarys_sessions_wait_for_a_starting_one(agy, monkeypatch, closed_by):
+    """After a CLI update the previous binary's sessions are closed: at the switch, or when the last reply using them ends. Closing
+    a session waits for its lock, which an agy start holds for seconds; this ran on the event loop and /healthz went unanswered."""
+    import asyncio
+    import httpx
+    from assistant.cli_runner import create_app
+    held = _HeldStart(monkeypatch)
+    token = "r" * 32
+    auth = {"authorization": f"Bearer {token}"}
+
+    def body(prompt, user):
+        return {"request": {"model": "gemini-test-low", "purpose": "other", "tools": [],
+                            "messages": [{"role": "system", "content": prompt}, {"role": "user", "content": user}]}}
+
+    with _Sidecar(create_app("agy", token, updater=_SwitchNow())) as side:
+        async with httpx.AsyncClient(base_url=side.url, headers=auth) as c:
+            reply = warming = None
+            try:
+                if closed_by == "run_end":   # a reply is under way at the switch: its sessions are closed when it ends
+                    first_text, give_up = asyncio.Event(), asyncio.Event()
+
+                    async def talk():
+                        async with httpx.AsyncClient(base_url=side.url, headers=auth) as rc, \
+                                rc.stream("POST", "/run", json=body("prompt one", "talk [[slow]]"), timeout=None) as r:
+                            async for line in r.aiter_lines():
+                                if line.startswith("data: ") and json.loads(line[6:]).get("type") == "text":
+                                    first_text.set()
+                                    await give_up.wait()
+                                    return   # the connection closes here: the server gave up on this reply
+                    reply = asyncio.create_task(talk())
+                    await asyncio.wait_for(first_text.wait(), 10)
+                held.armed.set()
+                warming = asyncio.create_task(c.post("/warm", json=body("prompt two", "x"), timeout=None))   # a session starts
+                assert await asyncio.to_thread(held.inside.wait, 10)
+                pool = agy.pool
+                key = agy_pool.rules_key(body("prompt two", "x")["request"]["messages"])
+                (starting,) = [cl for cl in pool.clients if cl.kelo_key == key]
+                assert (await c.post("/update", json={}, timeout=HEALTHZ_TIMEOUT)).status_code == 200   # the binary switches
+                if reply is not None:
+                    await asyncio.sleep(0.2)
+                    assert not pool.closed   # a reply still uses them: nothing is closed yet
+                    give_up.set()
+                    await reply
+                deadline = time.monotonic() + 10
+                while not pool.closed and time.monotonic() < deadline:
+                    assert (await c.get("/healthz", timeout=HEALTHZ_TIMEOUT)).status_code == 200
+                    await asyncio.sleep(0.05)
+                assert pool.closed and not starting.is_closed   # the close has begun and waits for the starting session ...
+                assert (await c.get("/healthz", timeout=HEALTHZ_TIMEOUT)).status_code == 200   # ... and the sidecar answers
+            finally:
+                held.gate.set()
+                if warming is not None:
+                    await asyncio.wait_for(warming, 10)
+    deadline = time.monotonic() + 10
+    while not all(cl.is_closed for cl in pool.clients + [starting]) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert starting.is_closed and starting._worker_proc is None   # once the start ended, the close finished
+
+
+async def test_a_given_up_reply_lets_its_session_go_on_an_executor_thread_even_when_cancelled_again(agy, monkeypatch):
+    """A reply's end (closing its stream, letting its session go) waits for the session's lock, which an agy start holds for
+    seconds. It runs in the event loop's executor, never on the loop itself, and a cancel that comes again while it waits in line
+    there (the web server cancels a given-up reply at every await) does not drop it: the session would stay busy for good."""
+    import asyncio
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    loop = asyncio.get_running_loop()
+    released = []
+    real_release = agy_pool.AgyPool._release
+
+    def release(self, lease, ok, text):
+        released.append(threading.get_ident())
+        return real_release(self, lease, ok, text)
+    monkeypatch.setattr(agy_pool.AgyPool, "_release", release)
+    got = asyncio.Event()
+
+    async def consume():
+        async for e in cli_agents.stream(cli_agents.AGY, ChatRequest(model="m", messages=turn([], "clock", "talk [[slow]]"), tools=TOOLS)):
+            if isinstance(e, TextDelta):
+                got.set()
+    task = asyncio.create_task(consume())
+    await asyncio.wait_for(got.wait(), 10)
+    queued = []
+
+    class OneThread(ThreadPoolExecutor):   # the executor's only thread is taken: the reply's end has to wait in line
+        def submit(self, fn, /, *args, **kwargs):
+            queued.append(fn)
+            return super().submit(fn, *args, **kwargs)
+    loop.set_default_executor(OneThread(max_workers=1))
+    gate = threading.Event()
+    taken = loop.run_in_executor(None, gate.wait, 10)
+    try:
+        task.cancel()   # the server gave up on the reply ...
+        deadline = time.monotonic() + 10
+        while len(queued) < 2 and not released and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        assert released == [] and len(queued) == 2   # ... its end is in the executor's line, not done on the event loop
+        task.cancel()   # cancelled again while it waits there
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        gate.set()
+    await taken
+    deadline = time.monotonic() + 10
+    while not released and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+    assert released and released[0] != threading.get_ident()   # it still ran, on the executor's thread
+    (client,) = agy.pool.clients
+    assert not client.kelo_busy
+    for t in threading.enumerate():   # the reply's reader ends before this test's event loop does
+        if t.name == f"{cli_agents.AGY}-pump":
+            t.join(10)
+
+
+class _StartLockInTurn:
+    """agy_pool's start lock, letting threads in in the order they asked for it, so a test decides who starts first."""
+
+    def __init__(self):
+        import threading
+        self._cv = threading.Condition()
+        self._line, self._owner = [], None
+
+    def __enter__(self):
+        import threading
+        me = threading.get_ident()
+        with self._cv:
+            self._line.append(me)
+            self._cv.notify_all()
+            self._cv.wait_for(lambda: self._owner is None and self._line[0] == me)
+            self._owner = self._line.pop(0)
+        return self
+
+    def __exit__(self, *exc):
+        with self._cv:
+            self._owner = None
+            self._cv.notify_all()
+
+    def waiting(self, n):
+        with self._cv:
+            return self._cv.wait_for(lambda: len(self._line) >= n, 10)
+
+
+def _started_session(agy, monkeypatch, model="gemini-test-low"):
+    monkeypatch.setattr(agy_pool, "SPAWN_GAP_SECONDS", 0)   # the gap plays no part here: the start order is set by the test
+    lock = _StartLockInTurn()
+    monkeypatch.setattr(agy_pool, "_spawn_lock", lock)
+    pool = cli_agents._get_client(cli_agents.AGY)
+    c = pool.lease([SYSTEM, {"role": "user", "content": "x"}], None, model, None, "other").client
+    c._get_or_spawn_worker(model, None)
+    assert agy.wait_spawns(1) and c.spawns == 1
+    return c, lock
+
+
+def _replacers():
+    import threading
+    return [t for t in threading.enumerate() if t.name == "agy-replace"]
+
+
+def test_a_replacement_for_a_session_closed_meanwhile_starts_nothing(agy, monkeypatch):
+    """A session's agy ended and its replacement waits for another start; the session is closed meanwhile (dropped from the pool,
+    or the binary switched). The replacement then does nothing: no token check, no process."""
+    c, lock = _started_session(agy, monkeypatch)
+    guarded = []
+    real_guard = agy_pool.guard_token
+    monkeypatch.setattr(agy_pool, "guard_token", lambda: guarded.append(1) or real_guard())
+    lock.__enter__()   # another agy start is under way
+    try:
+        c._terminate_worker()   # the session's agy ends (a reply was stopped): its replacement waits for the start lock ...
+        assert lock.waiting(1)
+        (replacer,) = _replacers()
+        c.close()               # ... and the session is closed meanwhile
+    finally:
+        lock.__exit__()
+    replacer.join(10)
+    assert not replacer.is_alive()
+    assert guarded == [] and c._worker_proc is None and c.spawns == 1
+
+
+@pytest.mark.parametrize("first, call_model", [("call", "gemini-test-high"), ("call", "gemini-test-low"),
+                                               ("replacement", "gemini-test-low")])
+def test_a_replacement_and_a_call_that_race_start_one_agy(agy, monkeypatch, first, call_model):
+    """A session's agy ended and its replacement waits for the start lock; a call on the same session waits for it too. Whichever
+    goes first starts the one agy process and the other uses it. The replacement never ends the call's process to start one of its
+    own, also when the call asked for another model."""
+    import threading
+    c, lock = _started_session(agy, monkeypatch)
+    got = []
+    call = threading.Thread(target=lambda: got.append(c._get_or_spawn_worker(call_model, None)), daemon=True)
+    lock.__enter__()   # another agy start is under way
+    try:
+        if first == "call":
+            if call_model == c._worker_model:   # the call needs a start: its agy died
+                c._worker_proc.kill()
+                c._worker_proc.wait()
+            call.start()
+            assert lock.waiting(1)
+            c._terminate_worker()               # the dead (or stopped) agy is cleaned up: a replacement is asked for
+            assert lock.waiting(2)
+        else:
+            c._terminate_worker()
+            assert lock.waiting(1)
+            call.start()
+            assert lock.waiting(2)
+        (replacer,) = _replacers()
+    finally:
+        lock.__exit__()
+    call.join(10)
+    replacer.join(10)
+    assert not call.is_alive() and not replacer.is_alive()
+    assert c.spawns == 2   # the first agy and exactly one more
+    assert got == [c._worker_proc] and got[0].poll() is None and c._worker_model == call_model   # the call has its live process
+
+
+# ---------------------------------------------------------------- a session picked for a reply given up meanwhile is let go
+
+async def test_a_session_picked_for_a_reply_given_up_meanwhile_is_let_go_off_the_event_loop(agy, monkeypatch):
+    """Picking a reply's session waits for the pool's lock, which a release holds while it waits for a session's lock during an
+    agy start (seconds). A reply given up in that time (the server's 20 s, the user pressed stop) does not stop the pick: it goes
+    on on its thread and marks the session busy. That session is let go (off the event loop, as a reply's end is), else it stays
+    busy for good and every later call on this prompt gets another session."""
+    import asyncio
+    import threading
+    released, entered = [], threading.Event()
+    real_lease, real_release = agy_pool.AgyPool.lease, agy_pool.AgyPool._release
+
+    def lease(self, *a, **kw):
+        entered.set()
+        return real_lease(self, *a, **kw)
+
+    def release(self, lease, ok, text):
+        released.append((threading.get_ident(), ok))
+        return real_release(self, lease, ok, text)
+    monkeypatch.setattr(agy_pool.AgyPool, "lease", lease)
+    monkeypatch.setattr(agy_pool.AgyPool, "_release", release)
+    pool = cli_agents._get_client(cli_agents.AGY)
+    msgs = turn([], "clock", "hi [[tools:0]]")
+
+    async def consume():
+        async for _ in cli_agents.stream(cli_agents.AGY, ChatRequest(model="gemini-test-low", messages=msgs, tools=TOOLS)):
+            pass
+    pool._lock.acquire()   # stands for a release holding the pool's lock while it waits for a session in its agy start
+    try:
+        task = asyncio.create_task(consume())
+        assert await asyncio.to_thread(entered.wait, 10)   # the pick is on its thread, waiting for the pool's lock
+        await asyncio.sleep(0.05)
+        task.cancel()      # the reply is given up while its session is being picked
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert pool.clients == []   # nothing picked yet
+    finally:
+        pool._lock.release()   # the pick goes on and marks a session busy
+    deadline = time.monotonic() + 10
+    while not (released and pool.clients and not any(c.kelo_busy for c in pool.clients)) and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+    (client,) = pool.clients
+    assert not client.kelo_busy and client.kelo_req is None   # let go, as a cancelled reply's session is: it starts over
+    assert released == [(released[0][0], False)] and released[0][0] != threading.get_ident()   # once, not on the event loop
+    text, _ = await run(msgs)
+    assert "done after" in text and pool.clients == [client]   # the next call gets that session, not one more

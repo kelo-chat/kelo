@@ -18,6 +18,7 @@ from assistant.store import Store
 from assistant.tools.purchase import purchase_tools
 from assistant.wallet import CardDeliveries, Wallet
 from assistant.workers import current_turn, current_worker
+from fixtures.second_reading import second_reading_agrees  # noqa: F401  (the second reading finds the stated total)
 
 from split_pay import SHOP, Split, job
 from test_agent_profile import ShotPage, app_settings, approval_tool

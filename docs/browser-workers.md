@@ -39,6 +39,9 @@ Module `server/src/assistant/tool_roles.py` declares tool NAME sets (no words, n
   as `read_page` read them, the open order's terms (what, shipping profile, the owner's standing permission), and the owner's last request.
   The tool result carries a note with the job's id, so the chat tells the owner. One open checkout job per shop (a re-read says so and starts
   nothing); a job that already ended for the same request is not started again by a re-read. The specialist's own run never hands over.
+  A job that a scheduled run handed its work to passes its schedule on: the checkout job the app starts from it has that schedule as its
+  `parent_source`, so the schedule's purchase permission covers its checkout_review (2026-11-26). In such a run any click that pays,
+  not only a submit, gets the REFUSAL while the schedule's purchase is left (`schedule_grants.ordered_purchase`).
   The model's own `delegate` call still works. No word lists: only the page's structure and the app's own records decide.
 
 ## The browser split (2026-11-17, owner: the reference's way is the default)
@@ -62,6 +65,7 @@ says briefly that it started.
   with only the payment switch on; the paragraph of `system.md` with both off. Jobs read the same system prompt, so the brief of a browser /
   general / checkout / research job ends with `BROWSER_NOTE` ("you are that job: click and type yourself").
   A job a scheduled run starts also gets that schedule's own instructions in its brief (`STARTED_BY_BRIEF`).
+  A scheduled run's delegate becomes the payment specialist from the start only with a url on the site of the schedule's own purchase permission and kind browser, general or checkout; with no url, or kind research, the finder job and the app's hand-over do it.
 - Question ids (the reference's `answer_to`): a job's `report(status="needs_input")` stores `question_id` (`q_` + 16 hex digits) on the job row
   (column `workers.question_id`, migrated). The id is in the handoff text the chat gets ("Question id: ..."), in `worker_status` and in the job's
   API object while the job waits. `worker_message(id, text, answer_to=<id>)` delivers the text as the answer to that question (the job goes on);
@@ -133,7 +137,7 @@ instance without touching it:
 - builds `docker/server.Dockerfile` of the checkout as `kelotest-eval`, starts `kelotest-eval-<pid>` (no capabilities, 1 GB, a tmpfs for all
   its files) on the instance's keyring network only (internal: no internet, no LAN, so the copied database cannot reach Cloudflare or any
   other service; the key container is the one way out to the model);
-- gives it the names `KEYRING_URL`, `KEYRING_TOKEN`, `ASSISTANT_SECRET_KEY`, `ASSISTANT_TOKEN`, `ASSISTANT_UNOFFICIAL_PROVIDERS` with the
+- gives it the names `KEYRING_URL`, `KEYRING_TOKEN`, `ASSISTANT_SECRET_KEY`, `ASSISTANT_TOKEN` with the
   values taken from `docker inspect` of the server container straight into the new container's env file (never printed, never on the
   host's disk). The keyring accepts the server's token; the copy's master key makes the same ring key (`keyring_client.ring_of`), so the
   unlock is the one the server itself sends and the keyring's `GET /entries` lists the keys the model call uses;

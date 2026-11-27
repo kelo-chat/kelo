@@ -222,9 +222,10 @@ kelo instance delete alex    # 완전히 삭제 (대화, 키, 파일, 설정, �
 
 ### 구독 계정으로 로그인 (선택)
 
-`kelo enable oauth`를 실행하면 API 키 대신 Claude, Antigravity 등의 구독 계정으로 로그인할 수 있어요. 이때 Claude Code와
-Antigravity가 각각 별도 컨테이너로 설치되고, 로그인은 앱의 마이 → 모델에서 해요. 이 회사들이 다른 앱에서 구독을 써도 된다고
-공식적으로 허락한 것은 아니라서, 앱이 처음 쓰기 전에 한 번 물어봐요. 끄기: `kelo disable oauth`
+API 키 대신 Claude, Antigravity 등의 구독 계정으로 로그인할 수 있어요. 앱의 마이 → 모델에 항상 나와요. Claude나 Antigravity를
+고르면 먼저 물어본 뒤, 확인했을 때만 Kelo 서버에 그 프로그램을 내려받아요. 마이 → 모델에서 다시 지울 수도 있어요. 이 회사들이
+다른 앱에서 구독을 써도 된다고 공식적으로 허락한 것은 아니라서, 앱이 처음 쓰기 전에 한 번 물어봐요. 터미널에서는
+`kelo instance cli <이름> download claude`로 내려받고 `remove`로 지워요.
 
 ### Kelo가 쓸 안드로이드 기기 (선택)
 

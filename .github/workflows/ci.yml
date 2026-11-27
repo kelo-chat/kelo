@@ -125,11 +125,19 @@ jobs:
         working-directory: .
         run: python3 apps/ios/tools/gen_strings.py --check
 
+      - name: iPhone API models match the gen_models.py table
+        working-directory: .
+        run: python3 apps/ios/tools/gen_models.py --check
+
       # also runs apps/shared's Ke2eVectorsFileTest (the shared desktopTest, see apps/android/kelo/app/build.gradle.kts)
+      # One task at a time, and a 4 GB Kotlin daemon heap: the shared module's Android and Desktop compiles (both needed here)
+      # ran out of memory in the Kotlin daemon (its heap is not set by org.gradle.jvmargs) with 3 GB, on every clean run.
+      # 4 GB passed 2 of 2 clean runs on the Mac (2026-11-26, 3m05s and 3m13s, 279 unit tests); 3 GB failed 2 of 2; 5 GB also passed.
+      # The GitHub Linux runner's RAM is not verified here: the first public CI run after this change is the proof.
       - name: Unit tests (full debug)
         env:
           KELO_REQUIRE_VECTORS: "1"
-        run: ./gradlew --no-daemon --console=plain :app:testFullDebugUnitTest
+        run: ./gradlew --no-daemon --console=plain --max-workers=1 -Pkotlin.daemon.jvmargs=-Xmx4g :app:testFullDebugUnitTest
 
       - uses: actions/upload-artifact@v4
         if: failure()

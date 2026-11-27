@@ -64,6 +64,12 @@ class ServerUpdateTest {
         assertNull(ServerUpdateRules.card(local, now))
     }
 
+    @Test fun aLocalBuildShowsTheLineButNoUpdateButton() {
+        val local = st("""{"state":"local","message":"Built from source","current":"0.4.0","update_available":true,"latest":{"version":"0.5.0"}}""")
+        assertTrue(ServerUpdateRules.shown(local))
+        assertFalse(ServerUpdateRules.canUpdate(local))
+    }
+
     @Test fun `the button shows when a newer release is out and nothing runs`() {
         assertTrue(ServerUpdateRules.canUpdate(available))
         assertFalse(ServerUpdateRules.canUpdate(available.copy(updateAvailable = false)))

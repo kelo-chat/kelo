@@ -55,12 +55,13 @@ from .child_targets import FRAME_TYPE, ChildTargets
 from ..agent.loop import ToolStopped, ToolTimeout
 from ..agent.fence import data
 from ..data_trail import USES_PARAM
+from ..effects import ALWAYS_ASKS
 from ..i18n import N_, t
 from ..signin_state import CLEAN_READINGS, still_signing_in
 from .challenge import (CHECK_TRIES, PROBE_JS, Challenge, blocked, blocked_again_note, blocked_note, check_boxes, detect, handover_note,
                         note_for, signed_out_note, try_note)
 from . import humanize as human
-from .checkout import REFUSAL, guarded
+from .checkout import ANOTHER_PURCHASE, PRESS_WITH_SUBMIT, REFUSAL, PageControls, after_press, frame_key, guarded, page_of, path_stopped
 from .holds import HANDS_WAIT_SECONDS
 from .commits import TARGET_JS, click_route, judge_type, kind_of_verdict, label_of, pressable
 from .downloads import DownloadArea
@@ -222,6 +223,8 @@ TARGET_READ_MS = 1_500            # how long reading a click or typing target ma
 LISTENER_READ_MS = 1_200          # how long reading the target's click listeners (DevTools) may take before only its inline code is judged
 # listeners that run on a click (read to tell a click that only opens a window or a page from one that sends something)
 _CLICK_EVENTS = frozenset({"click", "mousedown", "mouseup", "pointerdown", "pointerup", "touchstart", "touchend", "auxclick"})
+# listeners that run on a key press (read to tell what Enter in a field outside any form runs: BrowserSession.enter_info)
+_KEY_EVENTS = frozenset({"keydown", "keypress", "keyup"})
 # the listeners of the element at a path (%s) of a click-like type (%s), as the source of each handler; run by DevTools (a Runtime.evaluate
 # with the command-line API, getEventListeners), so no page global is set
 _LISTENERS_JS = """(() => {
@@ -255,6 +258,12 @@ def _point_arg(p: Any) -> tuple[float, float]:
     if not (0 <= x <= 10_000 and 0 <= y <= 10_000):
         raise ValueError("x and y are pixels of the picture")
     return x, y
+
+
+def _on_check(found: Challenge, probe: Any, x: float, y: float) -> bool:
+    """A page point (CSS px) is on the human check: anywhere on a page that is all check, else inside one of the check's boxes."""
+    return found.kind == "interstitial" or any(b["x"] - 6 <= x <= b["x"] + b["w"] + 6 and b["y"] - 6 <= y <= b["y"] + b["h"] + 6
+                                               for b in check_boxes(probe))
 
 
 def step_points(tool: str, args: dict[str, Any]) -> list[tuple[float, float]]:
@@ -994,6 +1003,11 @@ class BrowserSession:
         self.vpn_note: Callable[[], Awaitable[str]] | None = None   # -> the text saying the VPN is down, or "" (server.py wires vpn.down_note)
         self._lock = asyncio.Lock()
         self._purchase: dict[str, tuple[str, float, int]] = {}   # device -> (host, until, clicks left) after an allowed purchase
+        # device -> (pressed, controls) of a payment checkout_review approved: whether checkout_submit has pressed its recorded control,
+        # and the controls the page showed at the approval (checkout.CONTROLS_JS). Lives as long as the purchase window
+        self._pay_press: dict[str, tuple[bool, frozenset[str]]] = {}
+        # device -> the address where checkout_review could not pin down the pay control (payment_path_failed, path_refusal)
+        self._path_failed: dict[str, str] = {}
         self._last_card: dict[str, float] = {}                   # device -> when its last browser card went out
         self._dialogs: dict[str, TabDialogs] = {}                # tab -> its page's own pop-ups (page_dialogs.py)
         self._status: dict[str, tuple[str, float]] = {}          # device -> (last status line of its card, wall time)
@@ -1065,6 +1079,9 @@ class BrowserSession:
         self._allowed_failed: dict[str, tuple[str, str, float, int]] = {}
         self.page_judge: Any = None   # page_judge.PageJudge: what a page asks (a verification step, a payment approval) and which field is which when structure is silent (None = no model wired: the safer side)
         self.step_judge: Any = None   # step_judge.StepJudge: what a submit control does when the page's structure cannot tell (None = no model wired)
+        # (host) -> True when the run going on may pay there for the purchase its schedule ordered (schedule_grants.ordered_purchase);
+        # None = no schedules wired. Such a paying click is sent to the payment path (submit_refusal) instead of a card
+        self.ordered_purchase: Callable[[str], bool] | None = None
         self.order_dialog: Callable[[str, str, str], bool] | None = None   # (tab, host, message): a pop-up an open order may accept
         self._wake: dict[str, asyncio.Event] = {}                # tab -> set when it is handed back (a waiting human check looks again)
         self._options: dict[str, set[str]] = {}                  # tab -> option selectors (CSS paths) of its last reading
@@ -1403,7 +1420,7 @@ class BrowserSession:
             return None
         return await self._with_listeners(got, page, owner)
 
-    async def _listener_code(self, page: Any, path: str) -> str | None:
+    async def _listener_code(self, page: Any, path: str, types: frozenset[str] = _CLICK_EVENTS) -> str | None:
         """The source of the click-like listeners added with addEventListener on the element at `path` (the CSS path TARGET_JS gave;
         DevTools' getEventListeners reads them, in an expression that leaves nothing in the page). None when they cannot be read.
         `page` may be a frame inside the page (one in another process has a DevTools session of its own)."""
@@ -1416,7 +1433,7 @@ class BrowserSession:
         else:
             cdp = await page.page.context.new_cdp_session(page)
         try:
-            expression = _LISTENERS_JS % (json.dumps(path), json.dumps(sorted(_CLICK_EVENTS)))
+            expression = _LISTENERS_JS % (json.dumps(path), json.dumps(sorted(types)))
             got = await cdp.send("Runtime.evaluate", {"expression": expression, "includeCommandLineAPI": True, "returnByValue": True})
             value = ((got or {}).get("result") or {}).get("value")
             if not isinstance(value, list):
@@ -1498,26 +1515,132 @@ class BrowserSession:
 
     async def type_kind(self, info: dict[str, Any] | None, words: str, text: str, submit: bool) -> str:
         """The commit kind of typing: a card number or a password field asks (judge_type); Enter into a form that is no search form is
-        a submit, judged like a click, and the judge's kind wins when it says one (no flag = no card)."""
+        a submit, judged like a click, and the judge's kind wins when it says one (no flag = no card); Enter in a field outside any
+        form is judged by enter_kind."""
         own = judge_type(info, words, text, submit)
-        if info is None or not submit or not info.get("in_form") or info.get("search_form"):
+        if info is None or not submit or info.get("search_form"):
             return own
+        if not info.get("in_form"):
+            return await self.enter_kind(info) or own
         return await self.judged_kind(info) or own
+
+    @staticmethod
+    def is_loose_enter(tool: str, info: dict[str, Any], args: dict[str, Any]) -> bool:
+        """Enter typed into a field outside any form: no form is submitted, only the page's own key code acts on it."""
+        return tool == "browser_type" and bool(args.get("submit")) and not info.get("in_form")
+
+    async def enter_info(self, info: dict[str, Any]) -> dict[str, Any] | None:
+        """What the step judge is shown of Enter in a field outside any form: the field as read, with the key code that runs on it
+        (its inline key handlers and its two parents', TARGET_JS key_src, and the key listeners added to it, read by DevTools) where a
+        click's code goes. None when no key code is found: outside a form Enter does nothing by itself (HTML gives it no default
+        action), so there is nothing to judge and no judge request is made. Code the page attaches higher up (one listener at the
+        page's root for every field) is not read: such an Enter is not judged (docs/click-judge.md, Enter outside a form)."""
+        code = str(info.get("key_src") or "")
+        page = self._pages.get(browser_owner.get())
+        if page is not None and info.get("control_path"):
+            try:
+                more = await asyncio.wait_for(self._listener_code(page, str(info["control_path"]), _KEY_EVENTS), LISTENER_READ_MS / 1000)
+            except Exception:  # noqa: BLE001 - the inline handlers alone are judged
+                more = None
+            if more:
+                code = f"{code}\n;\n{more}" if code else more
+        if not code.strip():
+            return None
+        return {**info, "handler_src": code[:24000], "listeners_read": True}
+
+    async def enter_kind(self, info: dict[str, Any]) -> str:
+        """Enter in a field outside any form (owner 2026-11-26 item 22, a step that pays always asks; Kelo Bot option B): judged like a
+        click on that field, once per field and page (StepJudge caches the verdict). Only the kinds that always ask count (pay and
+        security, effects.ALWAYS_ASKS): they ask every time, with nothing to remember, as for a click. Sending a message, a search and
+        any other kind give "" (no card, as before).
+        NO verdict (no judge wired, the judge down, an answer without the flags) also gives "": no card, and it is logged. This differs
+        from a click, where no verdict is "unknown" and asks: here it would put a card on every search box and chat box while the judge
+        is down."""
+        judged = await self.enter_info(info)
+        if judged is None:
+            return ""
+        verdict = await self.step_judge.web(judged) if self.step_judge is not None else None
+        if verdict is None:
+            log.warning("Enter in a field outside a form: no verdict from the step judge; no card (unlike a click, by design)")
+            return ""
+        return verdict.kind if verdict.kind in ALWAYS_ASKS else ""
+
+    def ordered_here(self) -> bool:
+        """A click that pays on this page is the purchase the running schedule ordered (schedule_grants.ordered_purchase), and no
+        approved payment's window is open here (inside one, the approved payment's own click goes on as before)."""
+        if self.ordered_purchase is None or self.purchase_active():
+            return False
+        try:
+            return bool(self.ordered_purchase(self.current_host()))
+        except Exception:  # noqa: BLE001 - unknown: the click is judged and asks as usual
+            return False
 
     async def submit_refusal(self, tool: str, args: dict[str, Any]) -> str | None:
         """The safety net's refusal: a submit control on a page WITHOUT checkout structure that the step judge says spends money. The
-        way to pay is checkout_review / checkout_submit (tools/checkout.py REFUSAL). None for everything else (the judge being
-        unavailable asks the owner in judge())."""
+        way to pay is checkout_review / checkout_submit (tools/checkout.py REFUSAL). The same for ANY control that spends money when it
+        is the purchase the running schedule ordered (ordered_here): that payment goes through the payment path, where the schedule's
+        permission covers it with no card, instead of a card for the click (owner 2026-11-26, item 22). None for everything else (the
+        judge being unavailable asks the owner in judge())."""
         if tool in POINT_TOOLS:
             return await self._point_refusal(tool, args)
         selector = str(args.get("selector") or "")
         if self.step_judge is None or not selector or (tool == "browser_type" and not args.get("submit")):
             return None
         info = await self.read_target(selector)
-        if info is None or not self.is_submit_step(tool, info, args):
+        if info is None:
+            return None
+        outside = self.refused_outside(info)
+        if self.is_loose_enter(tool, info, args):
+            # Enter outside a form that pays: the schedule's ordered purchase (or the approved payment's tab) goes to the payment path,
+            # like the click; anywhere else it is judged in judge() (enter_kind) and asks
+            judged = await self.enter_info(info) if (outside or self.ordered_here()) else None
+            verdict = await self.step_judge.web(judged) if judged is not None else None
+            return (outside or self.path_refusal(tool, info)) if verdict is not None and verdict.spends_money else None
+        if not self.is_submit_step(tool, info, args) and not (tool == "browser_click" and click_route(info)
+                                                              and (outside or self.ordered_here())):
             return None
         verdict = await self.step_judge.web(info)
-        return REFUSAL if verdict is not None and verdict.spends_money else None
+        return (outside or self.path_refusal(tool, info)) if verdict is not None and verdict.spends_money else None
+
+    def payment_path_failed(self, failed: bool = True) -> None:
+        """checkout_review could not pin down the pay control on this tab's page (True), or pinned it (False). The record is of the tab
+        and the page (checkout.page_of: origin and path, as the checkout compares pages; a query that changes on each load is not
+        another page): it ends with a review that pins the control, and it does not hold on another page."""
+        if failed:
+            self._path_failed[browser_owner.get()] = page_of(self.current_url())
+        else:
+            self._path_failed.pop(browser_owner.get(), None)
+
+    def path_failed_here(self) -> bool:
+        got = self._path_failed.get(browser_owner.get())
+        return got is not None and got == page_of(self.current_url())
+
+    async def step_pays(self, tool: str, args: dict[str, Any]) -> bool:
+        """Whether a step spends money by the step judge (the same reading and verdict submit_refusal uses; a point step by what is at
+        its point, an Enter outside a form by enter_info). A step that cannot be read or judged counts as paying (the safe side)."""
+        if self.step_judge is None:
+            return True
+        if tool in POINT_TOOLS:
+            infos = await self._point_infos(tool, args)
+        else:
+            info = await self.read_target(str(args.get("selector") or ""))
+            infos = [await self.enter_info(info) if info is not None and self.is_loose_enter(tool, info, args) else info]
+        for info in infos:
+            verdict = await self.step_judge.web(info) if info is not None else None
+            if verdict is None or verdict.spends_money:
+                return True
+        return False
+
+    def path_refusal(self, tool: str, info: dict[str, Any] | None) -> str | None:
+        """What a paying step the safety net sends to the payment path gets: REFUSAL (checkout_review / checkout_submit). After that path
+        failed on this page (path_failed_here) the step is not sent there again (no loop of refusals): a click or point press that
+        judge() judges (click_route) asks the owner on its pay card (None), any other step is stopped (checkout.PATH_STOPPED, with the
+        run's owner_step block: a reported failure)."""
+        if not self.path_failed_here():
+            return REFUSAL
+        if (tool == "browser_click" or tool in POINT_TOOLS) and click_route(info):
+            return None
+        return path_stopped(self)
 
     @staticmethod
     def is_point_submit(info: dict[str, Any] | None) -> bool:
@@ -1540,11 +1663,13 @@ class BrowserSession:
         is refused with the checkout tools message. A judge that cannot answer refuses nothing here (judge() turns it into a card)."""
         if self.step_judge is None:
             return None
+        ordered = self.ordered_here()
         for info in await self._point_infos(tool, args):
-            if self.is_point_submit(info):
+            outside = self.refused_outside(info)
+            if self.is_point_submit(info) or ((ordered or outside) and info is not None and click_route(info)):
                 verdict = await self.step_judge.web(info)
                 if verdict is not None and verdict.spends_money:
-                    return REFUSAL
+                    return outside or self.path_refusal(tool, info)
         return None
 
     async def _judge_point(self, tool: str, args: dict[str, Any]) -> str:
@@ -1614,6 +1739,11 @@ class BrowserSession:
 
     async def _with_listeners(self, got: dict[str, Any], page: Any, owner: Any) -> dict[str, Any]:
         path = str(got.pop("judge_path", "") or "")   # the element's CSS path (commits.TARGET_JS); not kept in the reading
+        got["control_path"] = path   # ...except as this field, which no judge or fingerprint reads (checkout.after_press)
+        try:   # which frame of the page it is in, read as checkout.visible_controls reads the frames (None: not known)
+            got["frame_key"] = "" if owner is page else await asyncio.wait_for(frame_key(page, owner), LISTENER_READ_MS / 1000)
+        except Exception:  # noqa: BLE001
+            got["frame_key"] = None
         if got.get("structure_read"):
             try:
                 # a frame of another process has its own DevTools target; one in the page's process cannot be read this way (None)
@@ -1737,6 +1867,7 @@ class BrowserSession:
 
     def allow_purchase(self, host: str, seconds: float = PURCHASE_WINDOW_SECONDS, actions: int = PURCHASE_WINDOW_ACTIONS) -> None:
         self._purchase[browser_owner.get()] = (host.lower(), time.monotonic() + seconds, actions)
+        self._pay_press.pop(browser_owner.get(), None)   # a new approval's window: an older approval's press record ends with its own
 
     def purchase_active(self, host: str | None = None) -> bool:
         got = self._purchase.get(browser_owner.get())
@@ -1756,6 +1887,42 @@ class BrowserSession:
 
     def end_purchase(self) -> None:
         self._purchase.pop(browser_owner.get(), None)
+        self._pay_press.pop(browser_owner.get(), None)
+
+    def await_press(self, controls: PageControls) -> None:
+        """checkout_review approved a payment on this tab (its window was just opened): its recorded control is pressed by
+        checkout_submit only. The record belongs to that one approval: it ends with its window (end_purchase, the window's time or
+        clicks running out) and when another approval opens a window (allow_purchase)."""
+        self._pay_press[browser_owner.get()] = (False, controls)
+
+    def mark_pressed(self) -> None:
+        """checkout_submit is pressing the approved payment's recorded control: what follows on the page may finish it."""
+        got = self._pay_press.get(browser_owner.get())
+        if got is not None:
+            self._pay_press[browser_owner.get()] = (True, got[1])
+
+    def not_in_window(self, info: dict[str, Any] | None) -> str | None:
+        """Why a control that pays does not ride the purchase window of the approved payment on this tab, else None:
+        PRESS_WITH_SUBMIT before checkout_submit has pressed the recorded control (the approval is pressed by that tool, once);
+        after it, checkout.after_press: ANOTHER_PURCHASE for a control the page already showed with the same words at the approval,
+        CANNOT_TELL when that cannot be told (the owner is asked), None for what the press itself brought up (a confirmation goes on).
+        None outside a checkout_review payment's window."""
+        got = self._pay_press.get(browser_owner.get())
+        if got is not None and not self.purchase_active():
+            self._pay_press.pop(browser_owner.get(), None)   # its window is over: so is the record
+            return None
+        if got is None:
+            return None
+        pressed, before = got
+        if not pressed:
+            return PRESS_WITH_SUBMIT
+        return after_press(before, info)
+
+    def refused_outside(self, info: dict[str, Any] | None) -> str | None:
+        """not_in_window's answer when it refuses the step with a text (PRESS_WITH_SUBMIT, ANOTHER_PURCHASE); None otherwise. CANNOT_TELL
+        refuses nothing: step_decider asks the owner with a card (never passed, never a dead end)."""
+        why = self.not_in_window(info)
+        return why if why in (PRESS_WITH_SUBMIT, ANOTHER_PURCHASE) else None
 
     async def page(self) -> Any:
         key = browser_owner.get()
@@ -2561,7 +2728,11 @@ class BrowserSession:
             asyncio.ensure_future(self._cancel_download(d))
 
     def _download_moved(self, params: dict[str, Any]) -> None:
-        if self.downloads is not None and (d := self.downloads.progress(params)) is not None:
+        if self.downloads is None:
+            return
+        if (again := self.downloads.cancel_again(params)) is not None:   # the browser did not take Kelo's cancel: send it again (told once)
+            asyncio.ensure_future(self._cancel_download(again))
+        elif (d := self.downloads.progress(params)) is not None:
             self._tell_disk_full(d)
             asyncio.ensure_future(self._cancel_download(d))
 
@@ -2577,8 +2748,8 @@ class BrowserSession:
             params["browserContextId"] = d.context
         try:
             await (self._work_dl if work else self._dl_cdp).send("Browser.cancelDownload", params)
-        except Exception:  # noqa: BLE001 - it finished or went away meanwhile
-            pass
+        except Exception:  # noqa: BLE001 - it finished or went away meanwhile, or the browser did not take it: its next progress event retries
+            d.cancel_failed = True
 
     def _watch(self, page: Any, key: str) -> None:
         """A page's own pop-up (alert, confirm, prompt, leaving the page) is answered here (page_dialogs.answer_for: OK only for the
@@ -3165,14 +3336,34 @@ class BrowserSession:
         if scale is None:
             raise BrowserPolicyError("look at the picture first (action look)")
         cx, cy = float(x) * scale, float(y) * scale
-        if found.kind != "interstitial" and not any(b["x"] - 6 <= cx <= b["x"] + b["w"] + 6 and b["y"] - 6 <= cy <= b["y"] + b["h"] + 6
-                                                     for b in check_boxes(probe)):
+        if not _on_check(found, probe, cx, cy):
             raise BrowserPolicyError("that point is outside the human check; only the check itself can be clicked this way")
         try:
             await human.click_at(page, cx, cy)
         except Exception as e:  # noqa: BLE001
             raise BrowserPolicyError(f"could not click there ({type(e).__name__})") from None
         self._check_clicked[key] = True
+        await asyncio.sleep(self.settle_seconds)
+        await self._guard(page.url)
+        await self._settle(page)
+        return await self.snapshot()
+
+    async def drag_in_check(self, path: list[tuple[float, float]]) -> str:
+        """Drag along points of the last check picture (its pixels): a slider or a piece the check asks to move. Every point is on
+        the check itself, as for click_in_check. Returns the page reading afterwards (which counts as one try, like a click)."""
+        page = await self.page()
+        key = browser_owner.get()
+        found, probe = await self._check_target(page, key)
+        scale = self._shot_scale.get(key)
+        if scale is None:
+            raise BrowserPolicyError("look at the picture first (action look)")
+        points = [(float(x) * scale, float(y) * scale) for x, y in path]
+        if not all(_on_check(found, probe, cx, cy) for cx, cy in points):
+            raise BrowserPolicyError("part of that path is outside the human check; only the check itself can be dragged this way")
+        try:
+            await human.drag(page, points)
+        except Exception as e:  # noqa: BLE001
+            raise BrowserPolicyError(f"could not drag there ({type(e).__name__})") from None
         await asyncio.sleep(self.settle_seconds)
         await self._guard(page.url)
         await self._settle(page)
@@ -3779,7 +3970,9 @@ class BrowserSession:
         d = tab.shown(str(getattr(page, "url", "") or ""), time.time())
         return live_view(d) if d is not None else None
 
-    async def click(self, selector: str) -> str:
+    async def click(self, selector: str, *, frame: Any = None) -> str:
+        """`frame`: the frame of the page to press in (checkout_submit: the frame its control was pinned in), else where frame_for finds
+        the selector."""
         page = await self.page()
         key = browser_owner.get()
         before = str(getattr(page, "url", "") or "")
@@ -3791,7 +3984,7 @@ class BrowserSession:
         pressed = self.judged(selector)   # the kind the gate judged for THIS click ("" = commits nothing)
         declines = self._judged.get(key, ("",))[0] == selector and pressed == ""
         info = self.judged_info(selector) or {}
-        owner = await self.frame_for(page, selector)
+        owner = frame if frame is not None else await self.frame_for(page, selector)
         selector = ref_selector(selector)
         if layer := await self._covered(page, owner, selector, key):
             return COVERED_NOTE.format(layer=data(layer))
@@ -5267,6 +5460,8 @@ def step_decider(session: BrowserSession, tool: str, *, approve_actions: bool = 
             return True   # the same element the user just allowed, whose click failed: another selector for it
         if kind and grants is not None and grants.use(kind, session.current_host(), tool=as_tool, secret=session.judged_secret(sel)):
             return True   # the user allowed this kind of step on this site for the task running now
+        if kind == "pay" and session.not_in_window(session.judged_info(sel)) is not None:
+            return False   # before checkout_submit's press, or a control that was already there: not the approved payment's finish
         if session.use_purchase_action():
             # finishes the purchase the user just allowed on this site (its window: a few clicks, a few minutes, on the pages that
             # follow from where it was allowed; browser_open ends it). Checked before the "paid" rule below: the final button

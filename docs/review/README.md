@@ -17,8 +17,7 @@ like the normal product: no banner, no demo shop, every feature on (chat, connec
 payments). Only this differs:
 
 - **Subscription sign-ins are off for good.** The "unofficial" providers (Claude / Antigravity / ChatGPT / Qwen / MiniMax sign-ins)
-  are not listed, cannot be chosen or signed in to, and any model call to one is refused, even if the settings file names one.
-  `assistant enable oauth --instance review-<store>` refuses.
+  are not listed, cannot be chosen, downloaded or signed in to, and any model call to one is refused, even if the settings file names one.
 - **No operator settings.** Reviewers' phones join with an access code; on a review copy they never reach operator settings, Keyguard (so nobody can lock the review server); the wallet works as in the product (auto-pay needs Keyguard, so it stays off), and the copy never reports
   itself as the operator's server.
 - **The model is set on the server.** The model from `assistant review model` is written into the profile at start-up, so a

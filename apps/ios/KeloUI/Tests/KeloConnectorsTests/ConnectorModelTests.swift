@@ -10,6 +10,27 @@ import KeloTestSupport
 }
 
 @MainActor private final class Box { var urls: [String] = [] }
+@MainActor private final class AskBox { var asks: [ForgetAsk] = [] }
+
+/// Several Microsoft accounts as the server lists them (`n` accounts; the second one has a problem). File level: the route
+/// handlers are `@Sendable` and must not reach the `@MainActor` suite.
+private func msProviders(_ n: Int) -> String {
+    let rows = (1...n).map { i in
+        #"{"item":""# + (i == 1 ? "microsoft-api" : "microsoft-api-\(i)") + #"","address":"u\#(i)@x.test","granted_scope":""# +
+            (i == 2 ? "read" : "all") + #"","problem":\#(i == 2)}"#
+    }
+    return #"[{"id":"microsoft","item":"microsoft-api","name":"Microsoft","has_client_id":true,"connected":true,"multi":true,"scopes":[{"id":"all","label":"All"},{"id":"read","label":"Read only"}],"granted_scope":"all","accounts":["# + rows.joined(separator: ",") + "]}]"
+}
+
+final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var v: Int
+    init(_ v: Int) { self.v = v }
+    var value: Int {
+        get { lock.withLock { v } }
+        set { lock.withLock { v = newValue } }
+    }
+}
 
 @MainActor @Suite struct ConnectorsModelTests {
     private let list = #"[{"id":"a","name":"A","status":"connected"},{"id":"b","name":"B","status":"available"}]"#
@@ -286,6 +307,124 @@ import KeloTestSupport
         #expect(!m.err.isEmpty)
     }
 
+    @Test func addingAnotherAccountNamesNoneAndSigningOneInAgainNamesItWithItsPermission() async throws {
+        let t = RoutedTransport()
+        t.on("GET /api/oauth/providers", #"[{"id":"microsoft","item":"microsoft-api","name":"Microsoft","has_client_id":true,"connected":true,"multi":true,"scopes":[{"id":"all","label":"All"},{"id":"read","label":"Read only"}],"granted_scope":"all","accounts":[{"item":"microsoft-api","address":"a@x.test","granted_scope":"all"},{"item":"microsoft-api-2","address":"b@x.test","granted_scope":"read","problem":true}]}]"#)
+        t.on("POST /api/oauth/microsoft/start", #"{"id":"f1","provider":"microsoft","status":"pending","user_code":"AB-12","expires_in":600}"#)
+        let m = DeviceConnectModel(api: t.api(), provider: "microsoft")
+        await m.load()
+        m.startCode()
+        await m.jobs.settled()
+        let first = try #require(t.calls.last { $0.path == "/api/oauth/microsoft/start" })
+        let body1 = try #require(try JSONSerialization.jsonObject(with: Data(first.body.utf8)) as? [String: Any])
+        #expect(body1["scope"] as? String == "all")
+        #expect(body1["item"] == nil)   // adding an account names none
+        #expect(m.wanted == "")
+        m.clearFlow()
+        #expect(m.flow == nil)
+        m.reconnect(try #require(m.p?.accounts.last))
+        await m.jobs.settled()
+        let again = try #require(t.calls.last { $0.path == "/api/oauth/microsoft/start" })
+        let body2 = try #require(try JSONSerialization.jsonObject(with: Data(again.body.utf8)) as? [String: Any])
+        #expect(body2["item"] as? String == "microsoft-api-2")
+        #expect(body2["scope"] as? String == "read")   // its own permission
+        #expect(m.wanted == "microsoft-api-2")
+    }
+
+    @Test func disconnectingOneOfTwoAccountsAsksNothingAndTheLastAsksByTheServiceName() async throws {
+        // a guard: the iPhone already names the question by the panel's name; it must stay so for every account
+        let t = RoutedTransport()
+        t.on("GET /api/oauth/providers", #"[{"id":"microsoft","item":"microsoft-api","name":"Microsoft","connected":true,"multi":true,"accounts":[{"item":"microsoft-api","address":"a@x.test"},{"item":"microsoft-api-2","address":"b@x.test"}]}]"#)
+        t.on("DELETE /api/credentials/microsoft-api-2") { _, n in (200, n == 0 ? #"{"ok":true,"data":{"files":0,"notes":0,"items":0}}"# : #"{"ok":true,"data":{"files":1,"notes":0,"items":2}}"#) }
+        let m = DeviceConnectModel(api: t.api(), provider: "microsoft")
+        await m.load()
+        let asked = AskBox()
+        let report = ForgetReporter { asked.asks.append($0) }
+        m.disconnect(item: "microsoft-api-2", name: "Microsoft", changed: {}, report: report)
+        await m.jobs.settled()
+        #expect(asked.asks.isEmpty)   // another account is still connected: nothing to ask
+        m.disconnect(item: "microsoft-api-2", name: "Microsoft", changed: {}, report: report)
+        await m.jobs.settled()
+        let ask = try #require(asked.asks.first)
+        #expect(ask.item == "microsoft-api-2" && ask.name == "Microsoft")
+        #expect(ask.counts.files == 1 && ask.counts.items == 2)
+    }
+
+    @Test func aSignInThatOnlyRenewedAnAccountIsNotANewOne() async throws {
+        let t = RoutedTransport()
+        t.on("GET /api/oauth/providers", msProviders(1))
+        t.on("POST /api/oauth/microsoft/start", #"{"id":"f1","provider":"microsoft","status":"pending","user_code":"AB-12","expires_in":600}"#)
+        t.on("GET /api/oauth/flows/f1", #"{"id":"f1","status":"connected","account":"u1@x.test","item":"microsoft-api","added":false}"#)
+        let m = DeviceConnectModel(api: t.api(), provider: "microsoft", addAccount: true)
+        await m.load()
+        m.startCode()
+        await m.jobs.settled()
+        await m.follow(connected: {})
+        #expect(!DeviceAccountRules.addedAccount(m.flow))   // the card's "Notify agent" stays hidden
+        #expect(DeviceAccountRules.flowNote(m.flow, wanted: m.wanted) == .renewed("u1@x.test"))
+    }
+
+    @Test func afterAddingAnAccountADisconnectShowsTheListAgain() async throws {
+        let t = RoutedTransport()
+        let n = Counter(1)
+        t.on("GET /api/oauth/providers") { _, _ in (200, msProviders(n.value)) }
+        t.on("POST /api/oauth/microsoft/start", #"{"id":"f1","provider":"microsoft","status":"pending","user_code":"AB-12","expires_in":600}"#)
+        t.on("GET /api/oauth/flows/f1") { _, _ in n.value = 2; return (200, #"{"id":"f1","status":"connected","account":"u2@x.test","item":"microsoft-api-2","added":true}"#) }
+        t.on("DELETE /api/credentials/microsoft-api-2") { _, _ in n.value = 1; return (200, #"{"ok":true,"data":{"files":0,"notes":0,"items":0}}"#) }
+        let m = DeviceConnectModel(api: t.api(), provider: "microsoft")
+        await m.load()
+        m.beginAdd()
+        #expect(m.adding)
+        #expect(DevicePanelStep.of(provider: try #require(m.p), flow: m.flow, byCode: false, editingClientId: false, adding: m.adding) == .startCode)
+        m.startCode()
+        await m.jobs.settled()
+        await m.follow(connected: {})            // one poll answers "connected"
+        #expect(!m.adding)                       // adding ends with the sign-in
+        #expect(m.p?.accounts.count == 2)
+        m.disconnect(item: "microsoft-api-2", name: "Microsoft", changed: {}, report: .none)
+        await m.jobs.settled()
+        #expect(m.p?.accounts.count == 1)
+        #expect(DevicePanelStep.of(provider: try #require(m.p), flow: m.flow, byCode: false, editingClientId: false, adding: m.adding) == .connected)
+    }
+
+    @Test func aFailedSignInAgainIsRetriedForThatAccountAndAddingStartsWithTheFirstPermission() async throws {
+        let t = RoutedTransport()
+        t.on("GET /api/oauth/providers", msProviders(2))
+        t.on("POST /api/oauth/microsoft/start") { _, k in (200, #"{"id":"f\#(k + 1)","provider":"microsoft","status":"pending","user_code":"AB-12","expires_in":600}"#) }
+        t.on("GET /api/oauth/flows/f1", #"{"id":"f1","status":"expired","message":"The code has expired. Please start over."}"#)
+        let m = DeviceConnectModel(api: t.api(), provider: "microsoft")
+        await m.load()
+        m.reconnect(try #require(m.p?.accounts.last))
+        await m.jobs.settled()
+        await m.follow(connected: {})            // one poll answers "expired"
+        #expect(m.flow?.status == "expired" && m.wanted == "microsoft-api-2")
+        m.startCode()                            // the form's button after the failure
+        await m.jobs.settled()
+        let again = try #require(t.calls.last { $0.path == "/api/oauth/microsoft/start" })
+        let body = try #require(try JSONSerialization.jsonObject(with: Data(again.body.utf8)) as? [String: Any])
+        #expect(body["item"] as? String == "microsoft-api-2")   // the same account again
+        #expect(body["scope"] as? String == "read")
+        m.cancelFlow(try #require(m.flow))
+        #expect(!m.adding && m.wanted == "")
+        m.beginAdd()
+        #expect(m.scopeId == "all" && m.wanted == "" && m.adding)   // adding starts with the first permission
+        m.clearFlow()                            // Cancel on the form
+        #expect(!m.adding)
+    }
+
+    @Test func theDetailPageReadsTheProviderSoItCanLeaveOutItsOwnDisconnect() async {
+        let t = RoutedTransport()
+        t.on("GET /api/oauth/providers", msProviders(2))
+        let m = DeviceScopesModel(api: t.api())
+        await m.load(provider: "microsoft")
+        #expect(m.device?.id == "microsoft" && m.granted == nil)
+        #expect(!DeviceAccountRules.headerDisconnect(connect: "device", via: "microsoft", device: m.device))
+    }
+
+    @Test func theChatBuilderHasTheAddAccountPanel() {
+        #expect(ChatConnectPanel.builder.add != nil)   // the card's add mode reaches the panel (CardViews ConnectCardRow)
+    }
+
     @Test func followingStopsWhenItsTaskIsCancelled() async {
         let t = RoutedTransport()
         t.on("GET /api/oauth/providers", #"[{"id":"github","name":"GitHub"}]"#)
@@ -299,5 +438,34 @@ import KeloTestSupport
         follow.cancel()
         await follow.value   // returns: the loop does not outlive its task
         #expect(true)
+    }
+}
+
+@MainActor @Suite struct ConnectorInfoModelTests {
+    private let list = #"[{"id":"outlook_mail","name":"Outlook Mail","status":"available"}]"#
+
+    @Test func aListedIdIsFound() async {
+        let t = RoutedTransport()
+        t.on("GET /api/connectors", list)
+        let m = ConnectorInfoModel(api: t.api(), service: "outlook_mail")
+        await m.load()
+        #expect(m.info?.id == "outlook_mail")
+        #expect(!m.missing && !m.failed)
+    }
+
+    @Test func anIdTheServerDoesNotListIsMissingNotLoadingForever() async {
+        let t = RoutedTransport()
+        t.on("GET /api/connectors", list)
+        let m = ConnectorInfoModel(api: t.api(), service: "outlook")
+        await m.load()
+        #expect(m.info == nil && m.missing && !m.failed)
+    }
+
+    @Test func aListThatCannotBeReadIsFailed() async {
+        let t = RoutedTransport()
+        t.down = true
+        let m = ConnectorInfoModel(api: t.api(), service: "outlook")
+        await m.load()
+        #expect(m.failed && !m.missing)
     }
 }

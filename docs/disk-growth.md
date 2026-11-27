@@ -112,9 +112,12 @@ the failed run left its new rollback set and a half-built server image behind, a
 the main copy).
 
 Two rollback sets per copy. Each copy keeps its newest rollback point (rollback.json) and one earlier point (`earlier` in the same file).
-`assistant rollback` goes to the newest point, as before; `assistant rollback --to <id>` goes to the earlier one; `assistant backups`
-lists both with the exact command for each. The backups of both points are kept, whatever the newest-3 rule says. The in-app rollback
-still uses the newest point.
+`assistant rollback` and the in-app rollback go to the previous version: the newest point, with its images and the setup file
+(compose.yml) they ran with. A point made by the setup catch-up under the images that already run is not a previous version: the
+catch-up keeps the release before as the point instead (none when there is no release before). `assistant rollback --to <id>` goes
+to an earlier point; `assistant backups` lists them with the exact command for each. While a copy is held at a rollback point,
+that point (the one in use) stays the offer, and the kept points newer than it are listed as newer points with their `--to` command. The backups of the kept points are kept,
+whatever the newest-3 rule says.
 The number is a setting per copy since the same day: `KELO_ROLLBACK_SETS` in the copy's env file (`.env` for the main copy, `instances/<name>/env` for an
 extra one), set with `assistant backups [copy] --rollback-sets N` (1 or more; it removes the sets beyond it at once). With 1 there is
 no earlier point: `assistant rollback --to` refuses and `assistant backups` says so. A missing or bad value means 2.

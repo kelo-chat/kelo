@@ -34,7 +34,6 @@ from typing import Any, Protocol
 
 from . import i18n, profiles
 from .cli import (
-    CLIS,
     ensure_keyring_token,
     ensure_runner_token,
     ensure_secret_key,
@@ -307,12 +306,6 @@ def suggested_tier(m: Machine) -> str:
     return "recommended" if not shortfalls(tier("recommended"), m) else "minimum"
 
 
-def merge_profiles(existing: str, clis: list[str]) -> str:
-    """COMPOSE_PROFILES with the chosen CLI containers, keeping every other profile (kelo, cloudflare, ...) as it is."""
-    keep = [p for p in existing.split(",") if p and p not in CLIS]
-    return ",".join(keep + [c for c in CLIS if c in clis])
-
-
 # ------------------------------------------------------------------------------------------------------------- talking to people
 class UI(Protocol):
     lang: str
@@ -431,7 +424,6 @@ class Wizard:
     start: bool = True
     health_timeout: float = 180.0
     browser: str | None = None
-    clis: list[str] | None = None
     profile: str | None = None
     release: bool = False       # pull the signed release images instead of building them here (falls back to building)
     host: CopyHost | None = None   # how Kelo's parts are run here; None = Docker, driven through run/stream/which/system above
@@ -465,8 +457,6 @@ class Wizard:
             if machine is None:
                 return 1
             self.size(machine, rerun)
-            if self.clis is not None:    # only from the command line (`--cli`); the guided screen does not offer them
-                write_env(self.env_file, {"COMPOSE_PROFILES": merge_profiles(read_env(self.env_file, "COMPOSE_PROFILES"), self.clis)})
             if self.start and not self.up(rerun):
                 return 1
             if not self.start:
@@ -817,7 +807,7 @@ class RichUI:
                            border_style="green", padding=(1, 2), expand=False))
 
 
-def run(env_file: Path, *, start: bool = True, browser: str | None = None, clis: list[str] | None = None,
+def run(env_file: Path, *, start: bool = True, browser: str | None = None,
         profile: str | None = None, release: bool = False, host: CopyHost | None = None) -> int:
     ui = RichUI(detect_lang())
-    return Wizard(env_file, ui, start=start, browser=browser, clis=clis, profile=profile, release=release, host=host)()
+    return Wizard(env_file, ui, start=start, browser=browser, profile=profile, release=release, host=host)()

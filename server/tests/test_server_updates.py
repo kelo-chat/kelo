@@ -25,6 +25,7 @@ class FakeUpdater:
         self.calls = []
         self.refuse = None
         self.down = False
+        self.has_setup_retry = True          # False: an older updater, which answers 404 to the call
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         if self.down:
@@ -36,6 +37,8 @@ class FakeUpdater:
             assert request.content in (b"{}", b"")                   # the server never sends parameters
         if path == "/status":
             return httpx.Response(200, json=self.status)
+        if path == "/setup-retry" and self.has_setup_retry:
+            return httpx.Response(202, json={"asked": True})
         if path == "/check":
             self.status["checked_at"] = 1e12
             return httpx.Response(200, json=self.status)
@@ -314,3 +317,129 @@ async def test_work_that_starts_all_night_holds_the_update_until_the_owner_press
     assert await su.tick(now) == ["waiting"] and len(notes) == 1
     assert await su.tick(ts(2026, 11, 10, 5, 0)) == [] and len(notes) == 1
     assert await su.tick(ts(2026, 11, 10, 7, 31)) == [] and ("POST", "/update") not in fake.calls
+
+
+async def test_a_local_copy_with_the_updater_on_offers_no_update_and_never_auto_updates():
+    from assistant.server import create_app
+
+    fake = FakeUpdater()
+    fake.status["mode"] = "local"
+    fake.status["latest"] = {"version": "0.5.0", "date": "2026-11-09T00:00:00Z", "notes": {"en": "Faster."}}
+    fake.status["update_available"] = True
+    fake.refuse = "local"
+    now = ts(2026, 11, 10, 4, 40)
+    su, fake_su, notes, store = make(fake=fake, clock=lambda: now)
+    store.set_meta("server_update:auto", "1")
+    store.set_meta("nightly:last", "2026-11-09")
+    assert await su.tick(now) == []
+    assert ("POST", "/update") not in fake.calls
+
+    app = create_app(settings(updater_url="http://updater:9400", updater_token=UTOKEN), tools=[], stream_fn=scripted(),
+                     updater_transport=httpx.MockTransport(fake.handler))
+    async with Running(app) as srv, httpx.AsyncClient(base_url=srv.url) as c:
+        st = (await c.get("/api/server-update", headers=AUTH)).json()
+        assert st["state"] == "local"
+        assert st["update_available"] is False
+        r = await c.post("/api/server-update/update", headers=AUTH, json={})
+        assert r.status_code == 409
+        assert "built from the source files" in r.json()["detail"]
+
+
+async def test_a_local_copy_with_the_updater_on_offers_no_update_or_rollback_and_never_auto_updates():
+    """A copy built from the source files: no update, no rollback, no nightly update, and the app's calls are refused here."""
+    now = ts(2026, 11, 10, 4, 40)
+    su, fake, notes, store = make(clock=lambda: now)
+    fake.status.update(mode="local", reason=None, update_available=True,
+                       rollback={"available": True, "version": "0.3.0", "created_at": 1.0})
+    store.set_meta("nightly:last", "2026-11-09")
+    store.set_meta("server_update:auto", "1")
+    st = await su.status()
+    assert st["state"] == "local" and st["update_available"] is False
+    assert st["rollback"] == {"available": False, "version": None, "created_at": None}
+    await su.tick(now)
+    assert not any(p == "/update" for _, p in fake.calls)
+    code, body = await su.start("update")
+    assert code == 409 and "built from the source files" in body["detail"]
+    code, body = await su.start("rollback")
+    assert code == 409 and "built from the source files" in body["detail"]
+    assert not any(p in ("/update", "/rollback") for _, p in fake.calls)
+
+
+def same_version(fake):
+    """The release list has nothing newer than this server, so a tick only does what the setup retry needs."""
+    fake.status.update(update_available=False, latest={"version": "0.4.0", "date": None, "notes": {}})
+
+
+async def test_the_nightly_check_asks_the_updater_to_try_a_rolled_back_setup_upgrade_again_once_a_night():
+    """Decision D point 2: the nightly look (auto-update on, at night, idle) asks once; the apps' status is not changed by it."""
+    fake = FakeUpdater()
+    same_version(fake)
+    fake.status["setup_retry_pending"] = True
+    now = ts(2026, 11, 10, 4, 40)
+    su, fake, notes, store = make(fake, clock=lambda: now)
+    store.set_meta("nightly:last", "2026-11-09")
+    store.set_meta("server_update:auto", "1")
+    assert await su.tick(now) == []
+    assert fake.calls.count(("POST", "/setup-retry")) == 1 and ("POST", "/update") not in fake.calls
+    assert await su.tick(now + 300) == [] and fake.calls.count(("POST", "/setup-retry")) == 1
+    next_night = ts(2026, 11, 11, 4, 40)
+    su.clock = lambda: next_night
+    store.set_meta("nightly:last", "2026-11-10")
+    await su.tick(next_night)
+    assert fake.calls.count(("POST", "/setup-retry")) == 2
+
+
+async def test_the_setup_retry_is_not_asked_by_day_or_while_the_work_or_the_update_runs():
+    fake = FakeUpdater()
+    same_version(fake)
+    fake.status["setup_retry_pending"] = True
+    day = ts(2026, 11, 10, 12, 0)
+    su, fake, notes, store = make(fake, clock=lambda: day)
+    store.set_meta("nightly:last", "2026-11-09")
+    store.set_meta("server_update:auto", "1")
+    await su.tick(day)
+    assert ("POST", "/setup-retry") not in fake.calls
+    fake.status["job"] = {"id": "j9", "action": "update", "state": "running", "step": "download", "progress": 10, "from": "0.4.0",
+                          "to": "0.4.0", "error": None, "data_restored": False, "started_at": 1.0, "finished_at": None}
+    night = ts(2026, 11, 10, 4, 40)
+    su.clock = lambda: night
+    await su.tick(night)
+    assert ("POST", "/setup-retry") not in fake.calls
+
+
+async def test_no_setup_retry_is_asked_when_auto_update_is_off_or_the_updater_is_down():
+    fake = FakeUpdater()
+    same_version(fake)
+    fake.status["setup_retry_pending"] = True
+    now = ts(2026, 11, 10, 4, 40)
+    su, fake, notes, store = make(fake, clock=lambda: now)
+    store.set_meta("nightly:last", "2026-11-09")
+    assert await su.tick(now) == []                                          # auto-update off
+    assert ("POST", "/setup-retry") not in fake.calls
+    store.set_meta("server_update:auto", "1")
+    fake.down = True
+    assert await su.tick(now) == [] and ("POST", "/setup-retry") not in fake.calls   # unreachable: no call, no error
+    assert (await su.status())["state"] == "unavailable"
+
+
+async def test_an_older_updater_is_not_asked_without_the_flag_and_one_without_the_route_is_no_error():
+    now = ts(2026, 11, 10, 4, 40)
+    fake = FakeUpdater()
+    same_version(fake)
+    su, fake, notes, store = make(fake, clock=lambda: now)                   # no flag: an older updater never says it waits
+    store.set_meta("nightly:last", "2026-11-09")
+    store.set_meta("server_update:auto", "1")
+    assert await su.tick(now) == [] and ("POST", "/setup-retry") not in fake.calls
+    fake.status["setup_retry_pending"] = True                                # a flag from an updater that has no such route
+    fake.has_setup_retry = False
+    assert await su.tick(now) == [] and fake.calls.count(("POST", "/setup-retry")) == 1
+    assert await su.tick(now + 300) == []                                    # asked once a night, and no error on the 404
+    assert fake.calls.count(("POST", "/setup-retry")) == 1                    # still one ask that night
+
+
+def test_the_pending_flag_is_not_shown_to_the_apps():
+    """An older server (which never asks) reads a status with the new field the same as one without it."""
+    fake = FakeUpdater()
+    su, fake, notes, store = make(fake, clock=lambda: 1e12)
+    raw = dict(fake.status)
+    assert su.public(raw) == su.public({**raw, "setup_retry_pending": True})

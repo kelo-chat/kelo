@@ -18,12 +18,14 @@ struct ChatAskCard: View {
             if let end = ask.end {
                 let what = a.event.label.isEmpty ? a.event.name : a.event.label
                 let site = a.site.isEmpty ? L(R.string.handover_this_site) : a.site
+                let resolved = ChatAsks.endedSite(a).map { L(R.string.chat_ask_resolved_site, what, $0, Self.endText(end)) }
+                    ?? L(R.string.chat_ask_resolved, what, Self.endText(end))
                 ResultLine(
                     icon: end == .denied || end == .skipped ? .close : (end == .gone ? .clock : .check),
                     text: end == .progressed ? L(R.string.handover_progressed)
                         : end == .solved ? L(a.isVerification ? R.string.handover_verify_done : R.string.handover_solved)
                         : end == .skipped ? L(R.string.handover_skipped, site)
-                        : L(R.string.chat_ask_resolved, what, Self.endText(end)),
+                        : resolved,
                     muted: end == .gone || end == .denied || end == .skipped)
             } else {
                 originLine(a)

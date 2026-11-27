@@ -3,7 +3,6 @@ package chat.kelo.desktop
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
@@ -26,7 +25,7 @@ import java.io.File
  * Saved as build/parity/login-*.png or under $KELO_SHOTS.
  */
 class SecretEntryShotsTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = timedComposeRule()
     @get:Rule val tmp = TemporaryFolder()
 
     private fun testSheet(widthDp: Int) {

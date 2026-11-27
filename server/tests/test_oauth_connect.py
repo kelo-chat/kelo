@@ -12,6 +12,14 @@ from assistant.store import Store
 
 from test_server import AUTH, TOKEN, Running, scripted
 
+
+async def stopped(coro) -> str:
+    """connect_service refuses with an error result (ToolStopped): its words."""
+    from assistant.agent.loop import ToolStopped
+    with pytest.raises(ToolStopped) as e:
+        await coro
+    return e.value.text
+
 @pytest.fixture(autouse=True)
 def quick_polling(monkeypatch):
     import assistant.oauth_connect as oauth
@@ -260,15 +268,15 @@ async def test_the_assistant_asks_for_a_connection_with_a_card_and_is_told_when_
     mail = Mail(st)
     tool = oauth_tools(lambda: ways(st, mail, browser=True), flows, mail)[0]
     assert tool.name == "connect_service" and tool.read_only and not tool.requires_approval      # it only puts a card on the screen
-    assert (await tool.handler({"service": "myspace"})).startswith("error:")
-    no = await tool.handler({"service": "apple_healthkit"})
+    assert (await stopped(tool.handler({"service": "myspace"}))).startswith("error:")
+    no = await stopped(tool.handler({"service": "apple_healthkit"}))
     assert no.startswith("error:") and "app installed on" in no                                       # the reason, not just "no"
     asked = await tool.handler({"service": "github"})
     assert "card" in asked and "github-api" in asked and "api.github.com" in asked and "never see" in asked
     assert "mcp_list_tools(name='notion-mcp')" in await tool.handler({"service": "notion"})
     assert "slack-api" in await tool.handler({"service": "slack"}) and "google-sa" in await tool.handler({"service": "google_sheets"})
     assert "browser_open" in await tool.handler({"service": "expedia"}) and "email_list" in await tool.handler({"service": "gmail"})
-    assert (await tool.handler({"service": "onepassword"})).startswith("error:") and "onepassword" not in ways(st, mail, browser=True)
+    assert (await stopped(tool.handler({"service": "onepassword"}))).startswith("error:") and "onepassword" not in ways(st, mail, browser=True)
     flows.set_client_id("github", CLIENT)
     flow = await flows.start("github")
     for _ in range(100):
@@ -287,7 +295,7 @@ async def test_the_assistant_asks_for_a_connection_with_a_card_and_is_told_when_
         box.clear()
         await tool.handler({"service": "notion"})          # not connected: the card is shown, no fact
         await tool.handler({"service": "expedia"})         # a browser service has no connection to be "already" in
-        await tool.handler({"service": "nothing-like-it"})
+        await stopped(tool.handler({"service": "nothing-like-it"}))
         assert box == {}
     finally:
         tool_facts.current.reset(token)

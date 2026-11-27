@@ -106,8 +106,13 @@ object SkillRules {
     /** The text split into lines for the preview (blank lines kept, trailing ones dropped). */
     fun textLines(text: String): List<String> = text.trimEnd().lines()
 
-    /** Whether "Save as skill" shows on a finished chat task or background job: only when it ended well and is not being drafted. */
-    fun canSave(status: String): Boolean = status == "done"
+    /** Whether "Save as skill" shows on a finished chat task or background job: only when it ended well and Kelo judged it worth
+     *  keeping as a skill (owner 2026-11-25). `reusable` null = Kelo does not know (a server from before that judgment, or no
+     *  verdict: no model, the run's steps were not kept, the one try failed): shown as before. */
+    fun canSave(status: String, reusable: Boolean? = null): Boolean = status == "done" && reusable != false
+
+    /** Whether a finished run's page reads it again: the server is still judging whether it is worth a skill. */
+    fun awaitsJudgment(status: String, pending: Boolean): Boolean = status == "done" && pending
 
     /** Whether a draft from this task or job is being written now. */
     fun drafting(p: SkillProposals?, taskId: Long? = null, workerId: String? = null): Boolean =

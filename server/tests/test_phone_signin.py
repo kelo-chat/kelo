@@ -183,7 +183,7 @@ async def test_sidecar_endpoints_need_the_token_and_relay_errors(monkeypatch):
         assert (await cli_remote.login_status(cli_manage.CLAUDE, "side-1"))["state"] == "pending"
     with pytest.raises(cli_remote.SidecarOff) as e:                                            # the container is off now
         await cli_remote.login_start(cli_manage.CLAUDE)
-    assert e.value.status == 503 and "assistant enable oauth" in str(e.value)
+    assert e.value.status == 503 and str(e.value) == "Claude is on your Kelo server but is not answering right now. Try again later."
 
 
 # ---- the server's endpoints
@@ -293,7 +293,7 @@ async def test_the_container_being_off_is_explained(tmp_path, monkeypatch):
     async with Running(app_for(tmp_path, LoginFlows())) as srv, httpx.AsyncClient(base_url=srv.url, headers=AUTH) as c:
         assert (await c.put("/api/providers/agy/consent", json={"accepted": True})).status_code == 200
         r = await c.post("/api/providers/agy/login/start", json={})
-        assert r.status_code == 503 and "assistant enable oauth" in r.json()["detail"] and "Antigravity" in r.json()["detail"]
+        assert r.status_code == 503 and r.json()["detail"].startswith("Antigravity ") and "container" not in r.json()["detail"]
 
 
 async def test_sign_in_is_refused_while_subscription_sign_ins_are_off(tmp_path):

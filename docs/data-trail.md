@@ -111,6 +111,14 @@ the model but is not outside text, so no latch is set. A target written only in 
 the attached file names asks); copying its text into a calendar step does not (the owner gave the file for that). The check is the
 owner's message row (`chat_attachments.owner_attached`, author owner); a forwarded or Kelo-written attachment stays outside text.
 
+Search results (2026-11-25). A tool that lists search results reports each result's address (`note_found`; `web_search` does); the
+loop keeps them as one label of the run, kind "found" (`label_found`: tokens are `found_key` forms, neither `outside` nor `private`, so
+`derive`, the review, `outside_sources`, `given_link` and file labels ignore it). `found_link(url)` is the check `OutsideReview(found=...)`
+uses: a `web_fetch` or `browser_open` of such an address passes the outside-text rule (not when the run is flagged; `browser_open` not in a
+self-started run, a scheduled run or a job a scheduled run handed off: `current_turn["parent_source"]`). The key is `found_key`: the host in lower case with no IDNA mapping (straße.de and strasse.de
+differ), the path and query as written. The list lives as long as the run's other labels (deleted with the run, at most KEEP_DAYS). A failure to keep
+or read it only means the read asks as before. The privacy guard and the review of private labels still check a listed address.
+
 Calendar changes (B). The owner's main calendar is one place ("calendar"), another calendar is "calendar:<id>", an event is
 "event:<id>" (effects.py); a calendar target never has a text form, so only the rule above decides: an add whose text others wrote asks
 (what is written into the owner's own calendar is later read as their own data, so `OWN_STORES` asks even into an own place); an update or

@@ -12,9 +12,24 @@ The commands are fixed and take no parameters (a body other than nothing or `{}`
     GET  /healthz     liveness (no token)
     GET  /status      mode (registry | local), current and latest version, the running or last job with its steps, rollback point,
                       restart_after (seconds from a release update's start to its restart, measured in past updates; 0 if none)
+    GET  /cli         Claude and agy sidecar status (state, step, error, restart, cancel_late, last removal, measured build size and
+                      duration); profile / image / running are null when docker could not be read
+    POST /cli/<cli>/download           build (or reuse) + start the Claude or agy sidecar of the main copy   202 + /cli body | 200 (already
+                                       ready) | 409 {"detail", "code"} (busy, disk, error) | 403 (review or site copy)
+    POST /cli/<cli>/remove             stop + profile off + untag when no copy uses it; the sign-in stays     202 + /cli body | 409 (busy:
+                                       also while a download runs)
+    POST /cli/<cli>/remove-with-login  the same, and that copy's sign-in volume                               202 + /cli body | 409
+    POST /cli/<cli>/cancel             cancel the running download                                            202 + /cli body (a download
+                                       runs; it ends at the next step it can stop) | 200 (nothing runs, nothing changed) | 409 (a removal runs)
     POST /check       read the release list again (kelo.chat/download/latest.json, key "server"; KELO_RELEASES_URL)
     POST /update      update every copy to the release in that list            202 + status | 409 {"detail", "code"}
-    POST /rollback    go back to the rollback point of the last update          202 + status | 409 {"detail", "code"}
+    POST /rollback    go back to the release before (its images, and the setup file it ran with)   202 + status | 409 {"detail", "code"}
+    POST /setup-retry the server's nightly ask: try a rolled-back setup upgrade again {"asked": bool}   202 | 200 (nothing to ask)
+
+CLI sidecars: download = build (or reuse the image this computer has) + profile on + start for the main copy; remove = stop + profile
+off + untag when no copy uses it; only remove-with-login also removes that copy's sign-in volume. One job at a time with updates
+(UpdateLock). A docker lookup that fails is "unknown", never "no" (cli_images.LookupFailed): a job stops before it changes anything,
+and GET /cli shows it as failed with the reason instead of ready or absent.
 
 An update runs exactly the flow of `assistant update` (updates.Updater, the same code): preflight, rollback point, backup, then the
 new images, restart, health check, and a rollback by itself on failure. Only the step that gets the images differs: RegistrySource
@@ -53,9 +68,13 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from . import release as rel
-from .cli import read_env
+from . import setup_files as sf
+from .cli import CLIS, read_env, remove_env
+from .cli_images import CliCancelled, CliImages, LookupFailed, stop_step
 from .instances import IMAGE_VARS, MAIN, Instance, InstanceError, Instances
-from .updates import UpdateError, UpdateLock, Updater
+from .update_gate import UpdateTimes, WorkGate
+from .setup_files import SetupFiles
+from .updates import UpdateError, UpdateLock, Updater, _size
 
 PORT = 9400
 UPDATER_VAR = "KELO_UPDATER_IMAGE"
@@ -71,10 +90,18 @@ APP_STEP = {"build": "download"}           # updates.Updater's "build" is the do
 COMPONENT_OF_VAR = {v: c for c, v in rel.COMPONENTS.items()}
 
 
+CLI_NAMES = {"claude": "Claude", "agy": "Antigravity"}   # the names the app shows (the terminal says `claude` / `agy`)
+# Owner 2026-11-25 (Q4): while work runs, the setup catch-up looks again every 2 minutes. The first look has no waiting time of
+# its own: it runs as soon as no update or swap is running and the main copy's server passes the update health check (setup_tick).
+SETUP_RETRY_SECONDS = 120
+_UNFINISHED_SETUP = ("writing", "restarting", "rolled_back", "rollback_failed", "refused")   # states that end when nothing is left to change
+
+
 class Refused(Exception):
-    def __init__(self, code: str, detail: str, status: int = 409):
+    def __init__(self, code: str, detail: str, status: int = 409, extra: dict[str, Any] | None = None):
         super().__init__(detail)
-        self.code, self.detail, self.status = code, detail, status
+        self.code, self.detail, self.status, self.extra = code, detail, status, extra or {}
+
 
 
 def shared_updater_image() -> str:
@@ -160,6 +187,7 @@ class RegistrySource:
     def __init__(self, release: rel.Release, verifier: rel.Verifier, *, terminal: bool = False):
         self.release, self.verifier, self.terminal = release, verifier, terminal
         self.updater_id: str | None = None
+        self.setup_plan: sf.Plan | None = None     # set when the release needs newer setup files (Updater.update applies it)
 
     def needed(self, u: Updater, insts: list[Instance]) -> list[str]:
         """Kelo's own images only. The Claude / agy sidecars are built on this machine (they hold proprietary CLIs that are never
@@ -170,9 +198,11 @@ class RegistrySource:
         if clis:
             raise UpdateError("a release updates every image together; --cli only works for images built here")
         local = (u.m.root / "compose.yml").read_text() if (u.m.root / "compose.yml").is_file() else ""
-        if self.release.compose_level > rel.compose_level(local):
-            raise UpdateError(f"release {self.release.version} needs newer setup files on the server machine: run the installer "
-                              "there again (it keeps your data), then update")
+        try:
+            have = rel.compose_level(local, default=1)          # a compose.yml from before levels existed is level 1
+        except rel.ReleaseError as e:
+            raise UpdateError(f"the setup files on the server machine are not readable ({e}): run the installer there again "
+                              "(it keeps your data), then update") from None
         if any(read_env(i.env, "BROWSER") == "chrome" for i in insts):
             raise UpdateError("this computer uses Google Chrome, which is built here and never published: update it from the source "
                               "with `kelo update --from-source`")
@@ -187,6 +217,8 @@ class RegistrySource:
                 self.verifier.fetch_and_check(image, self.release.version, u.step)
             except rel.ReleaseError as e:
                 raise UpdateError(str(e)) from None
+        if rel.needed_level(self.release) > have:   # the setup file comes with the updater image, which is checked by now
+            self.setup_plan = self._plan_setup(u, local, rel.needed_level(self.release))
         for comp in comps:
             image = self.release.images[comp]
             var = rel.COMPONENTS[comp]
@@ -195,6 +227,23 @@ class RegistrySource:
             if comp == "updater":
                 self.updater_id = u.image_id(image.ref)
         u.out(f"Release {self.release.version}: every image is the official one (digest and signature checked).")
+
+    def _plan_setup(self, u: Updater, local: str, need: int) -> sf.Plan:
+        """The release's own compose.yml (in its updater image, checked) against this computer's: the upgrade, or a refusal."""
+        try:
+            text = sf.image_file(u._run_raw, self.release.images["updater"].ref, str(sf.OWN_COMPOSE)).decode("utf-8")
+        except (sf.SetupRefused, UnicodeDecodeError) as e:
+            raise UpdateError(str(e) if isinstance(e, sf.SetupRefused) else "could not read the new setup file from the release's "
+                              "updater image") from None
+        known = sf.known_fingerprints(sf.OWN_KNOWN) or sf.known_fingerprints(u.m.root / sf.KNOWN_IN_REPO)
+        try:
+            change = sf.plan(local, text, known)
+        except sf.SetupRefused as e:
+            raise UpdateError(str(e)) from None
+        if change is None:                       # the release's file is not at the level the release says: never guessed
+            raise UpdateError(f"release {self.release.version}: its setup file is level {rel.compose_level(text, default=1)}, "
+                              f"the release says {need}")
+        return change
 
     def finish(self, u: Updater) -> None:
         if not self.terminal or not self.updater_id:
@@ -267,7 +316,8 @@ class Service:
                  run: Callable[..., Any] = subprocess.run, verifier: rel.Verifier | None = None,
                  fetch: Callable[[str, str], rel.Release] | None = None, clock: Callable[[], float] = time.time,
                  health_timeout: float = 180.0, host: str | None = None, swap: Callable[[dict[str, Any]], None] | None = None,
-                 updater_factory: Callable[..., Updater] | None = None, threaded: bool = True):
+                 updater_factory: Callable[..., Updater] | None = None, threaded: bool = True,
+                 popen: Callable[..., Any] = subprocess.Popen, own_compose: Path = sf.OWN_COMPOSE, own_known: Path = sf.OWN_KNOWN):
         if len(token) < 16:
             raise RuntimeError("UPDATER_TOKEN must be set (16+ characters); `assistant setup` creates it")
         self.root = Path(root).resolve()
@@ -281,10 +331,20 @@ class Service:
         self.swap_fn = swap or self._launch_swap
         self.updater_factory = updater_factory or Updater
         self.threaded = threaded
+        self.popen = popen
+        self.cli_threads: dict[str, threading.Thread] = {}
+        self.cli_cancel: dict[str, threading.Event] = {}
+        self.cli_procs: dict[str, Any] = {}
         self.dir = self.root / "instances" / ".updater"
         self.lock = threading.Lock()          # state.json read-modify-write
         self.starting = threading.Lock()      # one start at a time
         self.thread: threading.Thread | None = None
+        self.own_compose, self.own_known = Path(own_compose), Path(own_known)   # the release's setup file and its known list
+        self.setup_thread: threading.Thread | None = None
+        self.setup_next = 0.0                  # the clock time of the next setup look (SETUP_RETRY_SECONDS apart while busy)
+        self.setup_finished = False            # True once a look got an answer that ends the catch-up for this start
+        self.setup_retry_asked = False         # the server's nightly check asked for a retry of a rolled-back setup upgrade (decision D)
+        self.setup_note: dict[str, str] | None = None   # why the setup upgrade waits (shown in status as setup_upgrade)
 
     # ------------------------------------------------------------------ state
     def load(self) -> dict[str, Any]:
@@ -328,7 +388,7 @@ class Service:
         if job and job.get("state") == "running" and not self._job_alive(job):
             job = self._patch_job(state="failed", error="the updater stopped in the middle of this job; see `kelo backups`",
                                   finished_at=self.clock())
-        point = u.point(m.load(MAIN)) if (self.root / ".env").is_file() else None
+        point = next(iter(u.targets(m.load(MAIN), server=now.get("image"))), None) if (self.root / ".env").is_file() else None
         return {
             "mode": now["mode"], "reason": now.get("reason"), "current": now.get("version"),
             "latest": latest, "update_available": bool(now["mode"] == "registry" and latest and rel.newer(latest.get("version"), now.get("version"))),
@@ -338,12 +398,13 @@ class Service:
                          "created_at": (point or {}).get("created")},
             "registry": self.registry,
             "restart_after": self._restart_after(),
+            "setup_upgrade": self.setup_note,
+            "setup_retry_pending": self._setup_held() and not self.setup_retry_asked,
         }
 
     def _restart_after(self) -> float:
         """How long a release update took from its start to its restart, measured in past updates (update_gate.UpdateTimes);
         0.0 when none was measured. The server's auto-update uses it as the window for work that starts by itself (R3.1)."""
-        from .update_gate import UpdateTimes
         return UpdateTimes(self.root / "instances").expected("release")
 
     def _job_alive(self, job: dict[str, Any]) -> bool:
@@ -370,8 +431,17 @@ class Service:
         return self.status()
 
     # ------------------------------------------------------------------ starting a job
+    def _cli_download_running(self) -> str | None:
+        """The CLI whose download is running in this process (its thread is alive), or None."""
+        for cli, th in self.cli_threads.items():
+            if th is not None and th.is_alive():
+                return cli
+        return None
+
     def _busy(self) -> bool:
         if self.thread is not None and self.thread.is_alive():
+            return True
+        if any(th is not None and th.is_alive() for th in self.cli_threads.values()):
             return True
         job = self.load().get("job") or {}
         return job.get("state") == "running" and self._job_alive(job)
@@ -389,6 +459,13 @@ class Service:
     def _start(self, action: str) -> dict[str, Any]:
         with self.lock:
             if self._busy():
+                cli = self._cli_download_running()
+                if cli:
+                    raise Refused(
+                        "busy",
+                        f"a {CLI_NAMES[cli]} download is running: cancel it in the app (My -> Model) or run `kelo updater off` on the server computer"
+                        " (do not turn the updater off while the step is restarting the server)",
+                    )
                 raise Refused("busy", "an update or rollback is already running")
             holder = UpdateLock(self.manager(), host=self.host).holder()
             if holder:
@@ -398,9 +475,9 @@ class Service:
         now = current_release(m, u)
         target: str | None = None
         release: rel.Release | None = None
+        if now["mode"] != "registry":
+            raise Refused("local", "this computer builds Kelo from the source files: update or roll it back there with `kelo update` / `kelo rollback`")
         if action == "update":
-            if now["mode"] != "registry":
-                raise Refused("local", "this computer builds Kelo from the source files: update it there with `kelo update`")
             try:
                 release = self.fetch(self.releases_url, self.registry)
             except rel.ReleaseError as e:
@@ -409,7 +486,7 @@ class Service:
                 raise Refused("up_to_date", f"already up to date (version {now.get('version')})")
             target = release.version
         else:
-            point = u.point(m.load(MAIN))
+            point = next(iter(u.targets(m.load(MAIN), server=now.get("image"))), None)
             if not point or not point.get("images"):
                 raise Refused("no_rollback", "there is no rollback point yet (an update makes one before it changes anything)")
             target = point.get("version")
@@ -513,8 +590,8 @@ class Service:
     def _rollback(self, m: Instances) -> None:
         u = self.updater(m, step=self._step)
         main = m.load(MAIN)
-        point = u.point(main) or {}
-        names = [MAIN, *[n for n in m.names() if (u.point(m.load(n)) or {}).get("id") == point.get("id")]]
+        point = next(iter(u.targets(main)), {})
+        names = [MAIN, *[n for n in m.names() if self._goes_back_with(next(iter(u.targets(m.load(n))), {}), point)]]
         restored = False
         for name in names:
             rc = u.rollback(name, yes=True, ask=None)
@@ -524,6 +601,232 @@ class Service:
                                 data_restored=restored, finished_at=self.clock(), progress=100)
                 return
         self._patch_job(state="done", step="done", progress=100, data_restored=restored, finished_at=self.clock())
+
+    @staticmethod
+    def _goes_back_with(point: dict[str, Any], main: dict[str, Any]) -> bool:
+        """An extra copy goes back with the main copy when its point is from the same update, or when it puts back the same setup
+        file (compose.yml is shared by every copy)."""
+        if point.get("id") and point.get("id") == main.get("id"):
+            return True
+        mine, theirs = point.get("setup"), main.get("setup")
+        return isinstance(mine, dict) and isinstance(theirs, dict) and bool(mine.get("file")) and mine.get("file") == theirs.get("file")
+
+    # ------------------------------------------------------------------ the setup catch-up (2.2 A, 2.3 steps 7-11)
+    def setup_tick(self) -> None:
+        """Called every few seconds by attach_loop; never blocks (the round runs in its own thread). It starts nothing while an update,
+        a rollback or the swap runs (the swap holds the update lock until this updater is healthy), nor before setup_next."""
+        if self.setup_finished or (self.setup_thread is not None and self.setup_thread.is_alive()):
+            return
+        if self.clock() < self.setup_next:
+            return
+        if self._setup_held() and not self.setup_retry_asked:     # a rolled-back upgrade waits for the server's nightly ask (D)
+            return
+        if self._busy() or UpdateLock(self.manager(), host=self.host).holder():
+            return
+        if self.threaded:
+            self.setup_thread = threading.Thread(target=self.run_setup_round, daemon=True, name="setup")
+            self.setup_thread.start()
+        else:
+            self.run_setup_round()
+
+    def run_setup_round(self) -> str:
+        """One round: the health gate (not for a resumed upgrade), then catch_up_setup. Returns the round's result."""
+        try:
+            if not self.own_compose.is_file():
+                result = "not_needed"
+            else:
+                if SetupFiles(self.root).state().get("state") not in ("writing", "restarting"):
+                    m = self.manager()
+                    problem = self.updater(m).healthy(m.load(MAIN))
+                    if problem is not None:
+                        print(f"setup catch-up: the server is not healthy yet ({problem})"[:300], flush=True)
+                        self.setup_note = {"state": "waiting", "reason": f"the server is not healthy yet ({problem}); Kelo looks again "
+                                           f"in {SETUP_RETRY_SECONDS // 60} minutes"}
+                        self.setup_next = self.clock() + SETUP_RETRY_SECONDS
+                        return "not_healthy"
+                result = self.catch_up_setup()
+        except Exception as e:  # noqa: BLE001 - printed without secrets; the next look tries again
+            print(f"setup catch-up: {type(e).__name__}: {e}"[:300], flush=True)
+            result = "busy"
+            self.setup_note = {"state": "waiting", "reason": f"the setup update stopped with an error ({type(e).__name__}); Kelo looks "
+                               f"again in {SETUP_RETRY_SECONDS // 60} minutes"}
+        if result in ("waiting_for_work", "busy"):
+            self.setup_next = self.clock() + SETUP_RETRY_SECONDS
+        elif result != "rolled_back":                                   # rolled back: held until the server's nightly ask (D)
+            self.setup_finished = True
+        if result not in ("waiting_for_work", "busy", "not_healthy"):
+            self.setup_note = None
+            self.setup_retry_asked = False                              # a rolled-back upgrade waits again for the next ask
+        return result
+
+    def _setup_held(self) -> bool:
+        """True while setup.json says the last setup upgrade was rolled back or its rollback did not work (kept across restarts). Only
+        the server's nightly ask (setup_retry) starts it again; a restart never does (Decision D, review 3 point 1)."""
+        return SetupFiles(self.root).state().get("state") in ("rolled_back", "rollback_failed")
+
+    def setup_retry(self) -> bool:
+        """Decision D: the server's nightly check asks for a rolled-back setup upgrade to be tried again. Returns False when none waits.
+        Only this call retries it: a restart of the updater never does."""
+        if not self._setup_held():
+            return False
+        self.setup_retry_asked, self.setup_next, self.setup_finished = True, 0.0, False
+        return True
+
+    def catch_up_setup(self) -> str:
+        """Upgrades compose.yml to the release's own file when the copies already run that release (the images came with an
+        older updater). Returns not_needed, busy, waiting_for_work, refused, done, rolled_back or rollback_failed."""
+        if not self.own_compose.is_file():
+            return "not_needed"
+        files = SetupFiles(self.root)
+        st = files.state()
+        resuming = st.get("state") in ("writing", "restarting")       # an upgrade that stopped after it began (2.5)
+        m = self.manager()
+        u = self.updater(m)
+        if self._busy() or UpdateLock(m, host=self.host).holder():
+            return "busy"
+        now = current_release(m, u)
+        if now.get("mode") != "registry":
+            return "not_needed"
+        own = image_labels(self.run, self.own_image() or "").get(rel.VERSION_LABEL)
+        if not own or now.get("version") != own:                      # the copies run another release: nothing to match
+            return "not_needed"
+        try:
+            own_text = self.own_compose.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return "not_needed"
+        known = sf.known_fingerprints(self.own_known) or sf.known_fingerprints(self.root / sf.KNOWN_IN_REPO)
+        insts = [m.load(name) for name in [MAIN, *m.names()]]
+        if resuming:                                                   # a pin on the images of the cut run's own point was written by its
+            for i in insts:                                            # own failure rollback (cut before it dropped it): not a hold
+                run = (u.point(i) or {}).get("setup_run")
+                if (isinstance(run, dict) and run.get("id") == st.get("stamp")
+                        and read_env(i.env, "KELO_IMAGE") == (run.get("images") or {}).get("KELO_IMAGE", {}).get("tag")):
+                    remove_env(i.env, list(IMAGE_VARS))
+        if any(read_env(i.env, "KELO_IMAGE") for i in insts):         # a copy held at a rollback point is never raised (on every path,
+            return "not_needed"                                        # a cut run too); the next update clears the holds and the setup
+        if resuming:
+            old = self._recorded_text(files, st)
+            if old is None:                                            # the backup record is gone or does not match its file
+                if st.get("to_fingerprint") == sf.fingerprint(files.text()):
+                    return self._finish_unrecorded(m, u, insts, files, own)
+                resuming = False                                       # compose.yml was not replaced yet: nothing to undo, plan again
+            else:
+                disk = sf.fingerprint(files.text())                    # what is on disk decides which steps are left (point A)
+                if disk not in (sf.fingerprint(old), sf.fingerprint(own_text)):
+                    return self._refuse_resume(files, own)             # changed by hand since the cut: left as it is
+                try:
+                    change = sf.plan(old, own_text, known)
+                except sf.SetupRefused as e:                           # a refusal is not "already done": reported as refused
+                    return self._refuse_resume(files, own, f"the setup update was cut off and Kelo did not finish it: {e}")
+                if change is None:                                     # the file is the release's already: nothing is left to do
+                    files.save_state(state="done", reason="already the release's setup file")
+                    return "not_needed"
+                stamp = str(st.get("stamp") or time.strftime("%Y%m%d-%H%M%S", time.localtime(self.clock())))
+        if not resuming:
+            local = files.text()
+            try:
+                change = sf.plan(local, own_text, known)
+            except sf.SetupRefused as e:
+                fp = sf.fingerprint(local)
+                if files.state().get("refused_fingerprint") != fp:            # one failed job per hand-changed file, not one per look
+                    self._setup_job(files, "failed", str(e), own)
+                    files.save_state(state="refused", refused_fingerprint=fp, reason=str(e))
+                return "refused"
+            if change is None:
+                if st.get("state") in _UNFINISHED_SETUP:                  # nothing left to change: a state left behind is cleared (H, review 3 point 2)
+                    files.save_state(state="done", reason="already the release's setup file")
+                return "not_needed"
+            for inst in insts:                                             # no copy may be in the middle of work (Q4: wait)
+                items, problem = WorkGate(u, yes=True, ask=None).read(inst, UpdateTimes(self.root / "instances").expected("release"))
+                if items or problem:
+                    # O5: another person's copy shows kind, state and time only (WorkGate.line with names only on the main copy)
+                    shown = [WorkGate.line(i, inst.is_main).strip()[2:] for i in items]
+                    names = ", ".join(shown) if shown else "the work list"
+                    self.setup_note = {"state": "waiting", "reason": f"work is running ({names}): the setup update waits until nothing "
+                                       f"runs; Kelo looks again in {SETUP_RETRY_SECONDS // 60} minutes"}
+                    return "waiting_for_work"
+            stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(self.clock()))
+        lock = UpdateLock(m, host=self.host)
+        try:
+            lock.acquire()
+        except InstanceError:
+            return "busy"
+        try:
+            t = self.clock()
+            job = {"id": f"{stamp}-{secrets.token_hex(2)}", "action": "update", "state": "running", "step": "queued",
+                   "progress": PROGRESS["queued"], "from": own, "to": own, "error": None, "data_restored": False, "started_at": t,
+                   "heartbeat": t, "finished_at": None, "log": [], "self_update": None}
+            with self.lock:
+                cur = self.load()
+                cur["job"] = job
+                self.save(cur)
+            u2 = self.updater(m, step=self._step)
+            rc = u2.setup_upgrade(insts, change, release_version=own, stamp=stamp, resume=resuming)
+            outcome = str(u2.result.get("outcome") or "failed")
+            self._patch_job(state=outcome, step="done" if rc == 0 else "rollback", progress=100, finished_at=self.clock(),
+                            error=None if rc == 0 else u2.result.get("problem"), data_restored=bool(u2.result.get("data_restored")))
+            return outcome
+        except Exception as e:  # noqa: BLE001 - the job always ends with a state the app can show
+            self._patch_job(state="failed", error=f"{type(e).__name__}: {e}"[:300], finished_at=self.clock(), progress=100)
+            return "failed"
+        finally:
+            lock.release()
+
+    def _refuse_resume(self, files: SetupFiles, own: str, reason: str | None = None) -> str:
+        """A cut-off upgrade that cannot go on (compose.yml is neither the file it replaced nor the release's, or its file cannot be
+        checked): nothing is changed; the owner is told."""
+        reason = reason or ("the setup update was cut off and compose.yml was changed by hand since, so Kelo did not replace it "
+                            "(run the installer again to get the new setup files, then update)")
+        self._setup_job(files, "failed", reason, own)
+        files.save_state(state="refused", refused_fingerprint=sf.fingerprint(files.text()), reason=reason)
+        return "refused"
+
+    @staticmethod
+    def _recorded_text(files: SetupFiles, st: dict[str, Any]) -> str | None:
+        """The text of the backup an interrupted upgrade recorded, when the file is there and matches its fingerprint; else None."""
+        rec = st.get("record")
+        if not isinstance(rec, dict) or not rec.get("file"):
+            return None
+        try:
+            text = (files.dir / str(rec["file"])).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return None
+        return text if sf.fingerprint(text) == rec.get("fingerprint") else None
+
+    def _finish_unrecorded(self, m: Instances, u: Updater, insts: list[Instance], files: SetupFiles, own: str) -> str:
+        """An upgrade cut off after compose.yml was replaced, whose backup record is gone: the file cannot be undone. Every copy is
+        checked against the always-on services and the volumes of the file that is there. The outcome is recorded either way."""
+        lay = sf.layout(files.text())
+        need = tuple(s for s, profiled in lay.services.items() if not profiled)
+        lock = UpdateLock(m, host=self.host)
+        try:
+            lock.acquire()
+        except InstanceError:
+            return "busy"
+        try:
+            problems = [p for p in (u.healthy(inst, need=need, volumes=tuple(sorted(lay.volumes))) for inst in insts) if p]
+            if not problems:
+                files.save_state(state="done", reason="finished after a cut-off: its backup record was missing")
+                self._setup_job(files, "done", "finished after a cut-off (the backup record was missing)", own)
+                return "done"
+            reason = f"the setup update was cut off and its backup record is missing, so it cannot be undone: {problems[0]}"
+            files.save_state(state="rollback_failed", reason=reason)
+            self._setup_job(files, "rollback_failed", reason, own)
+            return "rollback_failed"
+        finally:
+            lock.release()
+
+    def _setup_job(self, files: SetupFiles, job_state: str, message: str, own: str) -> None:
+        """Writes a finished job that tells the owner about the setup update: a refusal (Q1, state failed) or an outcome that needs a
+        look. The caller saves setup.json."""
+        t = self.clock()
+        job = {"id": f"setup-{secrets.token_hex(2)}", "action": "update", "state": job_state, "step": "queued" if job_state == "failed"
+               else "done", "progress": 0 if job_state == "failed" else 100, "from": own, "to": own, "error": message if job_state != "done"
+               else None, "data_restored": False, "started_at": t, "heartbeat": t, "finished_at": t, "log": [], "self_update": None}
+        with self.lock:
+            cur = self.load()
+            cur["job"] = job
+            self.save(cur)
 
     # ------------------------------------------------------------------ the main copy's server on updater-net
     def _networks(self, container: str) -> list[str]:
@@ -551,6 +854,351 @@ class Service:
         if not cid or net in self._networks(cid):
             return False
         return self.run(["docker", "network", "connect", net, cid], capture_output=True, text=True).returncode == 0
+
+    # ------------------------------------------------------------------ CLI sidecars
+    def _patch_cli_job(self, cli: str, **changes: Any) -> dict[str, Any]:
+        with self.lock:
+            st = self.load()
+            jobs = st.setdefault("cli_jobs", {}).setdefault(MAIN, {})
+            job = dict(jobs.get(cli) or {})
+            job.update(changes)
+            jobs[cli] = job
+            self.save(st)
+            return job
+
+    def _cli_log(self, cli: str, line: str) -> None:
+        """One line of a job's log. Only a job that is still listed gets it (a job that has ended is never brought back)."""
+        with self.lock:
+            st = self.load()
+            jobs = st.get("cli_jobs", {}).get(MAIN, {})
+            job = jobs.get(cli)
+            if job is None:
+                return
+            job = dict(job)
+            job["log"] = [*(job.get("log") or []), line[:500]][-MAX_LOG:]
+            job["heartbeat"] = self.clock()
+            jobs[cli] = job
+            self.save(st)
+
+    def _touch_cli_job(self, cli: str) -> None:
+        """The heartbeat of a job that is still listed: it never writes a job back once it has ended."""
+        with self.lock:
+            st = self.load()
+            jobs = st.get("cli_jobs", {}).get(MAIN, {})
+            job = jobs.get(cli)
+            if job is None:
+                return
+            jobs[cli] = {**job, "heartbeat": self.clock()}
+            self.save(st)
+
+    def cli_status(self) -> dict[str, Any]:
+        m = self.manager()
+        u = self.updater(m)
+        images = CliImages(m, u, popen=self.popen, wait_limit=HEARTBEAT)
+        try:
+            inst = m.load(MAIN)
+        except InstanceError:
+            inst = None
+
+        st = self.load()
+        cli_jobs = st.get("cli_jobs", {}).get(MAIN, {})
+        cli_measured = st.get("cli_measured", {})
+
+        # the copy's running services, read once: None = unknown (inside the updater the updater itself always runs in the main
+        # copy's project, so an empty answer cannot mean "the copy is stopped"; only a failed lookup could, and it is unknown)
+        services: list[str] | None = []
+        services_error: str | None = None
+        if inst is not None:
+            try:
+                services = images.services_running(inst)
+            except LookupFailed as e:
+                services, services_error = None, str(e)
+
+        res: dict[str, Any] = {}
+        for cli in CLIS:
+            job = cli_jobs.get(cli)
+            if job and job.get("state") in ("downloading", "removing"):
+                th = self.cli_threads.get(cli)
+                alive = th is not None and th.is_alive()
+                beat = float(job.get("heartbeat") or job.get("started_at") or 0)
+                if not alive and self.clock() - beat >= 3 * HEARTBEAT:
+                    job = self._patch_cli_job(
+                        cli,
+                        state="failed",
+                        error="the updater stopped in the middle of this job",
+                        finished_at=self.clock(),
+                    )
+
+            # each fact: True / False, or None when its docker lookup failed (unknown is never "no")
+            unknown: list[str] = []
+            profile: bool | None = images.profile_on(inst, cli) if inst is not None else False
+            image: bool | None = False
+            if inst is not None:
+                try:
+                    image = images.image_present(images.tag(inst, cli))
+                except LookupFailed as e:
+                    image = None
+                    unknown.append(str(e))
+            running: bool | None = (f"{cli}-cli" in services) if services is not None else None
+            if running is None and services_error:
+                unknown.append(services_error)
+            facts = (profile, image, running)
+            if job and job.get("state") in ("downloading", "removing"):
+                state = job["state"]
+            elif all(f is True for f in facts):              # real state wins: a failed record next to a ready copy is stale
+                state = "ready"
+            elif False not in facts:                         # nothing says "not ready", but something could not be read
+                state = "failed"
+            elif job and job.get("state") == "failed":
+                state = "failed"
+            else:
+                state = "absent"
+            error = None
+            if state == "failed":
+                error = ("; ".join(unknown) if False not in facts and unknown else job.get("error") if job else None)
+            restart = False
+            if inst is not None and state in ("absent", "failed"):
+                try:
+                    restart = images.restart_needed(inst)
+                except LookupFailed:
+                    restart = True                           # unknown is never "no restart": the confirm says it may come
+
+            meas = cli_measured.get(cli) or {}
+            last_rm = st.get("cli_last_remove", {}).get(cli) or {}
+            res[cli] = {
+                "state": state,
+                # the first start restarts the server when the copy has no runner token: the app and the terminal say so beforehand
+                "restart": restart,
+                "step": job.get("step") if job and job.get("state") in ("downloading", "removing") else None,
+                "error": error,
+                "started_at": job.get("started_at") if job else 0.0,
+                "finished_at": job.get("finished_at") if job else 0.0,
+                "profile": profile,
+                "image": image,
+                "running": running,
+                "login_removed": last_rm.get("login_removed"),
+                "warning": last_rm.get("warning"),
+                "remove_error": last_rm.get("error") if last_rm.get("ok") is False else None,
+                "cancel_late": bool(st.get("cli_late_cancel", {}).get(cli)),
+                "measured": {
+                    "bytes": meas.get("bytes"),
+                    "seconds": meas.get("seconds"),
+                },
+            }
+        return res
+
+    def cli_start(self, cli: str, action: str) -> tuple[int, dict[str, Any]]:
+        if cli not in CLIS or action not in ("download", "remove", "remove-with-login", "cancel"):
+            raise Refused("unknown", "unknown command", 404)
+        m = self.manager()
+        u = self.updater(m)
+        images = CliImages(m, u, popen=self.popen, wait_limit=HEARTBEAT)
+        inst = m.load(MAIN)
+        code = images.refuse(inst)
+        if code:
+            raise Refused(code, f"this copy cannot manage subscription CLIs ({code})", 403)
+        if action == "cancel":
+            return self._cancel_cli(cli)
+        if action == "download" and self.cli_status()[cli]["state"] == "ready":
+            return 200, self.cli_status()
+
+        if not self.starting.acquire(blocking=False):
+            raise Refused("busy", "an update or download is already starting")
+        try:
+            with self.lock:
+                if self._busy():
+                    raise Refused("busy", "an update, rollback or CLI job is already running")
+                holder = UpdateLock(self.manager(), host=self.host).holder()
+                if holder:
+                    raise Refused("busy", f"an update or rollback started on the server machine is running ({holder})")
+                if any(t is not None and t.is_alive() for t in self.cli_threads.values()):
+                    raise Refused("busy", "another CLI job is currently running")
+
+            if action == "download":
+                # a lookup that fails here raises LookupFailed: 409 {"code": "error"} before any job or change
+                if not images.image_present(images.tag(inst, cli)):
+                    need, free = images.need(inst, cli)
+                    if free is not None and free < need:
+                        raise Refused(
+                            "disk",
+                            f"not enough free disk: {_size(need)} needed, {_size(free)} free",
+                            409,
+                            extra={"need": need, "free": free},
+                        )
+
+            with self.lock:
+                st = self.load()
+                st.setdefault("cli_last_remove", {}).pop(cli, None)
+                st.setdefault("cli_late_cancel", {}).pop(cli, None)
+                job = {
+                    "state": "downloading" if action == "download" else "removing",
+                    "step": "preparing",
+                    "error": None,
+                    "started_at": self.clock(),
+                    "heartbeat": self.clock(),
+                    "finished_at": None,
+                    "log": [],
+                }
+                st.setdefault("cli_jobs", {}).setdefault(MAIN, {})[cli] = job
+                self.save(st)
+
+            if action == "download":
+                self.cli_cancel[cli] = threading.Event()        # only a download is cancelled (the app's cancel); a removal is not
+            else:
+                self.cli_cancel.pop(cli, None)                  # an earlier download's event is not this job's cancel
+            if self.threaded:
+                th = threading.Thread(target=self._cli_job, args=(cli, action), daemon=True, name=f"kelo-cli-{cli}")
+                self.cli_threads[cli] = th
+                th.start()
+            else:
+                self._cli_job(cli, action)
+            return 202, self.cli_status()
+        finally:
+            self.starting.release()
+
+    def _cancel_cli(self, cli: str) -> tuple[int, dict[str, Any]]:
+        """The app's cancel of a download; it answers what is true.
+        - A download runs (its record says downloading): the cancel is set and stops the step that can be stopped, 202. A second
+          cancel only sets the same event again: the undo of a start is never registered for the cancel, so it runs to its end.
+        - A removal runs: 409 busy (a removal is not cancelled).
+        - The download's record is gone but its thread runs and nothing cancelled it: the start has ended (ready), so the cancel
+          is too late: cancel_late is recorded, 202.
+        - Everything else (nothing runs; or the thread only finishes a job that ended failed, cancelled or as a removal): nothing
+          changes, 200 + the status as it is (cancel_late only as recorded by a cancel that reached a running download)."""
+        th = self.cli_threads.get(cli)
+        if th is None or not th.is_alive():
+            return 200, self.cli_status()
+        stop = None
+        answer = 200
+        with self.lock:
+            st = self.load()
+            job = st.get("cli_jobs", {}).get(MAIN, {}).get(cli)
+            state = (job or {}).get("state")
+            ev = self.cli_cancel.get(cli)
+            if state == "removing":
+                raise Refused("busy", "a removal is running; it cannot be cancelled")
+            if ev is not None and state == "downloading":
+                ev.set()
+                stop, answer = self.cli_procs.get(cli), 202
+            elif ev is not None and job is None and not ev.is_set():
+                st.setdefault("cli_late_cancel", {})[cli] = True        # the start has ended: a late cancel
+                self.save(st)
+                ev.set()
+                stop, answer = self.cli_procs.get(cli), 202
+        if stop is not None:
+            stop_step(stop)
+        return answer, self.cli_status()
+
+    def _cli_job(self, cli: str, action: str) -> None:
+        held = False
+        u: Updater | None = None
+        lock: UpdateLock | None = None
+        stop = threading.Event()
+        beat_thread: threading.Thread | None = None
+        try:
+            m = self.manager()
+            lock = UpdateLock(m, host=self.host)
+            u = self.updater(m)
+            images = CliImages(m, u, popen=self.popen, wait_limit=HEARTBEAT)
+            inst = m.load(MAIN)
+            lock.acquire()
+            held = True
+
+            def beat() -> None:
+                while not stop.wait(HEARTBEAT):
+                    lock.touch()
+                    self._touch_cli_job(cli)
+
+            beat_thread = threading.Thread(target=beat, daemon=True)
+            beat_thread.start()
+            if action == "download":
+                self._cli_download(m, u, images, inst, cli)
+            else:
+                res = images.remove(inst, cli, login=(action == "remove-with-login"))
+                self._finish_remove(cli, res=res)
+        except CliCancelled:
+            with self.lock:
+                st = self.load()
+                st.get("cli_jobs", {}).get(MAIN, {}).pop(cli, None)
+                self.save(st)
+        except BaseException as e:
+            error = str(e) if isinstance(e, UpdateError) else f"{type(e).__name__}: {e}"   # our own reasons are sentences already
+            self._cli_log(cli, f"error: {error}")
+            if action == "download":
+                self._patch_cli_job(cli, state="failed", error=error[:300], finished_at=self.clock())
+            else:
+                self._finish_remove(cli, error=error)
+            if isinstance(e, (KeyboardInterrupt, SystemExit)):
+                raise
+        finally:
+            stop.set()
+            if beat_thread is not None:
+                beat_thread.join()
+            if held and lock is not None:
+                lock.release()
+
+    def _cli_download(self, m: Instances, u: Updater, images: CliImages, inst: Instance, cli: str) -> None:
+        """Build (unless this computer has the image), then start. A cancel that comes after the build ends keeps the image and
+        starts nothing; a cancel that comes after the start ended is too late: the copy is ready, and GET /cli says cancel_late."""
+        tag = images.tag(inst, cli)
+        cancel_ev = self.cli_cancel.get(cli) or threading.Event()
+        if not images.image_present(tag):                       # LookupFailed: the job fails before anything is built
+            self._patch_cli_job(cli, step="building", heartbeat=self.clock())
+            t0 = self.clock()
+            try:
+                images.build(
+                    cli,
+                    log=lambda line: self._cli_log(cli, line),
+                    cancelled=cancel_ev,
+                    inst=inst,
+                    procs=self.cli_procs,
+                )
+            except BaseException:                               # a failed or cancelled build: Kelo's dangling layers go (F1-5)
+                self._prune_after_failed_download(u)
+                raise
+            measured_bytes = u.image_size(tag)
+            measured_seconds = round(self.clock() - t0, 1)
+            with self.lock:
+                st = self.load()
+                st.setdefault("cli_measured", {})[cli] = {
+                    "bytes": measured_bytes,
+                    "seconds": measured_seconds,
+                    "at": self.clock(),
+                }
+                self.save(st)
+        if cancel_ev.is_set():
+            raise CliCancelled(f"download of {cli} was cancelled")
+        images.turn_on(
+            inst, cli, cancelled=cancel_ev, procs=self.cli_procs, log=lambda line: self._cli_log(cli, line),
+            step=lambda name: self._patch_cli_job(cli, step=name, heartbeat=self.clock()),
+        )
+        with self.lock:
+            st = self.load()
+            if cancel_ev.is_set():
+                st.setdefault("cli_late_cancel", {})[cli] = True
+            st.get("cli_jobs", {}).get(MAIN, {}).pop(cli, None)
+            self.save(st)
+
+    def _prune_after_failed_download(self, u: Updater) -> None:
+        """A failed or cancelled build can leave Kelo's dangling layers: the existing safe prune (Kelo's own images only)."""
+        try:
+            u.prune_untagged()
+        except Exception:
+            pass
+
+    def _finish_remove(self, cli: str, *, res: dict[str, Any] | None = None, error: str | None = None) -> None:
+        """A removal ends: its job goes, and cli_last_remove says whether it worked (the app shows a failure, GET /cli `remove_error`)."""
+        with self.lock:
+            st = self.load()
+            jobs = st.get("cli_jobs", {}).get(MAIN, {})
+            jobs.pop(cli, None)
+            if error is None:
+                st.setdefault("cli_last_remove", {})[cli] = {"ok": True, **(res or {})}
+            else:
+                st.setdefault("cli_last_remove", {})[cli] = {
+                    "ok": False, "error": error[:300], "login_removed": False, "warning": None,
+                }
+            self.save(st)
 
     # ------------------------------------------------------------------ the updater updating itself
     def own_image(self) -> str | None:
@@ -641,6 +1289,9 @@ def swap(root: Path, new: str, old: str, *, run: Callable[..., Any] = subprocess
 
 
 # ---------------------------------------------------------------------------------------------------------------- HTTP
+CLI_PATHS = {f"/cli/{c}/{a}": (c, a) for c in CLIS for a in ("download", "remove", "remove-with-login", "cancel")}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "kelo-updater"
     sys_version = ""
@@ -687,28 +1338,39 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path == "/healthz":
             return self._send(200, {"ok": True})
-        if path != "/status":
+        if path not in ("/status", "/cli"):
             return self._send(404, {"detail": "not found"})
         if not self._authorized():
             return self._send(401, {"detail": "invalid or missing bearer token"})
         if urlsplit(self.path).query:
             return self._send(422, {"detail": "this updater takes no parameters"})
-        self._send(200, self.service.status())
+        if path == "/status":
+            return self._send(200, self.service.status())
+        if path == "/cli":
+            return self._send(200, self.service.cli_status())
 
     def do_POST(self) -> None:  # noqa: N802
         path = urlsplit(self.path).path
-        if path not in ("/check", "/update", "/rollback"):
+        cli_action = CLI_PATHS.get(path)
+        if path not in ("/check", "/update", "/rollback", "/setup-retry") and cli_action is None:
             return self._send(404, {"detail": "not found"})
         if not self._authorized():
             return self._send(401, {"detail": "invalid or missing bearer token"})
         if not self._no_input():
             return self._send(422, {"detail": "this updater takes no parameters"})
         try:
+            if cli_action is not None:
+                cli, action = cli_action
+                code, body = self.service.cli_start(cli, action)
+                return self._send(code, body)
             if path == "/check":
                 return self._send(200, self.service.check())
+            if path == "/setup-retry":                       # decision D: the nightly ask for a rolled-back setup upgrade
+                asked = self.service.setup_retry()
+                return self._send(202 if asked else 200, {"asked": asked})
             return self._send(202, self.service.start(path[1:]))
         except Refused as e:
-            return self._send(e.status, {"detail": e.detail, "code": e.code})
+            return self._send(e.status, {"detail": e.detail, "code": e.code, **e.extra})
         except (InstanceError, UpdateError, rel.ReleaseError) as e:
             return self._send(409, {"detail": str(e), "code": "error"})
 
@@ -729,6 +1391,10 @@ def attach_loop(service: Service, every: float = 5.0) -> None:
     while True:
         try:
             service.attach_server()
+        except Exception:  # noqa: BLE001 - the next look tries again
+            pass
+        try:
+            service.setup_tick()               # the setup catch-up (never blocks: its round runs in its own thread)
         except Exception:  # noqa: BLE001 - the next look tries again
             pass
         time.sleep(every)

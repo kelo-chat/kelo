@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ko text for strings_multi_account.xml (edit freely, keep the names) -->
+<resources>
+    <string name="device_add_account">다른 %1$s 계정 더하기</string>
+    <string name="device_account_problem">이 계정의 로그인이 끊겼어요. 다시 로그인해 주세요.</string>
+    <string name="device_sign_in_again">다시 로그인하기</string>
+    <string name="device_disconnect_account_confirm">%1$s 연결을 끊을까요? 이 계정의 토큰이 지워져요.\n%2$s 쪽 권한은 %2$s 설정의 \'승인된 앱\'에서 따로 지울 수 있어요.</string>
+    <string name="device_other_account">다른 계정(%1$s)으로 로그인해서 새 계정으로 더했어요.</string>
+    <string name="device_account_renewed">이미 연결된 계정(%1$s)이라 로그인만 새로 했어요.</string>
+</resources>

@@ -14,8 +14,8 @@ from assistant.store import Store
 from assistant.tools import order as order_mod
 
 from fixtures.fake_shop import Shop, ShopServer, browser_args
-from fixtures.order_harness import (CVC, KR, KR_ITEMS, KR_NEXT, KR_SAVED, KR_SAVED_TEXT, OTHER, US, VISA, Env, kr_pay, kr_to_checkout, review,
-                                    sign_in_directly, us_pay, us_to_checkout, US_NEXT)
+from fixtures.order_harness import (CVC, KR, KR_ITEMS, KR_NEXT, KR_SAVED, KR_SAVED_TEXT, OTHER, US, VISA, Env, kr_pay, kr_to_checkout, reads,
+                                    review, sign_in_directly, us_pay, us_to_checkout, US_NEXT)
 
 pw = pytest.importorskip("playwright.async_api")
 
@@ -105,7 +105,7 @@ async def test_signed_in_saved_address_auto_pay_off_is_one_card(ctx, shop):
 
 
 async def test_auto_pay_within_limits_is_no_card_only_a_notice(ctx, shop):
-    env = await env_for(ctx, signed_in="kim")
+    env = await env_for(ctx, signed_in="kim", ask=reads(24000))   # the second reading finds the shop's total (no total element there)
     auto_card(env.wallet)
     env.wallet.mark_site("www.mugshop.example")   # paid here before: auto-pay may go on its own within the limits
     run = await env.run([*kr_to_checkout("after"), KR_SAVED, KR_NEXT, *kr_pay("after", ship_to=KR_SAVED_TEXT)])
@@ -236,7 +236,7 @@ async def test_a_schedule_run_buys_with_the_shipping_profile_chosen_at_setup(ctx
     grants = ScheduleGrants(store)
     page = await ctx.new_page()
     await sign_in_directly(page, KR, "lee", "pw-lee-1")
-    env = Env(store, page, grants=grants, source="schedule:7")
+    env = Env(store, page, grants=grants, source="schedule:7", ask=reads(24000))
     auto_card(env.wallet)
     prof = env.book.add(HOME_KR)
     g = grants.add_purchase(7, "www.mugshop.example", "블루 머그", 30000, "KRW", shipping_id=prof["id"])
@@ -292,14 +292,14 @@ async def test_typing_a_password_or_an_address_that_is_not_the_orders_asks(ctx, 
 
 
 async def test_a_second_payment_in_the_same_order_asks_even_with_auto_pay(ctx, shop):
-    env = await env_for(ctx, signed_in="kim")
+    env = await env_for(ctx, signed_in="kim", ask=reads(24000))
     auto_card(env.wallet)
     env.wallet.mark_site("www.mugshop.example")
     await env.run([*kr_to_checkout("after"), KR_SAVED, KR_NEXT, *kr_pay("after", ship_to=KR_SAVED_TEXT)], answer=deny_all)
     _, args = review("블루 머그 1개 더", 12000, "KRW", "www.mugshop.example", card="생활비 카드", items=KR_ITEMS)
     from assistant.tools.purchase import _confirm_args
     tool = env.by_name["checkout_review"]
-    assert tool.auto_approve(args) is False                               # one payment per order: the next one asks even with auto-pay
+    assert await tool.auto_approve(args) is False                         # one payment per order: the next one asks even with auto-pay
     assert tool.approval_extra("ap1", args)["card"]["reason"] == "order_again"
     assert len(placed(shop)) == 1
 

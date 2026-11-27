@@ -24,14 +24,16 @@ sealed interface ConnectError {
 /** The server's words for [this]. */
 internal fun ApiError.said(): ConnectError = ConnectError.Said(detail)
 
-/** Removes the stored connection [item]; a failure is ignored (the reload that follows shows what is still connected). */
-internal suspend fun Sessions.disconnectQuietly(item: String) {
+/** Removes the stored connection [item]; a failure is ignored (the reload that follows shows what is still connected). [name]: what the
+ *  forget question calls it (the panel's service name); "" = looked up in the connector list. */
+internal suspend fun Sessions.disconnectQuietly(item: String, name: String = "") {
     val data = runCatching { ConnectorCalls.disconnect(requireApi(), item) }.getOrNull() ?: return
-    askToForget(item, data, fallbackName = item)   // the dialog (ForgetDataHost) asks whether to forget what it left
+    askToForget(item, data, fallbackName = item, name = name)   // the dialog (ForgetDataHost) asks whether to forget what it left
 }
 
-/** [looked]: the connector found by its id, for a panel that was not handed one (the chat's connect card). */
-data class ConnectPanelState(val looked: Connector? = null)
+/** [looked]: the connector found by its id, for a panel that was not handed one (the chat's connect card). [missing]: the server's list
+ * came back without this id. [failed]: the list could not be read. Either one is said in one line instead of waiting. */
+data class ConnectPanelState(val looked: Connector? = null, val missing: Boolean = false, val failed: Boolean = false)
 
 /** Looks a connector up by id when the panel is shown without one: GET /api/connectors, again whenever something changed. */
 class ConnectPanelViewModel(private val sessions: Sessions, private val id: String) : ViewModel() {
@@ -40,7 +42,9 @@ class ConnectPanelViewModel(private val sessions: Sessions, private val id: Stri
 
     fun lookUp() {
         viewModelScope.launch {
-            runCatching { ConnectorCalls.list(sessions.requireApi()) }.onSuccess { l -> _state.update { it.copy(looked = l.find { c -> c.id == id }) } }
+            runCatching { ConnectorCalls.list(sessions.requireApi()) }
+                .onSuccess { l -> val c = l.find { it.id == id }; _state.update { it.copy(looked = c, missing = c == null, failed = false) } }
+                .onFailure { _state.update { it.copy(failed = true) } }
         }
     }
 }

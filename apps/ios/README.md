@@ -52,7 +52,7 @@ apps/ios/
 ```sh
 cd apps/ios/KeloCore && ./test.sh          # 293 tests
 cd apps/ios/KeloUI   && swift build && ./test.sh   # all screens type-check; 317 tests (Shared, Shell, Chat, My, Work, Connectors)
-python3 apps/ios/tools/gen_strings.py --check      # strings in step with Android (the server suite runs this and gen_version.py --check: server/tests/test_ios_generated_files.py)
+python3 apps/ios/tools/gen_strings.py --check      # strings in step with Android (the server suite runs this, gen_version.py --check and gen_models.py --check: server/tests/test_ios_generated_files.py)
 ```
 
 `swift build` compiles every SwiftUI view against the **macOS** SDK. Code that only exists on iOS sits behind `#if os(iOS)` and
@@ -342,4 +342,5 @@ privacy answers and the privacy page say the iPhone app has no external SDK, and
 - Never log or print tokens, pairing codes, card data or typed live-view text. The client keeps none of them beyond the
   call that needs them.
 - The Android app is the reference for behaviour. When the server's contract changes, update the table in
-  `tools/gen_models.py`, regenerate, and extend the tests.
+  `tools/gen_models.py`, regenerate, and extend the tests. Never edit `ApiModels.swift` by hand: `gen_models.py --check` (server
+  suite, CI, `ios.sh testflight`) fails when it is not what the table writes.

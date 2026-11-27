@@ -322,20 +322,23 @@ def client_class() -> type:
             self.kelo_said = ""                                 # the text the session wrote in its current turn
             self._kelo_spawning = False
 
-        def _get_or_spawn_worker(self, model: str, effort: str | None) -> Any:
+        def _get_or_spawn_worker(self, model: str, effort: str | None, *, replacement: bool = False) -> Any:
             with self._lock:
+                if not replacement and kelo_alive_now(self, model, effort):
+                    return super()._get_or_spawn_worker(model, effort)   # the live worker: no new start
+            # one agy start at a time (see guard_token). The start lock is taken BEFORE this client's lock and never waited for while
+            # holding it: a thread inside a start (holding the start lock) may need this client's lock (2026-11-25, see _replace_soon).
+            with _spawn_lock, self._lock:
                 before = self._worker_proc
+                if replacement and (self.is_closed or before is not None):
+                    return before   # closed, or a call started its own worker meanwhile: no replacement on top of it
                 self._kelo_spawning = True
                 try:
-                    if kelo_alive_now(self, model, effort):
-                        proc = super()._get_or_spawn_worker(model, effort)   # the live worker: no new start
-                    else:
-                        with _spawn_lock:   # one agy start at a time (see guard_token)
-                            guard_token()
-                            proc = super()._get_or_spawn_worker(model, effort)
-                            if proc is not before:
-                                time.sleep(SPAWN_GAP_SECONDS)   # its own token refresh happens now; the next start waits
-                            guard_token()
+                    guard_token()
+                    proc = super()._get_or_spawn_worker(model, effort)   # a worker another thread started meanwhile is used as it is
+                    if proc is not before:
+                        time.sleep(SPAWN_GAP_SECONDS)   # its own token refresh happens now; the next start waits
+                    guard_token()
                 finally:
                     self._kelo_spawning = False
                 if proc is not before:
@@ -346,10 +349,7 @@ def client_class() -> type:
             model, effort, had = self._worker_model, self._worker_effort, self._worker_proc is not None
             super()._terminate_worker_locked()
             if had and not self.is_closed and not self._kelo_spawning and warm_enabled():
-                try:
-                    self._get_or_spawn_worker(model or "", effort)
-                except Exception as e:  # noqa: BLE001 - the next call spawns one itself
-                    log.warning("agy: could not start the replacement worker (%s)", type(e).__name__)
+                _replace_soon(self, model or "", effort)
 
         def kelo_alive(self, model: str | None, effort: str | None) -> bool:
             """A live worker that the next call with this model would use as it is."""
@@ -521,6 +521,19 @@ class AgyPool:
 
 def _is_conversation(client: Any) -> bool:
     return getattr(client, "kelo_purpose", "") in CONVERSATION_PURPOSES
+
+
+def _replace_soon(client: Any, model: str, effort: str | None) -> None:
+    """Start a client's replacement worker off the caller's thread. The caller holds the client's lock and can be anything that
+    ended the worker: a call, a close, or the garbage collector finishing a stream nobody closed, on whatever thread it runs. On
+    2026-11-25 that thread was inside another agy start, holding _spawn_lock; starting the replacement right there waited for that
+    lock forever, the stuck start kept its client's lock, and the event loop then waited for that lock (the sidecar stopped answering)."""
+    def start() -> None:
+        try:
+            client._get_or_spawn_worker(model, effort, replacement=True)
+        except Exception as e:  # noqa: BLE001 - the next call spawns one itself
+            log.warning("agy: could not start the replacement worker (%s)", type(e).__name__)
+    threading.Thread(target=start, daemon=True, name="agy-replace").start()
 
 
 def _close_soon(client: Any) -> None:

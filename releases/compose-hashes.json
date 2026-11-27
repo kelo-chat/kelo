@@ -1,0 +1,7 @@
+{
+ "ccb8d7be744f6120f7958f0480f32be6efad31fe2654ebc765e788e7a956c30f": "kelo-server release-0.10.1 (level 2)",
+ "a12b2b135aed17057121e6fda3317966802a27cd290f3d5927af5490b7710279": "kelo-server release-0.10.2 (level 2)",
+ "9f6bdda18efd10501eb79658c5025591aa919076c30e1ac9c9c267df40c9408c": "windows-server-msi 0.10.2 and mac-server-bundle 0.10.4 (level 2)",
+ "dd4683e4dd04e40f35a3a4e12964771a23509edf59a896f4d27b2d35a8474d2f": "kelo-server release-0.10.6 and release-0.10.7 (level 3)",
+ "c65898a6a8329d9ecf1e968bfa7bd9064f02444bb547f480367d29f5d897b63a": "kelo-server release-0.10.8 and 0.10.9 (level 3)"
+}

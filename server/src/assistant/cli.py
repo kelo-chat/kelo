@@ -55,17 +55,6 @@ def choose_browser(
 
 
 CLIS = ("claude", "agy")
-CLI_LABELS = {"claude": "Claude Code (Claude Pro/Max subscription)", "agy": "agy (Google Antigravity)"}
-
-
-def choose_clis(ask: Callable[[str], str] = input, out: Callable[[str], None] = print) -> list[str]:
-    """Which subscription CLIs get their own container. Each is optional; any mix is fine."""
-    out("Subscription CLIs (each runs in its own container; log in once after starting):")
-    chosen = []
-    for name in CLIS:
-        if ask(f"  Install {CLI_LABELS[name]}? [y/N]: ").strip().lower() in ("y", "yes"):
-            chosen.append(name)
-    return chosen
 
 
 def read_env(path: Path, key: str) -> str:
@@ -76,9 +65,14 @@ def read_env(path: Path, key: str) -> str:
     return ""
 
 
+def runner_token_missing(path: Path) -> bool:
+    """True when the copy's env file has no CLI_RUNNER_TOKEN: the first sidecar start then makes one and restarts the server."""
+    return len(read_env(path, "CLI_RUNNER_TOKEN")) < 16
+
+
 def ensure_runner_token(path: Path) -> bool:
     """CLI_RUNNER_TOKEN: shared secret between the server and the CLI containers. Created once, never rotated."""
-    if len(read_env(path, "CLI_RUNNER_TOKEN")) >= 16:
+    if not runner_token_missing(path):
         return False
     write_env(path, {"CLI_RUNNER_TOKEN": secrets.token_urlsafe(32)})
     return True
@@ -172,18 +166,12 @@ def setup(
     ask: Callable[[str], str] = input,
     out: Callable[[str], None] = print,
     interactive: bool = True,
-    clis: list[str] | None = None,
     resources: str | None = None,
     run: Callable[..., Any] | None = None,
 ) -> str:
     asked_browser = browser is None
     if browser is None:
         browser = choose_browser(ask, out) if interactive else "chromium"
-    if clis is None and asked_browser and interactive:
-        clis = choose_clis(ask, out)  # first-run questions only; a plain rerun keeps what is already in .env
-    unknown = [c for c in clis or [] if c not in CLIS]
-    if unknown:
-        raise SystemExit(f"unknown CLI {unknown[0]!r}; choose from {', '.join(CLIS)}")
     if browser not in BROWSERS:
         raise SystemExit(f"unknown browser {browser!r}; choose from {', '.join(BROWSERS)}")
     write_env(env_file, {"BROWSER": browser})
@@ -196,20 +184,11 @@ def setup(
         out(f"Created CLI_RUNNER_TOKEN in {env_file} (shared secret between the server and the CLI containers).")
     if ensure_keyring_token(env_file):
         out(f"Created KEYRING_TOKEN in {env_file} (shared secret between the server and the key container).")
-    if clis is not None:   # the chosen CLI containers; other profiles (updater, kelo, cloudflare...) stay as they are
-        keep = [p for p in read_env(env_file, "COMPOSE_PROFILES").split(",") if p and p not in CLIS]
-        write_env(env_file, {"COMPOSE_PROFILES": ",".join([*keep, *clis])})
-        out(f"Saved COMPOSE_PROFILES={','.join(clis)} to {env_file}" if clis else "No subscription CLI containers selected.")
     _choose_resources(env_file, resources, asked=asked_browser and interactive, ask=ask, out=out, run=run)
-    logins = [f"    docker compose exec -it {name}-cli {name}" for name in read_env(env_file, "COMPOSE_PROFILES").split(",") if name in CLIS]
     out("Add model keys in the app (Settings), or put one in .env (e.g. OPENROUTER_API_KEY=...).")
     out("")
     out("Next, start it:")
     out("    docker compose up -d --build")
-    if logins:
-        out("Then log in once to each subscription CLI:")
-        for line in logins:
-            out(line)
     return browser
 
 
@@ -245,17 +224,23 @@ def _create_ui(args: argparse.Namespace) -> Any:
     return RichUI(detect_lang())
 
 
+GONE_COMMANDS = ("`enable oauth`, `disable oauth` and `setup --cli` are gone: subscription models are always listed. Download Claude or "
+                 "Antigravity in the app (My -> Model), or on this computer: kelo instance cli <copy> download claude|agy")
+
+
 def main(argv: list[str] | None = None, out: Callable[[str], None] = print) -> int:
-    if (sys.argv[1:] if argv is None else argv)[:1] == ["nest"]:   # Kelo Nest's publisher and operator commands (nest_cli.py)
+    args_in = sys.argv[1:] if argv is None else argv
+    if args_in[:1] == ["nest"]:   # Kelo Nest's publisher and operator commands (nest_cli.py)
         from .nest_cli import main as nest_main
-        return nest_main((sys.argv[1:] if argv is None else argv)[1:])
+        return nest_main(args_in[1:])
+    if args_in[:1] in (["enable"], ["disable"]) or (args_in[:1] == ["setup"] and any(a.startswith("--cli") for a in args_in)):
+        out(GONE_COMMANDS)   # the old commands say in one line what replaced them (not argparse's "invalid choice")
+        return 2
     parser = argparse.ArgumentParser(prog="assistant")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("setup", help="first-run configuration")
     p.add_argument("--browser", choices=BROWSERS, help="skip the question")
     p.add_argument("--env-file", type=Path, default=None, help="the settings file (default: .env here)")
-    p.add_argument("--cli", action="append", choices=CLIS, dest="clis",
-                   help="subscription CLI to run in a container (repeatable); skips the question")
     p.add_argument("--profile", choices=("recommended", "minimum", "unlimited"),
                    help="how much Kelo may use: recommended (RAM 4 GB, CPU 4, disk 20 GB), minimum (RAM 2 GB, CPU 2, disk 10 GB) "
                         "or unlimited (no limit); asked on the first run when not given")
@@ -287,7 +272,7 @@ def main(argv: list[str] | None = None, out: Callable[[str], None] = print) -> i
     u.add_argument("--timeout", type=float, default=180, help="seconds the restarted copy has to pass the health check (default 180)")
     u.add_argument("--yes", action="store_true", help="when work is running on the copy, show it and update anyway instead of asking")
     u.add_argument("--env-file", type=Path, default=Path(".env"))
-    rb = sub.add_parser("rollback", help="go back to the images (and, if the database changed, the data) from before the last update, or an earlier one with --to")
+    rb = sub.add_parser("rollback", help="go back to the previous version: its images and the setup file (compose.yml) they ran with (and, if the database changed, the data); an earlier one with --to")
     rb.add_argument("name", nargs="?", help="which extra copy (default: the main one)")
     rb.add_argument("--to", metavar="POINT", help="an earlier rollback point instead of the newest (its id, as `assistant backups` shows it)")
     rb.add_argument("--yes", action="store_true", help="do not ask for confirmation")
@@ -301,7 +286,7 @@ def main(argv: list[str] | None = None, out: Callable[[str], None] = print) -> i
                          "copy's settings, and older sets are removed at once")
     bk.add_argument("--env-file", type=Path, default=Path(".env"))
     inst = sub.add_parser("instance", help="more copies of the assistant on this computer, each with its own data, keys and phones")
-    isub = inst.add_subparsers(dest="icmd", required=True, metavar="{create,start,stop,delete,token,list,update,routes,site-only}")
+    isub = inst.add_subparsers(dest="icmd", required=True, metavar="{create,start,stop,delete,token,list,update,routes,site-only,cli}")
     c = isub.add_parser("create", help="make a new copy (own port, token, data and API keys) and start it")
     c.add_argument("name")
     c.add_argument("--no-browser", action="store_true", help="skip the browser container (it is the heavy part of a copy)")
@@ -323,6 +308,12 @@ def main(argv: list[str] | None = None, out: Callable[[str], None] = print) -> i
     so = isub.add_parser("site-only", help="on: the copy only serves kelo.chat and the operator's services (no assistant); off: back to a whole copy")
     so.add_argument("name")
     so.add_argument("state", choices=["on", "off"])
+    ci = isub.add_parser("cli", help="download or delete subscription CLIs (Claude, agy) for a copy")
+    ci.add_argument("name")
+    ci.add_argument("action", choices=["download", "remove"])
+    ci.add_argument("cli", choices=CLIS)
+    ci.add_argument("--with-login", action="store_true", help="also delete the sign-in data volume on remove")
+    ci.add_argument("--yes", action="store_true", help="do not ask for confirmation on remove")
     isub.add_parser("list", help="every copy, its address and whether it runs")
     op = sub.add_parser("operator", help="link the main copy to a site copy (kelo.chat) that holds the operator's lists and sends them on")
     osub = op.add_subparsers(dest="ocmd", required=True, metavar="{link,unlink,status}")
@@ -403,13 +394,6 @@ def main(argv: list[str] | None = None, out: Callable[[str], None] = print) -> i
     r = isub.add_parser("routes", help="print the front-door config that sends <name>.<domain> to each copy")
     r.add_argument("--domain", required=True)
     r.add_argument("--format", choices=("cloudflared", "caddy"), default="cloudflared")
-    for verb, text in (("enable", "turn an optional feature on"), ("disable", "turn an optional feature off")):
-        fp = sub.add_parser(verb, help=text)
-        fp.add_argument("feature", choices=("oauth",),
-                        help="oauth: sign in to a model with a subscription account (Claude, Antigravity, ChatGPT/Codex, Qwen, MiniMax) "
-                             "instead of an API key. Unofficial, so off by default")
-        fp.add_argument("--instance", help="which extra copy (default: the main one)")
-        fp.add_argument("--no-restart", action="store_true", help="save only; apply the next time the copy is started")
     st = sub.add_parser("status", help="each copy: running or not, its address and its optional features")
     st.add_argument("--instance", help="only this extra copy")
     upd = sub.add_parser("updater", help="updates from the app: the updater container (main copy only)")
@@ -530,7 +514,7 @@ def main(argv: list[str] | None = None, out: Callable[[str], None] = print) -> i
     if args.cmd in ("update", "rollback", "backups") or (args.cmd == "instance" and args.icmd == "update"):
         from .updates import run_command as run_update
         return run_update(args)
-    if args.cmd in ("instance", "connect", "phone", "e2e", "keyguard", "limits", "enable", "disable", "status", "operator"):
+    if args.cmd in ("instance", "connect", "phone", "e2e", "keyguard", "limits", "status", "operator"):
         from .manage import run_command
         return run_command(args, ui=_create_ui(args))
 
@@ -553,13 +537,13 @@ def main(argv: list[str] | None = None, out: Callable[[str], None] = print) -> i
             p.error("--web-port must be 0 to 65535")
         if args.web:
             from .setup_web import run_web
-            return run_web(args.env_file, start=not args.no_start, browser=args.browser, clis=args.clis, profile=args.profile,
+            return run_web(args.env_file, start=not args.no_start, browser=args.browser, profile=args.profile,
                            release=args.from_release, open_browser=not args.no_open, page_file=args.page_file, port=args.web_port)
         if interactive and not args.plain:
             from . import wizard
-            return wizard.run(args.env_file, start=not args.no_start, browser=args.browser, clis=args.clis, profile=args.profile,
+            return wizard.run(args.env_file, start=not args.no_start, browser=args.browser, profile=args.profile,
                               release=args.from_release)
-        setup(args.env_file, args.browser, interactive=interactive, clis=args.clis, resources=args.profile)
+        setup(args.env_file, args.browser, interactive=interactive, resources=args.profile)
     return 0
 
 

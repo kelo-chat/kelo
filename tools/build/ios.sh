@@ -80,6 +80,7 @@ generate_project() {
 check_generated() {
   step "iPhone version file up to date (gen_version.py --check)" 60 "$LOGS/ios-version-check.log" python3 "$IOS/tools/gen_version.py" --check
   step "iPhone strings up to date (gen_strings.py --check)" 300 "$LOGS/ios-strings-check.log" python3 "$IOS/tools/gen_strings.py" --check
+  step "iPhone API models up to date (gen_models.py --check)" 60 "$LOGS/ios-models-check.log" python3 "$IOS/tools/gen_models.py" --check
 }
 
 # ------------------------------------------------------------------------------------------------------------------------- sim

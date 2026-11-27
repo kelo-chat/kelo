@@ -132,17 +132,21 @@ async def test_the_assistant_lists_reads_and_sends_with_approval(tmp_path):
     assert "--- message uid 1 ---" in both and "--- message uid 2 ---" in both and "내일 10시에 봬요." in both and "청구서" in both
     assert "uids" in tools["email_read"].parameters["properties"] and "several" in tools["email_read"].description
     detail = await tools["email_send"].describe({"to": ["kim@example.com"], "subject": "Re: 회의 일정"})
-    assert "kim@example.com" in detail and "회의 일정" in detail and detail.startswith("To: ")
+    assert "kim@example.com" in detail and "회의 일정" in detail and detail.startswith("From: ") and detail.split(" · ")[1] == "To: kim@example.com"
     tok = i18n.use("ko")
     try:
-        assert (await tools["email_send"].describe({"to": ["kim@example.com"], "subject": "x"})) == "받는 사람: kim@example.com · 제목: x"
+        assert (await tools["email_send"].describe({"to": ["kim@example.com"], "subject": "x"})) == f"보낸 사람: {ADDRESS} · 받는 사람: kim@example.com · 제목: x"
     finally:
         i18n.reset(tok)
-    sent = await tools["email_send"].handler({"to": ["kim@example.com"], "subject": "Re: 회의 일정", "body": "네, 내일 봬요.", "reply_to_uid": "1"})
+    args = {"to": ["kim@example.com"], "subject": "Re: 회의 일정", "body": "네, 내일 봬요.", "reply_to_uid": "1"}
+    assert tools["email_send"].validate(args) is None      # the loop checks (and pins the sending mailbox) before the send
+    sent = await tools["email_send"].handler(args)
     assert sent == "sent to kim@example.com"
     m = fake.sent[0]
     assert m["From"] == ADDRESS and m["To"] == "kim@example.com" and m["In-Reply-To"] == "<m1@example.com>" and "내일 봬요" in m.get_content()
-    assert (await tools["email_send"].handler({"to": ["a@b.c, evil"], "subject": "x", "body": "y"})).startswith("error:")
+    bad = {"to": ["a@b.c, evil"], "subject": "x", "body": "y"}
+    assert tools["email_send"].validate(bad) is None
+    assert (await tools["email_send"].handler(bad)).startswith("error:")
     assert any(r["action"] == "used" and "sent to 1" in r["detail"] for r in st.vault_log(20))
 
 

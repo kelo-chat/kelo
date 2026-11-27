@@ -280,4 +280,4 @@ def phone_calendar_tools(cals: PhoneCalendars, timezone_name: Callable[[], str |
                                                    "query": {"type": "array", "items": {"type": "string"},
                                                              "description": "words to look for; an event whose title, place, notes or calendar "
                                                                             "contains any one of them is shown (any case)"}}},
-                 phone_calendar_events, read_only=True, untrusted=True, source="calendar", trail="calendar")]
+                 phone_calendar_events, read_only=True, untrusted=True, source="calendar", trail="calendar", fetches=True)]

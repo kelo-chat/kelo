@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -123,13 +124,28 @@ def pull_release(m: Instances, version: str | None = None) -> str:
     return r.version
 
 
+def _state(m: Instances) -> dict[str, Any]:
+    try:
+        return json.loads((m.dir / ".updater" / "state.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _running_cli_jobs(state: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    jobs = (state.get("cli_jobs") or {}).get(MAIN) or {}
+    return [(cli, job) for cli, job in jobs.items() if job.get("state") in ("downloading", "removing")]
+
+
 def off(m: Instances) -> int:
     inst = m.load(MAIN)
     profiles = _profiles(inst.env)
     if PROFILE in profiles:
         write_env(inst.env, {"COMPOSE_PROFILES": ",".join(p for p in profiles if p != PROFILE)})
+    running = _running_cli_jobs(_state(m))
     m.run(m.compose(inst, "--profile", PROFILE, "rm", "-s", "-f", "updater"), cwd=m.root, capture_output=True, text=True)
     m.out("The updater is off (its container is removed; `assistant updater setup` brings it back). `assistant update` still works.")
+    for cli, _job in running:
+        m.out(f"A {cli} sidecar download that was running is stopped with it; the app shows it as failed.")
     return 0
 
 
@@ -143,10 +159,7 @@ def status(m: Instances) -> int:
     m.out(f"updater: {'on' if on else 'off'}" + ("" if on else "  (assistant updater setup)"))
     m.out(f"images: {'signed release ' + str(now['version']) if now['mode'] == 'registry' else 'built here from the source files'}"
           + ("" if now["mode"] == "registry" else "  (update with: assistant update)"))
-    try:
-        state: dict[str, Any] = json.loads((m.dir / ".updater" / "state.json").read_text())
-    except (OSError, ValueError):
-        state = {}
+    state = _state(m)
     latest = (state.get("latest") or {}).get("version")
     if latest:
         m.out(f"newest release: {latest}")
@@ -154,6 +167,11 @@ def status(m: Instances) -> int:
     if job:
         m.out(f"last job: {job.get('action')} {job.get('from') or '?'} -> {job.get('to') or '?'}: {job.get('state')}"
               + (f" ({job['error']})" if job.get("error") else ""))
+    for cli, cjob in _running_cli_jobs(state):
+        started = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(cjob.get("started_at") or 0)))
+        m.out(f"CLI job: {cli} {cjob.get('state')}, step {cjob.get('step') or '?'}, started {started} "
+              f"(cancel it in the app, or `kelo updater off`)"
+              + ("; do not turn the updater off while the step is restarting the server" if cjob.get("step") == "restarting" else ""))
     m.out(f"nightly auto-update default: {'on' if read_env(inst.env, 'KELO_AUTO_UPDATE') == '1' else 'off'} (the app's switch wins)")
     return 0
 

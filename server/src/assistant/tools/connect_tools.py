@@ -515,7 +515,7 @@ def connect_tools(store: Store, home: Home | None = None, fetcher: Fetcher = fet
              "give url as a path such as /api/states.",
              {"type": "object", "properties": {"name": name_prop, "url": url_prop,
                                                            "headers": {"type": "object"}}, "required": ["name", "url"]},
-             connector_get, untrusted=True, source="connector", read_only=True, own_data=own_device, trail="connector"),
+             connector_get, untrusted=True, source="connector", read_only=True, own_data=own_device, trail="connector", fetches=True),
         Tool("connector_download", "Save a picture or file from a connected service (GET) into the user's library, for example a camera "
              "snapshot, a photo or a PDF. Then show or share it with the library's file tools.",
              {"type": "object", "properties": {"name": name_prop, "url": url_prop, "save_as": {"type": "string", "description": "file name"},

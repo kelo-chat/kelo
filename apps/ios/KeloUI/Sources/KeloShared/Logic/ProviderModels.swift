@@ -63,6 +63,8 @@ public struct ModelProvider: Codable, Equatable, Sendable, Identifiable {
     /// Where chats go with this provider (the company), or nil for the owner's own network (`AiConsent`)
     public var company: String?
     public var adminKey = AdminKeyInfo()
+    /// Claude / Antigravity on the server; nil for every other provider and on older servers.
+    public var download: CliDownload?
 
     public var id: String { name }
 
@@ -93,6 +95,7 @@ public struct ModelProvider: Codable, Equatable, Sendable, Identifiable {
         consentVersion = j.int("consent_version"); signedIn = j.optBool("signed_in"); account = j.optStr("account")
         signin = j.bool("signin"); company = j.optStr("company")
         adminKey = j.decode("admin_key") ?? AdminKeyInfo()
+        download = j.decode("download")
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -120,6 +123,7 @@ public struct ModelProvider: Codable, Equatable, Sendable, Identifiable {
         try c.encode(signin, forKey: AnyKey("signin"))
         try c.encodeIfPresent(company, forKey: AnyKey("company"))
         try c.encode(adminKey, forKey: AnyKey("admin_key"))
+        try c.encodeIfPresent(download, forKey: AnyKey("download"))
     }
 }
 

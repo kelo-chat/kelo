@@ -59,6 +59,20 @@ private func msg(_ key: String, mine: Bool, _ text: String, id: Int64? = nil) ->
         #expect(ChatReducer.settleCard(items, vault[0].key, .done).contains { if case .vault(let v) = $0 { return v.state == .done } else { return false } })
     }
 
+    @Test func aCardAskedToAddAnotherAccountOpensInThatModeAlthoughOneIsConnected() {
+        let k = keys()
+        var items: [ChatItem] = []
+        items = ChatReducer.apply(items, .toolStarted(.init(id: "c", name: "connect_service", arguments: ["service": "outlook_mail"])), newKey: k)
+        items = ChatReducer.apply(items, .toolResult(.init(id: "c", name: "connect_service", output: "shown", isError: false, approved: nil,
+                                                           facts: ["add_account": .bool(true)])), newKey: k)
+        let add = items.compactMap { if case .connect(let c) = $0 { return c } else { return nil } }
+        #expect(add.last?.service == "outlook_mail" && add.last?.addAccount == true)
+        items = ChatReducer.apply(items, .toolStarted(.init(id: "d", name: "connect_service", arguments: ["service": "outlook_mail"])), newKey: k)
+        items = ChatReducer.apply(items, .toolResult(.init(id: "d", name: "connect_service", output: "shown", isError: false, approved: nil)), newKey: k)
+        let plain = items.compactMap { if case .connect(let c) = $0 { return c } else { return nil } }
+        #expect(plain.last?.addAccount == false)
+    }
+
     @Test func approvalsAnsweredHereElsewhereOrNever() {
         let k = keys()
         let ask = TurnEvent.approvalRequest(.init(approvalId: "a1", name: "gmail_send", label: "Sending mail", canRememberSchedule: true,

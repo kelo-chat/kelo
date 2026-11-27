@@ -216,8 +216,13 @@ public enum SkillRules {
         return t.split(separator: "\n", omittingEmptySubsequences: false).map { $0.hasSuffix("\r") ? String($0.dropLast()) : String($0) }
     }
 
-    /// Whether "Save as skill" shows on a finished chat task or background job: only when it ended well.
-    public static func canSave(_ status: String) -> Bool { status == "done" }
+    /// Whether "Save as skill" shows on a finished chat task or background job: only when it ended well and Kelo judged it worth
+    /// keeping as a skill (owner 2026-11-25). `reusable` nil = Kelo does not know (a server from before that judgment, or no
+    /// verdict: no model, the run's steps were not kept, the one try failed): shown as before.
+    public static func canSave(_ status: String, reusable: Bool? = nil) -> Bool { status == "done" && reusable != false }
+
+    /// Whether a finished run's page reads it again: the server is still judging whether it is worth a skill.
+    public static func awaitsJudgment(_ status: String, pending: Bool) -> Bool { status == "done" && pending }
 
     /// Whether a draft from this task or job is being written now. A job's draft (worker id set) shows on the job's page only.
     public static func drafting(_ p: SkillProposals?, taskId: Int64? = nil, workerId: String? = nil) -> Bool {

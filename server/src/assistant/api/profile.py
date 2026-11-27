@@ -10,6 +10,7 @@ from .. import i18n
 from ..effort import ORDER as EFFORT_ORDER
 from ..providers import get_provider
 from ..providers.registry import REMOVED_PROVIDERS
+from ..providers.cli_manage import AGY, CLAUDE
 from fastapi import APIRouter
 from .context import AppContext
 from .about import SERVER_HEADER, server_update_for
@@ -112,10 +113,15 @@ def router(ctx: AppContext) -> APIRouter:
             chosen = (fields.get(key) or "").strip()
             real = unofficial_name(chosen) if chosen else None
             if real and chosen != cur.get(key) and not unofficial_shown(real):
-                raise HTTPException(403, f"unofficial_disabled:{real}: signing in with a subscription account is turned off on this server. "
-                                         "The owner can turn it on with `assistant enable oauth`.")
+                raise HTTPException(403, f"unofficial_disabled:{real}: subscription models are not offered on this server")
+            cd = getattr(ctx, "cli_downloads", None)
+            why = await cd.choose_refusal(real) if real in (CLAUDE, AGY) and chosen != cur.get(key) and cd is not None else None
+            if why and not why[1]:   # cannot be had or checked on this copy: refused before the consent, as start() (review 4, 7)
+                raise HTTPException(409, why[0])
             if real and chosen != cur.get(key) and consent_of(real) is None:
                 raise HTTPException(428, f"consent_required:{real}")   # the app shows the notice, records consent, then retries
+            if why:   # not downloaded yet: the released apps show this detail as it is; nothing is saved
+                raise HTTPException(409, why[0])
         if "provider" in fields or "fallback_provider" in fields:
             cur = store.profile()
             main = (fields.get("provider", cur["provider"]) or settings.provider).strip()   # empty = the server's default provider

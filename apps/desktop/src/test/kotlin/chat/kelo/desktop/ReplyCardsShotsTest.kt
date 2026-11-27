@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
@@ -33,7 +32,7 @@ import java.io.File
  * A tap on a card sends the option like its button does. Screenshots: $KELO_SHOTS or build/parity as reply-cards-*.png.
  */
 class ReplyCardsShotsTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = timedComposeRule()
     @get:Rule val tmp = TemporaryFolder()
     private val ko = Words.of("ko")
 

@@ -329,16 +329,16 @@ async def test_the_review_card_is_a_payment_card_and_asks_even_with_a_remembered
     from assistant.activity import NEVER_REMEMBER
     assert "checkout_review" in NEVER_REMEMBER and "checkout_submit" in NEVER_REMEMBER
     tool = {t.name: t for t in purchase_tools(session)}["checkout_review"]
-    assert tool.requires_approval and (tool.auto_approve is None or tool.auto_approve({**ORDER, "status": "ready"}) is False)
-    assert tool.auto_approve({**ORDER, "status": "draft"}) is True      # only a draft asks nobody
+    assert tool.requires_approval and (tool.auto_approve is None or await tool.auto_approve({**ORDER, "status": "ready"}) is False)
+    assert await tool.auto_approve({**ORDER, "status": "draft"}) is True      # only a draft asks nobody
 
 
 async def test_a_review_needs_the_total_on_the_page_and_a_control_to_press(ctx):
     session, _ = await on(ctx, "https://shop.example.com/co")
     out = await results(run(session, [call("checkout_review", {**ORDER, "total": 99999}), END], [True])[0])
     assert "shows no total of 99999" in out[0].output
-    plain, _ = await on(ctx, "https://shop.example.com/plain")
-    out = await results(run(plain, [call("checkout_review", {**ORDER, "total": 0, "status": "ready"}), END], [True])[0])
+    plain, _ = await on(ctx, "https://shop.example.com/search")   # 24,000 in its text, no pay control by structure
+    out = await results(run(plain, [call("checkout_review", {**ORDER, "status": "ready"}), END], [True])[0])
     assert "No pay control was found" in out[0].output
     bad = await results(run(session, [call("checkout_review", {**ORDER, "currency": "$"}), END], [])[0])
     assert "currency is required" in bad[0].output
@@ -386,9 +386,9 @@ async def test_the_standing_rules_of_the_owner_skip_the_card_but_not_the_page_ch
     held = await tool.hold({**args, "total": 99999})
     assert "shows no total" in held                              # the page is read first
     assert await tool.hold(args) is None
-    assert tool.auto_approve(args) is False                      # a first payment on a site asks, as before
+    assert await tool.auto_approve(args) is False                # a first payment on a site asks, as before
     wallet.record("approved", card, "shop.example.com", "Blue mug", 12000, "KRW")
-    assert tool.auto_approve(args) is True                       # the auto-pay rule covers a site paid at before, within its limits
+    assert await tool.auto_approve(args) is True                 # the auto-pay rule covers a site paid at before, within its limits
 
 
 # ---------------------------------------------------------------- the safety net: a submit control without checkout structure
