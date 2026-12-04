@@ -72,7 +72,14 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # cosign 3 (this installer's default, v3.1.5) signs in the new Sigstore bundle format and writes no legacy `sha256-<digest>.sig`
+      # tag; every installed updater verifies with cosign 2 (docker/updater.Dockerfile) and needs that tag. So the installer stays at
+      # v4 but installs cosign 2, whose `cosign sign` writes the legacy tag (--new-bundle-format defaults to false).
+      # source: the installer's action.yml at this commit accepts any cosign-release >= v2.0.0 ("Please use cosign v2.6.0 or later");
+      # v2.6.6 is the newest v2 release (2026-12-03): https://github.com/sigstore/cosign/releases/tag/v2.6.6
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: 'v2.6.6'
 
       - name: Build and push (linux/amd64 + linux/arm64)
         id: build
@@ -107,6 +114,10 @@ jobs:
           cosign verify "$REGISTRY/${{ matrix.name }}@$DIGEST" \
             --certificate-identity-regexp '^https://github\.com/kelo-chat/kelo/\.github/workflows/release-images\.yml@refs/tags/v' \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          # the legacy signature tag the installed updaters check must exist in ghcr; fail the run if a cosign change ever stops writing it
+          LEGACY_TAG="${DIGEST/:/-}.sig"
+          docker buildx imagetools inspect "$REGISTRY/${{ matrix.name }}:$LEGACY_TAG" > /dev/null \
+            || { echo "::error::missing legacy signature tag $REGISTRY/${{ matrix.name }}:$LEGACY_TAG (installed updaters verify with cosign 2 and need it)"; exit 1; }
           mkdir -p digests && printf '%s\n' "$DIGEST" > "digests/${{ matrix.name }}"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -142,3 +142,43 @@ def test_every_dockerfile_base_image_has_a_digest() -> None:
         assert external_count > 0, f"{rel} matched no external FROM lines"
 
     assert not bad, "Dockerfile base images missing sha256 digest:\n" + "\n".join(bad)
+
+
+INSTALLER_RE = re.compile(r"^\s*-?\s*uses:\s*sigstore/cosign-installer@\S+\s*#\s*v(\d+)")
+UPDATER_COSIGN_RE = re.compile(r"^\s*ARG\s+COSIGN=\S*/cosign:v(\d+)\.")
+COSIGN_RELEASE_RE = re.compile(r"""^\s*cosign-release:\s*['"]?v(\d+)\.\d+\.\d+['"]?\s*(#.*)?$""")
+
+
+def test_release_images_signs_with_the_cosign_major_the_updater_verifies_with() -> None:
+    """cosign 3 signs in the new bundle format and writes no legacy `sha256-<digest>.sig` tag, which the updater's cosign 2 needs.
+
+    The installer's own default follows its major (v4 installs cosign 3), so the step must name `cosign-release:` itself.
+    """
+    updater = (ROOT / "docker" / "updater.Dockerfile").read_text(encoding="utf-8").splitlines()
+    updater_majors = [int(m.group(1)) for line in updater if (m := UPDATER_COSIGN_RE.match(line))]
+    assert len(updater_majors) == 1, "expected one `ARG COSIGN=...cosign:vX.Y.Z` in docker/updater.Dockerfile"
+
+    lines = (ROOT / ".github" / "workflows" / "release-images.yml").read_text(encoding="utf-8").splitlines()
+    installers = [i for i, line in enumerate(lines) if INSTALLER_RE.match(line)]
+    assert len(installers) == 1, "expected one sigstore/cosign-installer step in release-images.yml"
+    start = installers[0]
+    installer_major = int(INSTALLER_RE.match(lines[start]).group(1))
+    indent = len(lines[start]) - len(lines[start].lstrip())
+    release_major = None
+    for line in lines[start + 1:]:
+        if line.strip() and len(line) - len(line.lstrip()) <= indent:
+            break   # the next step
+        if m := COSIGN_RELEASE_RE.match(line):
+            release_major = int(m.group(1))
+    # no input = the installer's default, which is cosign `installer major - 1` (v4 -> cosign 3)
+    effective = release_major if release_major is not None else installer_major - 1
+    assert effective == updater_majors[0], (
+        f"release-images.yml signs with cosign {effective} but the updater verifies with cosign {updater_majors[0]}; "
+        "set `with: cosign-release: 'v<updater major>.x.y'` on the cosign-installer step"
+    )
+
+
+def test_release_images_fails_when_the_legacy_signature_tag_is_missing() -> None:
+    text = (ROOT / ".github" / "workflows" / "release-images.yml").read_text(encoding="utf-8")
+    assert 'LEGACY_TAG="${DIGEST/:/-}.sig"' in text
+    assert 'imagetools inspect "$REGISTRY/${{ matrix.name }}:$LEGACY_TAG"' in text

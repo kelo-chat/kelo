@@ -9,7 +9,10 @@ build's version and date, and copy the app lines into the Play release notes (en
 
 ## Unreleased
 
+## 0.11.1 (build 27, 2026-12-04)
+
 ### Changed
+- Server images are signed again in the format every installed updater checks (0.11.0's images could not be verified by an installed server); the release now fails if that signature is missing. The server code is the same as 0.11.0.
 - Background work: a summary, briefing note, journal entry, nightly review, memory update or reminder that the AI model's reply cut short (length limit or a dropped connection) is no longer saved or sent as if it were whole; the earlier conversation stays, the briefing says a part is missing, and it is tried again later.
 - iPhone: a notification is no longer shown twice when two checks overlap.
 
