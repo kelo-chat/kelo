@@ -89,6 +89,8 @@
     <string name="chat_error_step_limit">توقف بعد بلوغ حد الخطوات.</string>
     <string name="chat_error_pick_model">لم يتم اختيار نموذج ذكاء اصطناعي بعد. اضغط زر النموذج أسفل مربع الرسالة واختر واحدًا ثم أرسل مرة أخرى.</string>
     <string name="chat_error_network">انقطع الاتصال (خطأ في الشبكة). ربما انطفأت الشاشة أو ضعفت الإشارة للحظة. أرسلها مرة أخرى من فضلك.</string>
+    <string name="chat_error_maybe_sent">تعذّر التأكد من وصول الرسالة إلى خادم Kelo. ربما تكون قد وصلت بالفعل، لذلك لم تُرسل مرة أخرى.</string>
+    <string name="chat_error_stored_no_reply">وصلت رسالتك إلى Kelo، لكن تعذّر بدء الرد. اضغط «حاول مرة أخرى».</string>
     <string name="chat_approval_deny">رفض</string>
     <string name="chat_approval_allow">سماح</string>
     <string name="chat_model_none">اختر نموذجًا</string>
@@ -230,6 +232,7 @@
     <string name="key_note_checked">يجرّبه Kelo مرة أولًا ولا يحفظه إلا إذا نجح. تُخزَّن القيمة مشفّرة ومخفية عن الوكيل.</string>
     <string name="key_note_unchecked">هذه الخدمة تحتسب رسومًا حتى على طلبات التجربة، لذا ستعرف إن كان صحيحًا عند أول استخدام. تُخزَّن القيمة مشفّرة ومخفية عن الوكيل.</string>
     <string name="key_file_failed">تعذّرت قراءة الملف.</string>
+    <string name="key_file_too_large">الملف بحجم %1$d KB، وهو أكبر من أن يكون ملف مفتاح.</string>
     <string name="browser_saved">حُفظ تسجيل الدخول في سلسلة المفاتيح · %1$s</string>
     <string name="browser_saved_default">محفوظ</string>
     <string name="browser_ask">اترك بيانات دخولك مع Kelo (اختياري)</string>

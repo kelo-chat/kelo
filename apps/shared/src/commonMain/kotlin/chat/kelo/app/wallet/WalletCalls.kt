@@ -41,11 +41,16 @@ object DeliveryRules {
     }
 }
 
+/** The payments list asks this many rows at a time (the same count as before paging). */
+const val PAYMENT_PAGE = 100 // OPEN: page size, no provable source (listed for the guard)
+
 /** The wallet endpoints (server.py WALLET API). Every request that carries a card number is sent as bytes and wiped. */
 class WalletCalls(private val api: KeloApi) {
     suspend fun info(): WalletInfo = api.get("/api/wallet")
     suspend fun limits(): WalletLimits = api.get("/api/wallet/limits")
-    suspend fun payments(limit: Int = 100): WalletPayments = api.get("/api/wallet/payments?limit=$limit")
+    /** Newest first; [beforeId] asks the rows older than it (the page after the last one shown). */
+    suspend fun payments(limit: Int = PAYMENT_PAGE, beforeId: Long? = null): WalletPayments =
+        api.get("/api/wallet/payments?limit=$limit" + (beforeId?.let { "&before_id=$it" } ?: ""))
     suspend fun notifications(): WalletNotifications = api.get("/api/wallet/notifications")
     suspend fun markSeen(upTo: Long) { api.post<JsonElement>("/api/wallet/notifications/seen", buildJsonObject { put("up_to", upTo) }) }
     suspend fun pause(paused: Boolean): PauseState = api.put("/api/wallet/pause", buildJsonObject { put("paused", paused) })

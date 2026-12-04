@@ -11,9 +11,13 @@ data class StoredMessage(
     val role: String = "",
     val content: String = "",
     @SerialName("created_at") val createdAt: Double = 0.0,
+    /** The app's id for the owner's own message (the send's client_message_id); null when none (older servers send no such field) */
+    @SerialName("client_message_id") val clientMessageId: String? = null,
     /** Answers to tap under an agent message (only while the user has not written since) */
     val replies: ReplySet? = null,
     val comparison: ComparisonCard? = null,
+    /** The trip card under an agent message (server trip_card.py): the stored bookings it tells, built by the server */
+    val trip: TripCard? = null,
     /** The emoji on a user message ([Reactions]): 👀 while Kelo works on it, then one that fits; "" none (older servers send none) */
     val reaction: String = "",
     /** On the morning briefing's message: its card (server: briefing.py); the text is the same in plain words */
@@ -221,6 +225,61 @@ data class ComparisonCard(
 
 @Serializable
 data class ComparisonOption(val name: String = "", val values: List<String> = emptyList(), val says: String = "", val recommended: Boolean = false)
+
+/** A trip card under an agent message (server trip_card.py): its legs (one per stored booking) and the one note line. */
+@Serializable
+data class TripCard(val legs: List<TripLeg> = emptyList(), val note: String = "")
+
+/**
+ * One leg. [name] is the booking's own name (the leg heading); [label] is the code-built label, shown only when [name] is empty.
+ * Times are local as written; a zone is "" when unknown. [status] is null when no flight reading is kept.
+ */
+@Serializable
+data class TripLeg(
+    val name: String = "",
+    val label: String = "",
+    val kind: String = "",
+    val flight: String = "",
+    val from: String = "",
+    val to: String = "",
+    @SerialName("from_code") val fromCode: String = "",
+    @SerialName("to_code") val toCode: String = "",
+    @SerialName("depart_local") val departLocal: String = "",
+    @SerialName("depart_zone") val departZone: String = "",
+    @SerialName("depart_zone_label") val departZoneLabel: String = "",
+    @SerialName("arrive_local") val arriveLocal: String = "",
+    @SerialName("arrive_zone") val arriveZone: String = "",
+    @SerialName("arrive_zone_label") val arriveZoneLabel: String = "",
+    @SerialName("date_only") val dateOnly: Boolean = false,
+    @SerialName("day_shift") val dayShift: Int = 0,
+    @SerialName("duration_min") val durationMin: Int? = null,
+    val reference: String = "",
+    val cancelled: Boolean = false,
+    /** A later mail says something different about this booking; not confirmed (the card says so in one line) */
+    val unconfirmed: Boolean = false,
+    val status: TripStatus? = null,
+    @SerialName("from_mail") val fromMail: TripMail? = null,
+)
+
+/** A flight's status from its last good reading: [code] scheduled|delayed|departed|landed|cancelled|diverted, "" none. */
+@Serializable
+data class TripStatus(
+    val code: String = "",
+    val gate: String = "",
+    val terminal: String = "",
+    /** "YYYY-MM-DD HH:MM" in the departure zone, or "" */
+    val time: String = "",
+    /** "actual" (left at) | "expected" | "" */
+    @SerialName("time_kind") val timeKind: String = "",
+    /** The status page's host, or "" when the reading came from another source */
+    val host: String = "",
+    /** Epoch seconds of the reading */
+    @SerialName("checked_at") val checkedAt: Double = 0.0,
+)
+
+/** The mail a booking came from: its sender as written and the mail's date (epoch seconds). */
+@Serializable
+data class TripMail(val sender: String = "", @SerialName("mail_at") val mailAt: Double = 0.0)
 
 /** An optional admin (billing) key for this provider (server balances.ADMIN): kept in the key container, used only to read spend / balance. */
 @Serializable

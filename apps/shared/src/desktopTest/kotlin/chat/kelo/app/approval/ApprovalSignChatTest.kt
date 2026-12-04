@@ -15,6 +15,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.mockwebserver.Dispatcher
@@ -24,6 +25,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -42,6 +44,7 @@ class ApprovalSignChatTest {
     private lateinit var server: MockWebServer
     private val requests = java.util.concurrent.CopyOnWriteArrayList<RecordedRequest>()
     private val bodies = Collections.synchronizedMap(mutableMapOf<RecordedRequest, String>())
+    @Volatile private var ask: String? = null
     @Volatile private var answer: MockResponse = MockResponse().setBody("""{"ok":true}""")
 
     private val paymentAsk = """{"items":[{"type":"approval_request","approval_id":"ap1","id":"c1","name":"confirm_purchase",
@@ -57,7 +60,7 @@ class ApprovalSignChatTest {
                 requests += request
                 val path = request.path.orEmpty()
                 return when {
-                    request.method == "GET" && path == "/api/approvals/pending" -> MockResponse().setBody(paymentAsk)
+                    request.method == "GET" && path == "/api/approvals/pending" -> MockResponse().setBody(ask ?: paymentAsk)
                     request.method == "POST" && path == "/api/approvals/ap1" -> answer
                     else -> MockResponse().setResponseCode(404).setBody("""{"detail":"no"}""")
                 }
@@ -168,5 +171,57 @@ class ApprovalSignChatTest {
         val error = (vm.state.value.items.single { it is ChatItem.Error } as ChatItem.Error).error
         assertEquals("This payment approval was not signed by this phone.", (error as ChatError.Message).text)
         assertTrue(vm.state.value.asks.single().open)
+    }
+
+    private val v2Ask = """{"items":[{"type":"approval_request","approval_id":"ap1","id":"c1","name":"confirm_purchase",
+        "label":"Buy","detail":"Book the ticket","site":"shop.example","can_remember":false,"asked_at":100.0,"issued_at":1789000000,"sig_v":2,
+        "lines":[{"label":"Total","value":"1,000 KRW"}],
+        "payment":{"site":"shop.example","summary":"Ticket","amount":1000,"currency":"KRW","amount_text":"1,000 KRW"},"turn_id":"tw"}]}"""
+
+    @Test fun anAllowOnACardOfferingV2SignsTheCardHashAndSaysSigV2() {
+        ask = v2Ask
+        val signer = FakeSigner(ApprovalSigned.Ok("c2ln"))
+        val vm = vm(platform(signer))
+        vm.refreshAsks(force = true)
+        until("the payment card") { vm.state.value.asks.size == 1 }
+
+        vm.answerAsk("ap1", approve = true)
+        until("the answer") { posts().isNotEmpty() }
+
+        val card = Json.parseToJsonElement(v2Ask).jsonObject["items"]!!.jsonArray[0].jsonObject
+        assertArrayEquals(ApprovalSignRules.messageV2("ap1", true, 1789000000L, ApprovalSignRules.cardHash(card)), signer.signed)
+        val body = Json.parseToJsonElement(bodies[posts().single()]!!).jsonObject
+        assertEquals("c2ln", body["sig"]!!.jsonPrimitive.content)
+        assertEquals("2", body["sig_v"]!!.jsonPrimitive.content)
+    }
+
+    private val surrogateAsk = """{"items":[{"type":"approval_request","approval_id":"ap1","id":"c1","name":"confirm_purchase",
+        "label":"Buy","detail":"d","site":"shop.example","can_remember":false,"asked_at":100.0,"issued_at":1789000000,"sig_v":2,
+        "payment":{"site":"shop\ud800.example","summary":"Ticket","amount":1000,"currency":"KRW","amount_text":"1,000 KRW"},"turn_id":"tw"}]}"""
+
+    @Test fun anAllowOnACardThatCannotBeHashedIsRefusedAndNothingIsSent() {
+        ask = surrogateAsk
+        val signer = FakeSigner(ApprovalSigned.Ok("c2ln"))
+        val vm = vm(platform(signer))
+        vm.refreshAsks(force = true)
+        until("the payment card") { vm.state.value.asks.size == 1 }
+
+        vm.answerAsk("ap1", approve = true)
+        assertTrue("nothing is signed", signer.signed == null)
+        assertTrue("nothing is sent", posts().isEmpty())
+        assertEquals("the card stays open", 1, vm.state.value.asks.size)
+    }
+
+    @Test fun aCardWithoutSigVIsSignedAsV1WithoutSigVInTheBody() {
+        val signer = FakeSigner(ApprovalSigned.Ok("c2ln"))
+        val vm = vm(platform(signer))
+        vm.refreshAsks(force = true)
+        until("the payment card") { vm.state.value.asks.size == 1 }
+
+        vm.answerAsk("ap1", approve = true)
+        until("the answer") { posts().isNotEmpty() }
+
+        assertArrayEquals(ApprovalSignRules.message("ap1", true, 1789000000L), signer.signed)
+        assertFalse(Json.parseToJsonElement(bodies[posts().single()]!!).jsonObject.containsKey("sig_v"))
     }
 }

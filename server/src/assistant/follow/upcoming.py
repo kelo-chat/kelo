@@ -20,7 +20,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from ..reflection import find_quote
-from .items import make_chat_item, normalize_title
+from .items import TITLE_MAX, make_chat_item, match_title, normalize_title, own_when
 from .store import FollowStore
 
 log = logging.getLogger(__name__)
@@ -29,7 +29,7 @@ PER_NIGHT = 5                       # chat items one nightly run may add
 MAX_AHEAD_DAYS = 400                # a date further away waits for a later look-back
 RECENT_SECONDS = 30 * 3600          # the briefing names the chat items made since about yesterday
 LISTED_MAX = 20                     # items shown to the model as already kept (the soonest ones)
-TITLE_MAX, PLACE_MAX, WHAT_MAX = 120, 120, 200
+PLACE_MAX, WHAT_MAX = 120, 200
 
 EXTRACT_PROMPT = """
 
@@ -94,7 +94,7 @@ class UpcomingExtractor:
         for it in self.store.list_items():
             if it["key"] == item.key:
                 return True
-            if normalize_title(it["title"]) == normalize_title(item.title) and self._local_day(float(it["starts_at"])) == day:
+            if normalize_title(match_title(it)) == normalize_title(match_title(item)) and self._local_day(float(it["starts_at"])) == day:
                 return True
         return False
 
@@ -134,7 +134,7 @@ class UpcomingExtractor:
             if not now < item.starts_at <= now + MAX_AHEAD_DAYS * 86400:
                 log.info("nightly look-back: left out an upcoming item that is past or too far: %r", title[:80])
                 continue
-            if self.store.is_removed(item.key, item.starts_at) or self._known(item):
+            if self.store.is_removed(item.key, item.starts_at, own_when(item.refs)) or self._known(item):
                 continue   # the owner took it off the list before: a later look does not put it back
             self.store.save_item(item, state="later")
             known.add(item.key)

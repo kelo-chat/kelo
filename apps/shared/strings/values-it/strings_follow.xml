@@ -25,7 +25,6 @@
     <string name="follow_summary_lead_flight">Notifica 1 giorno prima della partenza</string>
     <string name="follow_summary_lead_general">Notifica 1 giorno prima</string>
     <string name="follow_summary_lead_hours">Notifica %1$d ore prima</string>
-    <string name="follow_summary_prep_checkin">Prepara il check-in all\'apertura</string>
     <string name="follow_summary_prep_general">Prepara %1$s</string>
     <string name="follow_summary_watch_changes">Controlla le variazioni</string>
     <string name="follow_summary_default">Prenditi cura del programma</string>

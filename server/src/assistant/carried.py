@@ -12,11 +12,12 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
 from .follow.items import UpcomingItem, same_thing
-from .i18n import N_
+from .i18n import N_, t
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS work_follow (
@@ -24,6 +25,8 @@ CREATE TABLE IF NOT EXISTS work_follow (
     PRIMARY KEY (work_id, follow_key));
 """
 STARTED_FROM = N_("Kelo started following this from {source}")
+OVER_REASON = N_("its date has passed")
+NOT_CARRIED = ("done", "stopped", "cancelled")   # a follow item in one of these states is carried by no one: no work item is made for it
 REF_KEYS = ("flight", "date", "tracking", "booking")
 
 
@@ -32,6 +35,8 @@ class CarriedLinks:
         self.store, self.follow, self.book, self.clock = store, follow, book, clock
         with store._lock:
             store._db.executescript(SCHEMA)
+            if "closed_at" not in [r[1] for r in store._db.execute("PRAGMA table_info(work_follow)").fetchall()]:
+                store._db.execute("ALTER TABLE work_follow ADD COLUMN closed_at REAL")   # when Kelo closed the work item (once only)
             store._db.commit()
 
     # ---- links -------------------------------------------------------------------------------------------------
@@ -103,8 +108,8 @@ class CarriedLinks:
         if have is not None:
             return have
         f = self.follow.get_item(follow_key)
-        if f is None:
-            return None
+        if f is None or f.get("state") in NOT_CARRIED:
+            return None   # an item that is over, stopped or cancelled is carried by no one: nothing is put on the list for it
         for w in self._works():
             if w.get("status") != "done" and self.same(w, f) and self.link(int(w["id"]), follow_key, "ref"):
                 return int(w["id"])
@@ -122,12 +127,66 @@ class CarriedLinks:
         elif follow_key.startswith("mail:"):
             refs["mail"] = follow_key
         source = str(f.get("source") or "")
-        day = refs.get("date") or datetime.fromtimestamp(float(f.get("starts_at") or 0), timezone.utc).date().isoformat()
+        day = refs.get("date") or self.store.day(float(f.get("starts_at") or 0))
         w = self.book.create(str(f.get("title") or follow_key), kind="work", summary=f"{day} · {source}", origin="agent")
         self.book.merge_refs(int(w["id"]), refs)
         self.link(int(w["id"]), follow_key, "ref")
         self.book.log_t(int(w["id"]), STARTED_FROM, "note", "agent", source=source)
         return int(w["id"])
+
+    def drop_work(self, follow_key: str) -> None:
+        """The follow item is over and goes: the work item Kelo made from it goes too (one that the owner took over, by renaming it, stays)."""
+        wid = self.work_of(follow_key)
+        goal = self.store.goal(wid) if wid is not None and self.book is not None else None
+        f = self.follow.get_item(follow_key)
+        if goal is None or f is None or str(goal.get("title") or "") != str(f.get("title") or ""):
+            return
+        self.book.delete(int(wid))
+        self.store.delete_goal(int(wid))
+
+    def owner_touched(self, follow_key: str) -> bool:
+        """The owner worked on the work item made from this follow item: the agent linked it on a request, the owner renamed it, a line
+        of its history is his, or it has a step."""
+        rows = self.store._all("SELECT work_id, how FROM work_follow WHERE follow_key = ?", (follow_key,))
+        if not rows:
+            return False
+        wid, how = int(rows[0]["work_id"]), rows[0]["how"]
+        goal, f = self.store.goal(wid), self.follow.get_item(follow_key)
+        if how != "ref":
+            return True
+        if goal is None or f is None:
+            return False
+        if str(goal.get("title") or "") != str(f.get("title") or ""):
+            return True
+        return bool(self.store._all("SELECT 1 FROM goal_log WHERE goal_id = ? AND by = 'user' LIMIT 1", (wid,))
+                    or self.store._all("SELECT 1 FROM goal_steps WHERE goal_id = ? LIMIT 1", (wid,)))
+
+    def finish_work(self, follow_key: str, over: Callable[[dict[str, Any]], bool]) -> bool:
+        """Closes the work item of this follow item when every follow item linked to it is gone or `over`, and it has no open step. Once only:
+        a work item the owner opens again stays open. True when it was closed now."""
+        wid = self.work_of(follow_key)
+        goal = self.store.goal(wid) if wid is not None and self.book is not None else None
+        if goal is None or goal.get("status") == "done":
+            return False
+        if self.store._all("SELECT 1 FROM work_follow WHERE work_id = ? AND closed_at IS NOT NULL LIMIT 1", (wid,)):
+            return False
+        for k in self.of_work(wid):
+            f = self.follow.get_item(k)
+            if f is not None and not over(f):
+                return False
+        if self.store._all("SELECT 1 FROM goal_steps WHERE goal_id = ? AND status IN ('todo', 'doing') LIMIT 1", (wid,)):
+            return False
+        self.book.set_status(wid, "work", "done", t(OVER_REASON), by="agent")
+        self.store._run("UPDATE work_follow SET closed_at = ? WHERE work_id = ?", (self.clock(), wid))
+        return True
+
+    def retitle(self, follow_key: str, old: str, new: str) -> None:
+        """The follow item's title changed (its words were kept apart, or its language changed): the work item made from it is named by the
+        new one, unless the owner renamed it (it no longer bears the old title)."""
+        wid = self.work_of(follow_key)
+        goal = self.store.goal(wid) if wid is not None and self.book is not None else None
+        if goal is not None and str(goal.get("title") or "") == old:
+            self.book.update(int(wid), "work", title=new)
 
     def migrate(self) -> None:
         """Once at start (meta carried:v1): the work items with refs take the follow items they name, then every other follow item not yet

@@ -107,7 +107,7 @@ fun QuickReplies(set: ReplySet, onSend: (String, List<ReplyAnswer>) -> Unit) {
                         value = typed[i].orEmpty(), onValueChange = { typed = typed + (i to it) },
                         placeholder = QuickReplyRules.placeholder(q) ?: string(Res.string.reply_type_hint),
                         modifier = Modifier.focusRequester(focus).onFocusChanged { focused = it.isFocused },
-                        singleLine = false, maxLength = 300,
+                        singleLine = false,
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     )
                     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }

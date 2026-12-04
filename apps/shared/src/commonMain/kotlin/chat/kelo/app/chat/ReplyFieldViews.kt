@@ -72,13 +72,13 @@ fun ReplyField(q: ReplyQuestion, value: String, onValue: (String) -> Unit) {
     when (ReplyFields.kind(q)) {
         ReplyFields.TEXT -> KeloTextField(
             value = value, onValueChange = onValue, placeholder = QuickReplyRules.placeholder(q) ?: string(Res.string.reply_type_hint),
-            singleLine = false, maxLength = 300, keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+            singleLine = false, keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
         )
         ReplyFields.NUMBER -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             KeloTextField(
                 value = value, onValueChange = { onValue(it.filter { ch -> ch.isDigit() || ch in ".,-" }) },
                 placeholder = q.unit.trim().ifEmpty { string(Res.string.reply_number_hint) },
-                modifier = Modifier.widthIn(max = 240.dp), maxLength = 20, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.widthIn(max = 240.dp), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             )
             val bad = value.isNotBlank() && ReplyFields.check(q, value) == null
             ReplyFields.range(q)?.let { (lo, hi) ->

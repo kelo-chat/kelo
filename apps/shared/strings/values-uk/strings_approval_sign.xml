@@ -5,5 +5,7 @@
     <string name="approval_sign_subtitle">Підтвердьте відбитком пальця або обличчям</string>
     <string name="approval_sign_failed">Не вдалося підтвердити цей платіж на цьому телефоні. Спробуйте ще раз.</string>
     <string name="approval_sign_key_lost">Ключ підтвердження цього телефону не знайдено. Знову зв\'яжіть цей телефон із сервером.</string>
+    <string name="approval_key_pair_again">На цьому телефоні не можна підтверджувати платежі: на сервері для нього збережено інший ключ підтвердження. Видаліть цей телефон у розділі «Пристрої» й підключіть його знову.</string>
+    <string name="approval_key_not_registered">Не вдалося зареєструвати на сервері ключ підтвердження платежів цього телефона. Kelo повторить спробу пізніше.</string>
     <string name="approval_pay_on_phone">Підтверджуйте платежі в застосунку Kelo на телефоні.</string>
 </resources>

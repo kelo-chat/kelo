@@ -139,7 +139,7 @@ class AeroApiFlights(Source):
             fields = self._parse_flight_data(data, flight_id)
             if fields is None:
                 return Reading(fields={}, at=self.clock(), ok=False, detail=f"Flight {flight_id} not found in AeroAPI")
-            return Reading(fields=fields, at=self.clock(), ok=True)
+            return Reading(fields=fields, at=self.clock(), ok=True, done=bool(fields.get("actual_in")))
         except Exception as e:
             return Reading(fields={}, at=self.clock(), ok=False, detail=str(e))
 
@@ -180,7 +180,15 @@ class AeroApiFlights(Source):
         return {
             "gate": str(gate),
             "terminal": str(terminal),
-            "departure_time": str(dep_time),
+            "departure_time": str(dep_time),   # the display value the apps show
             "status": str(status),
+            # the shared time fields (flight_rules.FLIGHT_FACTS)
+            "scheduled_departure": str(f.get("scheduled_out") or ""),
+            "estimated_departure": str(f.get("estimated_out") or ""),
+            "actual_departure": str(f.get("actual_out") or ""),
+            "scheduled_arrival": str(f.get("scheduled_in") or ""),
+            "estimated_arrival": str(f.get("estimated_in") or ""),
+            "actual_arrival": str(f.get("actual_in") or ""),
             "cancelled": f.get("cancelled") is True,   # AeroAPI's own boolean
+            "cancel_confirmed": False,                 # never by itself: a status page or airport source confirms (CONNECTOR.md:32)
         }

@@ -13,7 +13,7 @@ import os
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
-from ..types import ChatRequest, Done, Event, Message, ProviderError, TextDelta, ToolCall, ToolSpec, Usage
+from ..types import CUT_SHORT, ChatRequest, Done, Event, Message, ProviderError, Reasoning, TextDelta, ToolCall, ToolSpec, Usage
 from ..vision import bedrock_blocks
 
 _STOP = {"end_turn": "stop", "stop_sequence": "stop", "tool_use": "tool_calls", "max_tokens": "length"}
@@ -139,7 +139,10 @@ async def stream(req: ChatRequest, client: Any | None = None, region: str | None
 
     task = asyncio.create_task(asyncio.to_thread(pump))
     tools: dict[int, dict[str, str]] = {}
+    closed: set[int] = set()   # the content blocks the wire reported stopped
+    why: dict[int, str] = {}   # content block -> its reasoning text so far (a private record, yielded whole at the block's end)
     finish = "stop"
+    ended = said = False   # the wire's own end (messageStop); text arrived
     try:
         while (ev := await queue.get()) is not _END:
             if isinstance(ev, ProviderError):
@@ -153,19 +156,31 @@ async def stream(req: ChatRequest, client: Any | None = None, region: str | None
             elif "contentBlockDelta" in ev:
                 d = ev["contentBlockDelta"]
                 delta = d.get("delta") or {}
-                if delta.get("text"):
+                if isinstance((rc := delta.get("reasoningContent")), dict) and isinstance(rc.get("text"), str):
+                    why[d["contentBlockIndex"]] = why.get(d["contentBlockIndex"], "") + rc["text"]
+                elif delta.get("text"):
+                    said = True
                     yield TextDelta(delta["text"])
                 elif "toolUse" in delta and d["contentBlockIndex"] in tools:
                     tools[d["contentBlockIndex"]]["arguments"] += delta["toolUse"].get("input", "")
+            elif "contentBlockStop" in ev:
+                closed.add(ev["contentBlockStop"].get("contentBlockIndex"))
+                if (text := why.pop(ev["contentBlockStop"].get("contentBlockIndex"), "")).strip():
+                    yield Reasoning(text)
             elif "messageStop" in ev:
                 finish = _STOP.get(ev["messageStop"].get("stopReason", ""), "other")
+                ended = True
             elif "metadata" in ev:
                 u = ev["metadata"].get("usage") or {}
                 read, write = u.get("cacheReadInputTokens") or 0, u.get("cacheWriteInputTokens") or 0
                 yield Usage((u.get("inputTokens") or 0) + read + write, u.get("outputTokens", 0), read, write)
+        if not ended:   # the body ended without the provider's last word: nothing arrived = a failed request, else a cut reply
+            if not said and not tools:
+                raise ProviderError("bedrock stream ended before anything arrived")
+            finish = "dropped"
         for index in sorted(tools):
             t = tools[index]
-            yield ToolCall(t["id"], t["name"], t["arguments"] or "{}")
+            yield ToolCall(t["id"], t["name"], t["arguments"] or "{}", finish in CUT_SHORT and index not in closed)   # cut in a call the wire never closed
         yield Done(finish)  # type: ignore[arg-type]
     finally:
         await task

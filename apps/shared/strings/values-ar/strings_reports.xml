@@ -10,6 +10,9 @@
     <string name="report_reason_privacy">يكشف معلومات شخصية</string>
     <string name="report_reason_other">شيء آخر</string>
     <string name="report_comment_hint">هل تريد إضافة شيء؟ (اختياري)</string>
+    <string name="report_reply_cut">لن يُرسل مع البلاغ إلا أول %1$d حرفًا من الرد.</string>
+    <string name="report_asked_cut">لا يُرسل مع البلاغ إلا أول %1$d حرفًا من سؤالك.</string>
+    <string name="report_comment_cut">لا يُرسل مع البلاغ إلا أول %1$d حرفًا من التعليق.</string>
     <string name="report_include_asked">أرسل أيضًا الرسالة التي أرسلتها قبله مباشرة</string>
     <string name="report_sent_title">ما يُرسل إلى مطوّر Kelo</string>
     <string name="report_sent_reply">الرد الذي تبلّغ عنه</string>

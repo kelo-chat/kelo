@@ -265,3 +265,27 @@ async def test_an_app_tools_answer_that_names_the_next_tools_loads_them_but_outs
                   [TextDelta("ok"), Done("stop")])
     await drain(run_agent("p", "m", [{"role": "user", "content": "x"}], tools, stream_fn=fn, toolbox=box))
     assert box.active == ["email_list", "email_read"]           # named by the app's own tool; the web page's words load nothing
+
+
+async def test_an_error_text_that_names_a_tool_still_loads_it_and_the_hint_of_other_tools_loads_nothing():
+    """p-loop-call-key: a failed call is is_error now; its own words that name the tool to use next still load it, but the list of other
+    tools a failed read-only call gets is never read as a request."""
+    from assistant.agent import ToolError
+
+    async def fails(args):
+        return ToolError("error: read it with read_file uploads/x")
+    failing = Tool("watch_add", "Add.", {"type": "object", "properties": {}}, fails)
+    tools = [find_tools_tool(), tool("web_search"), failing, tool("read_file", "Read a file."), tool("phone_contacts")]
+    box = ToolBox({"find_tools", "web_search"})
+    fn = scripted([ToolCall("c1", "watch_add", "{}"), Done("tool_calls")], [TextDelta("ok"), Done("stop")])
+    await drain(run_agent("p", "m", [{"role": "user", "content": "x"}], tools, stream_fn=fn, toolbox=box))
+    assert "read_file" in names(fn.seen[1]) and "phone_contacts" not in names(fn.seen[1])
+
+    async def look(args):
+        return ToolError("error: nothing found")
+    seeker = Tool("seek", "Seek.", {"type": "object", "properties": {}}, look, read_only=True)
+    box = ToolBox({"find_tools", "web_search"})
+    fn = scripted([ToolCall("c1", "seek", "{}"), Done("tool_calls")], [TextDelta("ok"), Done("stop")])
+    await drain(run_agent("p", "m", [{"role": "user", "content": "x"}], [find_tools_tool(), tool("web_search"), seeker, tool("phone_contacts")],
+                          stream_fn=fn, toolbox=box))
+    assert "phone_contacts" not in names(fn.seen[1])        # the "others" hint after a failed look-up names tools; naming is not asking

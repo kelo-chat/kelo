@@ -17,8 +17,8 @@ public struct OrderDetails: View {
             if !payment.site.isEmpty {
                 HStack(alignment: .center, spacing: 6) {
                     KeloIconView(.globe, size: 16, tint: c.muted)
-                    Text(TokenText.fit(payment.site)).font(KeloFont.small).foregroundStyle(c.muted)
-                        .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    ApprovalValueText(payment.site).font(KeloFont.small).foregroundStyle(c.muted)   // the payee, whole and wrapped: its end is what tells it apart
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .accessibilityElement(children: .combine)
             }
@@ -27,16 +27,16 @@ public struct OrderDetails: View {
                     ForEach(Array(payment.items.enumerated()), id: \.offset) { _, item in itemRow(item) }
                 }
             } else if let what = summary {
-                Text(what).font(KeloFont.body).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
+                ApprovalValueText(what).font(KeloFont.body).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
             }
             if let s = payment.shipping {
                 part(.mapPin, L(R.string.order_ship_to)) {
                     let head = OrderRules.shipHead(s)
                     if !head.isEmpty {
-                        Text(head).font(KeloFont.body.weight(.semibold)).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
+                        ApprovalValueText(head).font(KeloFont.body.weight(.semibold)).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
                     }
                     ForEach(Array(s.lines.enumerated()), id: \.offset) { _, line in
-                        Text(line).font(KeloFont.small).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
+                        ApprovalValueText(line).font(KeloFont.small).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
                     }
                     if s.source == OrderShipping.fromSite {
                         MutedText(L(R.string.order_ship_site), small: true)
@@ -51,9 +51,9 @@ public struct OrderDetails: View {
                     // the owner's nickname for the card, with brand and last 4 under it
                     let b = CardBrand.of(card.card.brand)
                     let name = card.card.label.trimmingCharacters(in: .whitespaces).isEmpty ? (b.displayName ?? b.shortName) : card.card.label
-                    Text(name).font(KeloFont.body.weight(.semibold)).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
+                    ApprovalValueText(name).font(KeloFont.body.weight(.semibold)).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
                     if let sub = CardMask.subtitle(label: name, brandWord: b.displayName ?? b.shortName, last4: card.card.last4) {
-                        Text(sub).font(KeloFont.small).foregroundStyle(c.muted)
+                        ApprovalValueText(sub).font(KeloFont.small).foregroundStyle(c.muted)
                     }
                 } else {
                     Text(L(R.string.order_pay_site)).font(KeloFont.body).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
@@ -64,7 +64,7 @@ public struct OrderDetails: View {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Image(systemName: "tag").font(.system(size: 13)).foregroundStyle(c.muted).accessibilityHidden(true)
                     Text(L(R.string.order_coupon)).font(KeloFont.small).foregroundStyle(c.muted)
-                    Text(payment.coupon).font(KeloFont.small.weight(.semibold)).foregroundStyle(c.ink)
+                    ApprovalValueText(payment.coupon).font(KeloFont.small.weight(.semibold)).foregroundStyle(c.ink)
                         .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .accessibilityElement(children: .combine)
@@ -90,7 +90,7 @@ public struct OrderDetails: View {
     }
 
     private var total: some View {
-        Text(payment.amountText.isEmpty ? L(R.string.wallet_money, OrderMoney.number(payment.amount), payment.currency) : payment.amountText)
+        ApprovalValueText(payment.amountText.isEmpty ? L(R.string.wallet_money, OrderMoney.number(payment.amount), payment.currency) : payment.amountText)
             .font(.system(size: 22, weight: .bold)).foregroundStyle(c.ink)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("kelo.order.total")
@@ -105,15 +105,15 @@ public struct OrderDetails: View {
     private func itemRow(_ item: OrderItem) -> some View {
         HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(item.name).font(KeloFont.body).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
+                ApprovalValueText(item.name).font(KeloFont.body).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
                 if !item.options.isEmpty {
-                    Text(item.options).font(KeloFont.small).foregroundStyle(c.muted).fixedSize(horizontal: false, vertical: true)
+                    ApprovalValueText(item.options).font(KeloFont.small).foregroundStyle(c.muted).fixedSize(horizontal: false, vertical: true)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             VStack(alignment: .trailing, spacing: 1) {
                 if !item.priceText.isEmpty {
-                    Text(item.priceText).font(KeloFont.body.weight(.semibold)).foregroundStyle(c.ink).multilineTextAlignment(.trailing)
+                    ApprovalValueText(item.priceText).font(KeloFont.body.weight(.semibold)).foregroundStyle(c.ink).multilineTextAlignment(.trailing)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Text(L(R.string.order_quantity, item.quantity)).font(KeloFont.small).foregroundStyle(c.muted)

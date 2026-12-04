@@ -32,6 +32,11 @@ def ts(*a) -> float:
     return datetime(*a, tzinfo=SEOUL).timestamp()
 
 
+def a_later_morning() -> float:
+    """A fake morning years after the real runs, relative to today (a fixed year would pass one day)."""
+    return ts(datetime.now(SEOUL).year + 3, 1, 8, 10, 0)
+
+
 class Clock:
     def __init__(self, t: float):
         self.t = t
@@ -627,7 +632,7 @@ async def test_a_schedules_expired_card_is_followed_up_at_once_and_retry_runs_th
 
     app = create_app(app_settings(tmp_path), tools=[approval_tool(ran=ran)], stream_fn=_writer_or(script))
     f = app.state.followups
-    clock = Clock(ts(2030, 1, 8, 10, 0))   # a fake morning later than the real runs (a run that began after the expiry closes the item)
+    clock = Clock(a_later_morning())   # a fake morning later than the real runs (a run that began after the expiry closes the item)
     _in_ko(f, clock)
     async with Running(app) as srv, httpx.AsyncClient(base_url=srv.url, headers={**AUTH, "Accept-Language": "ko"}) as c:
         s = (await c.post("/api/schedules", json={"name": "보내기", "prompt": "보내줘", "cron": "0 9 * * *"})).json()
@@ -693,7 +698,7 @@ async def test_a_jobs_expired_card_is_retried_by_resuming_the_job(tmp_path, monk
     brain = Brain(chat=chat, worker=worker, handoff=lambda r, n: say("확인이 필요해요."))
     app = create_app(app_settings(tmp_path), tools=[approval_tool("send", ran)], stream_fn=brain, with_worker_tools=True)
     f = app.state.followups
-    _in_ko(f, Clock(ts(2030, 1, 8, 10, 0)))
+    _in_ko(f, Clock(a_later_morning()))
     async with Running(app) as srv, httpx.AsyncClient(base_url=srv.url, headers=AUTH) as c:
         from test_server import follow
         await follow(c, (await c.post("/api/turns", json={"text": "보내줘"})).json()["id"])
@@ -727,7 +732,7 @@ async def test_a_background_tasks_expired_card_is_retried_as_a_new_run(tmp_path)
     fn = answering("다시 해 봤어요.")
     app = create_app(app_settings(tmp_path), tools=[], stream_fn=fn)
     f = app.state.followups
-    _in_ko(f, Clock(ts(2030, 1, 8, 10, 0)))
+    _in_ko(f, Clock(a_later_morning()))
     origin = {"kind": "background", "prompt": "장바구니 정리해줘", "title": "장바구니", "source": "background", "owner": "task:ab12",
               "note": "[The user handed you this task]", "saved_as": "[Task handed over · 장바구니]"}
     fid = f.approval_expired(dict(CARD), origin)

@@ -25,7 +25,6 @@
     <string name="follow_summary_lead_flight">แจ้งเตือนก่อนออกเดินทาง 1 วัน</string>
     <string name="follow_summary_lead_general">แจ้งเตือนล่วงหน้า 1 วัน</string>
     <string name="follow_summary_lead_hours">แจ้งเตือนล่วงหน้า %1$d ชั่วโมง</string>
-    <string name="follow_summary_prep_checkin">เตรียมเช็คอินเมื่อเปิดให้ทำ</string>
     <string name="follow_summary_prep_general">เตรียม %1$s</string>
     <string name="follow_summary_watch_changes">ตรวจสอบการเปลี่ยนแปลง</string>
     <string name="follow_summary_default">ดูแลกำหนดการ</string>

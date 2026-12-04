@@ -34,6 +34,14 @@ class TurnEventParseTest {
         assertEquals(TurnEvent.Unknown("something_new"), e[7])
     }
 
+    /** p-step-reason-record: the server records the model's reasoning text per step as {"type":"reasoning","text"}; apps do not show it and must ignore it. */
+    @Test fun aReasoningRecordIsIgnoredAndAThinkingStatusWithAnExtraFieldIsStillThinking() {
+        val reason = TurnEvent.parse(Json.parseToJsonElement("""{"type":"reasoning","text":"why this step"}"""))
+        assertEquals(TurnEvent.Unknown("reasoning"), reason)
+        assertTrue(!chat.kelo.app.call.CallRules.isAnswer(reason))   // not an answer: a call's words are still taken back after it
+        assertEquals(TurnEvent.Thinking, TurnEvent.parse(Json.parseToJsonElement("""{"type":"thinking","text":"ignored"}""")))
+    }
+
     @Test fun parsesApprovalRequestWithSiteAndCanRemember() {
         val ev = TurnEvent.parse(Json.parseToJsonElement("""
             {

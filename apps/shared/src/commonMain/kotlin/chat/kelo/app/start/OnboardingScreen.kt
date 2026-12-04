@@ -91,14 +91,14 @@ fun OnboardingScreen(initial: Profile, onDone: (Profile) -> Unit) {
         MutedText(string(Res.string.onboarding_intro))
         FieldLabel(string(Res.string.onboarding_name_label))
         KeloTextField(
-            value = userName, onValueChange = { userName = it }, maxLength = 60,
+            value = userName, onValueChange = { userName = it },
             placeholder = string(Res.string.onboarding_name_placeholder),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
             keyboardActions = KeyboardActions(onNext = { focus.moveFocus(FocusDirection.Down) }),
         )
         FieldLabel(string(Res.string.onboarding_agent_label))
         KeloTextField(
-            value = agentName, onValueChange = { agentName = it }, maxLength = 60,
+            value = agentName, onValueChange = { agentName = it },
             placeholder = string(Res.string.onboarding_agent_placeholder),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { finish() }),

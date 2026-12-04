@@ -270,19 +270,15 @@ class FollowViewModelTest {
         assertEquals("Done ahead", FollowRules.prepStateWord("done", isKo = false))
         assertEquals("Failed", FollowRules.prepStateWord("failed", isKo = false))
 
-        // Plan summary text from brief:
-        // "출발 하루 전 알림 · 체크인 열리면 준비" from the plan
+        // An old server still sends "kind": "check_in": the app ignores it and reads a plain preparation from its own "what"
         val item = Json { ignoreUnknownKeys = true }.decodeFromString<FollowItemList>(sampleJson).items.first()
-        val summaryKo = FollowRules.planSummary(item, isKo = true)
-        assertEquals("출발 하루 전 알림 · 체크인 열리면 준비", summaryKo)
+        assertEquals("출발 하루 전 알림 · online check-in 준비", FollowRules.planSummary(item, isKo = true))
+        assertEquals("Notification 1 day before · Prepare online check-in", FollowRules.planSummary(item, isKo = false))
 
-        val summaryEn = FollowRules.planSummary(item, isKo = false)
-        assertEquals("Notification 1 day before · Prepare check-in when open", summaryEn)
-
-        // the plan's own kind decides, never the words of "what": the same words without the kind read as a plain preparation
-        val plain = item.copy(prep = item.prep.map { it.copy(kind = "") }, plan = item.plan?.copy(prep = item.plan.prep.map { it.copy(kind = "") }))
-        assertEquals("Notification 1 day before · Prepare online check-in", FollowRules.planSummary(plain, isKo = false))
-        val other = item.copy(prep = listOf(FollowPrep(what = "체크인", kind = "other")), plan = null)
+        // a plan with no preparation shows only the lead
+        val noPrep = item.copy(prep = emptyList(), plan = item.plan?.copy(prep = emptyList()))
+        assertEquals("출발 하루 전 알림", FollowRules.planSummary(noPrep, isKo = true))
+        val other = item.copy(prep = listOf(FollowPrep(what = "체크인")), plan = null)
         assertEquals("Prepare 체크인", FollowRules.planSummary(other, isKo = false).substringAfterLast(" · "))
 
         // Other item variations

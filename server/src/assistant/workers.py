@@ -53,12 +53,12 @@ from pydantic import BaseModel, Field
 
 from . import tool_labels, tool_roles
 from .chat_views import PHONE_KEY
-from .activity import host_of, title_from
+from .activity import TASK_TITLE_CHARS, host_of, told, title_from
 from .agent import Tool, emit_ui, inbox
 from .agent.loop import ToolStopped
 from .agent.found_secrets import scrub
 from .agent.loop import digest_tool_results
-from .compaction import request_tokens
+from .compaction import CONTEXT_REJECT_SHARE, request_tokens
 from .i18n import N_, t
 from .stop_reports import AT_LINE, DONE_LINE, NOTHING_DONE
 from .job_cuts import Cut, cut_result, next_pickup, open_calls, pickup_note
@@ -66,6 +66,8 @@ from .job_items import JobItems
 from .outside_rule import OWNER_SOURCES
 from .shopping import ProductResults, pages_read, verify
 from .tools.sites import registrable
+from .tool_error import ToolError
+from .tool_error import ToolError
 
 log = logging.getLogger("uvicorn.error")
 
@@ -90,7 +92,6 @@ STARTED_BY_HANDOFF = ("This job was started by the user's automatic job \"{name}
                       "{prompt}\nTell the owner what those instructions ask to be told; reply exactly NO_REPLY only when they ask to hear "
                       "nothing in a case like this one. Do not do the job's work yourself: when the report shows that a part of the "
                       "instructions was not done, say which part.")
-SAID_CHARS = 800
 
 
 def _is_note(m: dict[str, Any]) -> bool:
@@ -99,13 +100,13 @@ def _is_note(m: dict[str, Any]) -> bool:
 
 
 def already_said(messages: list[dict[str, Any]], since: float) -> str:
-    """The chat's own replies written since `since` (the start of the job's run), oldest first, joined and cut to the last SAID_CHARS
-    characters; "" when there are none or the start is not known."""
+    """The chat's own replies written since `since` (the start of the job's run), oldest first, joined; "" when there are none or the
+    start is not known."""
     if since <= 0:
         return ""
     said = [m["content"].strip() for m in messages if m.get("role") == "assistant" and isinstance(m.get("content"), str)
             and float(m.get("created_at") or 0) >= since - 2 and m["content"].strip()]
-    return " / ".join(said)[-SAID_CHARS:]
+    return " / ".join(said)
 STATUS_HEAD = {"done": N_("Finished"), "needs_input": N_("Needs your help"), "blocked": N_("Got stuck"), "failed": N_("It did not work out")}
 RESTART_REASON = N_("Stopped because the server restarted")   # translate with t() where it is saved or shown
 LIMIT_RETRY = 1800.0   # a job paused by the usage limit with no reset time known looks again after this long
@@ -147,15 +148,28 @@ ORDERED_STEPS = ("This is the one purchase the schedule ordered, done by you fro
                  "page), then make the choices on the page, then pay. When that record shows this purchase is already made, do not "
                  "pay: report done and say what the record shows.")
 # an older checkout job of the same schedule that only waited and never paid, closed by the schedule's next run (start_job)
+# a scheduled run asked to go on with a job of an earlier run (resume, or worker_message to one that stopped): code decides, not the model
+RESUME_OTHER_RUN = ("Not resumed: job {id} belongs to an earlier run{when} and is {status}. This run starts its own job: delegate the schedule's "
+                    "task as its instructions say (the earlier job's history is not this run's). Its report is in worker_status if you need "
+                    "what it found.")
 CLOSED_NOT_PLACED = ("Closed as not placed by the next run of its schedule: it was waiting and nothing was paid (no pay control was "
                      "pressed).")
-# the owner's urgent notice when a run nobody watches could not start its purchase for that reason (server.py: activity.notify)
-OPEN_CHECKOUT_NOTICE = N_("The purchase was not started: checkout job {job} on {site} is still open. Please look at that job.")
+# the owner's urgent notice when a run nobody watches could not start its purchase for that reason (server.py: activity.notify);
+# the job is named as the apps show it (its title), never by its id
+OPEN_CHECKOUT_NOTICE = N_("The purchase was not started: the checkout job \"{title}\" on {site} is still open. Please look at that job.")
+OPEN_CHECKOUT_NOTICE_UNNAMED = N_("The purchase was not started: a checkout job on {site} is still open. Please look at that job.")
+
+
+def open_checkout_text(row: dict[str, Any]) -> str:
+    """The body of that notice, in the current language: the job by its title (what the apps list), never its id."""
+    site = host_of(str(row.get("url") or ""))
+    title = " ".join(str(row.get("title") or "").split())
+    return t(OPEN_CHECKOUT_NOTICE, title=title, site=site) if title else t(OPEN_CHECKOUT_NOTICE_UNNAMED, site=site)
 # a run nobody watches asked for a checkout on a shop whose older checkout job is still open (start_job)
-OPEN_CHECKOUT_REPORT = ("Not started: checkout job {job} on {host} is still open, and a shop gets one checkout job at a time. Nothing was "
-                        "bought or paid now. Do not resume or message that job from this run, and do not try another way: end this run "
-                        "and report, in one line, that this purchase was not started because checkout job {job} on {host} is still open "
-                        "and the owner should look at it.")
+OPEN_CHECKOUT_REPORT = ("Not started: checkout job {job} (\"{title}\") on {host} is still open, and a shop gets one checkout job at a time. "
+                        "Nothing was bought or paid now. Do not resume or message that job from this run, and do not try another way: end "
+                        "this run and report, in one line, that this purchase was not started because the checkout job \"{title}\" on {host} "
+                        "is still open and the owner should look at it. Name that job by its title, not by its id.")
 # The phone split (docs/phone-worker.md): only a job of kind "phone" drives the Android device; every other run has no phone tool.
 PHONE_NOTE = (" You have no phone tools: when the job needs an app on the Android device, say so in details and put a phone brief there "
               "(the app, the goal in the user's terms, the choices already made, the limits the user set, where to stop), so a phone job "
@@ -175,6 +189,7 @@ PHONE_BRIEF = ("You are the phone worker: the one job that drives the Android de
                "into your report. Stop where the assignment says to stop; never go beyond it. The user may watch "
                "the device on the phone card and take it over: follow what the tool results say.")
 CHUNK_PROGRESS = 1
+STRETCH_PLAIN = "[Not from the user: the job goes on. Continue from the steps above; do not redo finished steps.]"
 STRETCH_NOTE = ("[Not from the user: the job goes on. {record} Go on with the next item that is not finished; do not redo finished "
                 "ones.]")
 GO_ON_NOTE = ("[Not from the user: you stopped without report while items of the list are left. {record} Go on with the next item; "
@@ -232,11 +247,15 @@ def new_question_id() -> str:
 BUSY_GIVE_UP = 48 * 3600.0   # a job waiting for a busy / unreachable model gives up after this long in all
 
 
+BRIEF_TOO_LONG = N_("The job did not run: its instructions are too long for the model. Shorten the request or split it into smaller jobs.")
+JOB_TOO_LONG = N_("The job stopped: what it has done so far no longer fits the model's window, so the model refused the next step.")
+
+
 @dataclass(slots=True)
 class Limits:
     """How long one stretch of a job's work may be before the loop check looks at it (no step, time or token budget and no cap on
     jobs at once: owner 2026-11-22). A stretch that got somewhere goes on with the next one; a stretch that did not stops the job."""
-    steps: int = 200           # steps of a browser stretch (research: half, general and the others: under a third)
+    steps: int = 200           # source: owner 2026-11-29 item 36 Q-C15 (kept as the owner's value; research: half, general and the others: under a third)
 
     def stretch(self, kind: str) -> int:
         share = {"browser": 1.0, "research": 0.5, tool_roles.CHECKOUT_KIND: 0.5, tool_roles.PHONE_KIND: 0.5}.get(kind, 0.3)
@@ -266,6 +285,8 @@ class WorkerHost:
     on_end: Callable[[str, str], Any] = lambda _wid, _status: None   # (job id, status) a job ended without a report (stopped)
     on_over: Callable[[str], Any] = lambda _wid: None   # (job id) the job is done, failed or stopped: what was allowed for it ends now
     on_state: Callable[[str], Any] = lambda _wid: None   # (job id) it reported, ended, was stopped or went on: a scheduled run waiting for it updates its record (scheduled_runs.HandedRuns)
+    run_occurrence: Callable[[int | None], int | None] = lambda _run: None   # (a schedule run id) the occurrence it belongs to (its first run's id)
+    job_run: Callable[[str, int | None], int | None] = lambda _wid, _task: None   # (job id, the task that started it) the schedule run it was started in
     started_by: Callable[[str], dict[str, Any] | None] = lambda _source: None   # (the job's parent_source) the automatic job that started it: {"name", "prompt"}; None for any other starter
     # the model's usage limit (model_limits.py): the paused line, the hold's end now (None = not held), and the one notice
     # (row, until) -> True once it was given (False: not now, e.g. quiet time)
@@ -286,6 +307,9 @@ class WorkerHost:
     # (url) when the running scheduled run's own purchase permission names this site and still has its purchase left
     # (schedule_grants.ordered_purchase): what that permission covers, in the owner's words (purchase_cover); "" otherwise
     ordered_site: Callable[[str], str] = lambda _url: ""
+    # (url) the answer that ends a scheduled run when an earlier try of the SAME occurrence already placed its order on this site
+    # (schedule_grants.ALREADY_BOUGHT); "" otherwise: nothing is handed over, nobody is asked
+    occurrence_done: Callable[[str], str] = lambda _url: ""
     # (tab) the payment journal shows this tab never paid and has nothing in flight (pay_terms.AttemptJournal.settled_unpaid)
     pay_settled: Callable[[str], bool] = lambda _tab: False
     # (job row, schedule name) a run nobody watches could not start its purchase: an older checkout job of the shop is open; the
@@ -457,6 +481,9 @@ class Workers:
                     store._db.execute(f"ALTER TABLE workers ADD COLUMN {col} {ddl}")
             if "parent_self_started" not in have:   # the run that handed the job over was self-started: so is the job (no cards)
                 store._db.execute("ALTER TABLE workers ADD COLUMN parent_self_started INTEGER NOT NULL DEFAULT 0")
+            for col in ("parent_kelo_words", "parent_owner_tap"):
+                if col not in have:   # whether the run that handed the job over spoke in Kelo's words / was started by his tap (outside_rule.asked_by_owner)
+                    store._db.execute(f"ALTER TABLE workers ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0")
             if "reusable" not in have:   # whether the finished job is worth keeping as a skill (skill_worth.py); NULL = not judged yet
                 store._db.execute("ALTER TABLE workers ADD COLUMN reusable INTEGER")
             store._db.commit()
@@ -546,7 +573,7 @@ class Workers:
     def _status(self, wid: str, label: str) -> str:
         """The job card's one line (80 characters): the job's own progress while it reported one, else what the last step was."""
         live = self._live.get(wid)
-        return ((live.progress if live is not None and live.progress else label) or "")[:80]
+        return told((live.progress if live is not None and live.progress else label) or "", TASK_TITLE_CHARS)   # OPEN p-caps-owner-texts
 
     def _prune(self) -> None:
         old = self.store._all("SELECT id FROM workers WHERE status NOT IN ('running', 'needs_input', 'blocked', 'interrupted') "
@@ -788,6 +815,9 @@ class Workers:
                 url = "https://" + url
             else:
                 return JobStart("", "Error: url must be a web address (https://...).")
+        if (kind in ("browser", "general", tool_roles.CHECKOUT_KIND) and url and str((current_turn.get() or {}).get("source") or "").startswith("schedule:")
+                and (bought := self._safe(lambda: self.host.occurrence_done(url), ""))):
+            return JobStart("", bought)   # an earlier try of this run already bought: no job, no card, the run ends done and says so
         if (kind in ("browser", "general", tool_roles.CHECKOUT_KIND) and not by_app and url and self.host.pay_split
                 and str((current_turn.get() or {}).get("source") or "").startswith("schedule:")
                 and (cover := self._safe(lambda: self.host.ordered_site(url), ""))):
@@ -805,7 +835,7 @@ class Workers:
                 # job that only waits and never paid: not placed) and goes on, or it stops here with a typed block and the owner's notice
                 if not await self._close_stale_checkout(other):
                     self._open_checkout_stop(other, host_of(url))
-                    return JobStart("", OPEN_CHECKOUT_REPORT.format(job=other, host=host_of(url)))
+                    return JobStart("", OPEN_CHECKOUT_REPORT.format(job=other, title=self._job_title(other), host=host_of(url)))
             if other is not None:
                 return JobStart("", (f"Error: checkout job {other} for this shop is still open. A shop gets one checkout window at a time: continue that "
                                      "job with worker_message or resume instead of starting another (a new job is not a way to retry an unresolved order)."))
@@ -828,12 +858,15 @@ class Workers:
         while self._row(wid) is not None:
             wid = "w" + secrets.token_hex(3)
         now = self._clock()
-        title = str(args.get("title") or "").strip()[:80] or title_from(task)
+        title = told(str(args.get("title") or "").strip(), TASK_TITLE_CHARS) or title_from(task)   # OPEN p-caps-owner-texts
         self.store._run(
             "INSERT INTO workers(id, kind, title, task, url, files, status, parent_task_id, parent_source, parent_cond, parent_self_started, "
-            "tab, created_at, updated_at, max_steps, deadline_at, minutes, token_cap) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (wid, kind, title, task[:8000], url, json.dumps(files, ensure_ascii=False), "running", parent.get("task_id"),
-             source, str(parent.get("cond") or "")[:80], int(bool(parent.get("self_started"))), f"task:{wid}",
+            "parent_kelo_words, parent_owner_tap, tab, created_at, updated_at, max_steps, deadline_at, minutes, token_cap) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (wid, kind, title, task, url, json.dumps(files, ensure_ascii=False), "running", parent.get("task_id"),
+             source, str(parent.get("cond") or "")[:80], int(bool(parent.get("self_started"))),
+             int(bool(parent.get("kelo_words") if not current_worker.get() else parent.get("parent_kelo_words"))),
+             int(bool(parent.get("owner_tap") if not current_worker.get() else parent.get("parent_owner_tap"))), f"task:{wid}",
              now, now, steps, 0, 0, 0))
         if profile:
             self.store._run("UPDATE workers SET profile = ? WHERE id = ?", (profile, wid))
@@ -896,6 +929,10 @@ class Workers:
         started = self._safe(lambda: self.host.started_by(str((current_turn.get() or {}).get("source") or "")), None) or {}
         row = self._row(wid) or {"id": wid, "url": f"https://{host}/"}
         self._safe(lambda: self.host.open_checkout_notice(dict(row), str(started.get("name") or "")), None)
+
+    def _job_title(self, wid: str) -> str:
+        """The job's title as the apps list it (one line); "checkout" when its row is gone."""
+        return " ".join(str((self._row(wid) or {}).get("title") or "").split()) or "checkout"
 
     def _open_checkout(self, host: str) -> str | None:
         """The id of a checkout job on this shop that is running or paused (one checkout window per shop at a time), else None."""
@@ -1003,7 +1040,7 @@ class Workers:
     def owner_said(self, wid: str, text: str) -> None:
         """The owner's own words reach this job (their chat message relayed by the main agent, or typed in the app for it)."""
         if text.strip():
-            self._owner_words[wid] = (secrets.token_hex(4), text.strip()[:2000])
+            self._owner_words[wid] = (secrets.token_hex(4), text.strip())
 
     def owner_words(self, wid: str) -> tuple[str, str] | None:
         """(key, the owner's own words) passed to this job and not used yet, or None. Only the server sets them (owner_said)."""
@@ -1013,6 +1050,26 @@ class Workers:
         """done_once ran a step again on these words: they are used up (one "again" per message)."""
         if wid in self._owner_words and self._owner_words[wid][0] == key:
             self._owner_words.pop(wid, None)
+
+    def resume_allowed(self, wid: str) -> str | None:
+        """A scheduled run goes on only with a job of its own occurrence (the run itself or its automatic try again): the text that refuses
+        it (RESUME_OTHER_RUN), else None. A chat or API turn (the owner's own request) and the server's own resumes are not held here;
+        other unattended starters are unchanged (card p-unattended-resume-rule)."""
+        cur = current_turn.get() or {}
+        if not str(cur.get("source") or "").startswith("schedule:"):
+            return None
+        r = self._row(wid)
+        if r is None:
+            return None
+        mine = self._safe(lambda: self.host.run_occurrence(cur.get("schedule_run")), None)
+        job_run = self._safe(lambda: self.host.job_run(wid, r.get("parent_task_id")), None)
+        theirs = self._safe(lambda: self.host.run_occurrence(job_run), None)
+        if r.get("parent_task_id") and r.get("parent_task_id") == cur.get("task_id"):
+            return None   # started by this very run
+        if mine is not None and theirs is not None and mine == theirs:
+            return None   # an automatic try again of the run that started it
+        when = time.strftime(" (started %Y-%m-%d %H:%M)", time.localtime(float(r["created_at"]))) if r.get("created_at") else ""
+        return RESUME_OTHER_RUN.format(id=wid, when=when, status=r["status"])
 
     def message(self, wid: str, text: str, answer_to: str = "", *, owner_text: str = "") -> tuple[bool, str]:
         """A word for a job: a running one reads it before its next step; one that is not running is resumed with it. `answer_to` (the
@@ -1034,6 +1091,8 @@ class Workers:
         if r["status"] == "running" and live and live.task and not live.task.done():
             live.inbox.append({"role": "user", "content": f"[Not from the user directly: a message for you from the main assistant: {text.strip()}]"})
             return True, "delivered"
+        if (held := self.resume_allowed(wid)) is not None:   # it would resume a job of an earlier run
+            return False, held
         return self.resume(wid, text, why="A new message came for you.")
 
     # ------------------------------------------------------------------ automatic triggers
@@ -1092,7 +1151,9 @@ class Workers:
         return base + [self.progress_tool(), self.report_tool()]
 
     def _fit(self, msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """A long job's history for the next request: older results as one-line digests, then the oldest steps left out (the brief stays)."""
+        """A long job's history for the next request: older results as one-line digests, then the oldest steps left out (the brief stays).
+        The head (the brief) and the text notes are never cut here: a brief over the model's window is refused by the provider, and the
+        job is told that in plain words (BRIEF_TOO_LONG), not with the provider's error text."""
         target = int(max(8000, self.host.window()) * 0.5)
         if request_tokens(msgs) <= target:
             return msgs
@@ -1153,7 +1214,7 @@ class Workers:
                     turn = self.host.start_turn(r, self._fit(self.transcript(wid)), left, self._worker_tools(r["kind"]), rec)
                 except Exception as e:  # noqa: BLE001 - no model, ...
                     detail = getattr(e, "detail", None) or f"{type(e).__name__}: {e}"
-                    outcome = ("failed", t("Could not start: {error}", error=str(detail)[:200]), "", False)
+                    outcome = ("failed", t("Could not start: {error}", error=str(detail)), "", False)
                     break
                 finally:
                     inbox.reset(token)
@@ -1186,7 +1247,13 @@ class Workers:
                     busy = True   # 2026-11-11: Gemini's "high traffic / no capacity" ended a 130-step job twice; it waits now
                     break
                 if turn.final_status == "failed":
-                    outcome = ("failed", t("Stopped by an error: {error}", error=(turn.final_error or rec.error)[:200]), "", False)
+                    err = turn.final_error or rec.error
+                    if "ContextOverflow" in err:   # the model refused the request for its size: say which part is too long
+                        brief_tokens = request_tokens(self.transcript(wid)[:1])   # the brief is the job's first message (never cut here)
+                        too_big = brief_tokens >= max(8000, self.host.window()) * CONTEXT_REJECT_SHARE
+                        outcome = ("failed", t(BRIEF_TOO_LONG if too_big else JOB_TOO_LONG), "", False)
+                    else:
+                        outcome = ("failed", t("Stopped by an error: {error}", error=err), "", False)
                     break
                 if turn.final_status == "stopped":   # stopped from the agent screen (POST /api/tasks/{id}/stop)
                     live.stop = True
@@ -1209,7 +1276,7 @@ class Workers:
                 if nudged:   # it said it was done but never reported: its last words are the report
                     last = next((m.get("content") for m in reversed(self.transcript(wid))
                                  if m.get("role") == "assistant" and isinstance(m.get("content"), str) and m["content"].strip()), "")
-                    outcome = ("done", last[:2000], "", False) if last else ("failed", t("Stopped without a report."), "", False)
+                    outcome = ("done", last, "", False) if last else ("failed", t("Stopped without a report."), "", False)
                     break
                 nudged = True
                 self._append(wid, self._next_seq(wid), {"role": "user", "content": NUDGE})
@@ -1245,13 +1312,13 @@ class Workers:
 
     def _next_stretch(self, wid: str, r: dict[str, Any], live: _Live) -> None:
         """The job got somewhere in the stretch that just ran out of steps: the next stretch starts, with the list's record when it keeps one
-        (STRETCH_NOTE). A job without a list gets no note: the boundary is invisible to it."""
+        (STRETCH_NOTE), else with a plain user note (STRETCH_PLAIN). The boundary always adds a user message: the transcript's last message must
+        never be the assistant's (a model without prefill answers HTTP 400 to that: the 2026-11-30 incident)."""
         live.stretches += 1
         live.chunk_progress = 0
         self._update(wid, max_steps=r["steps"] + self.limits.stretch(r["kind"]))
-        if self.items.kept(wid):
-            self._append(wid, self._next_seq(wid), {"role": "user", "content": STRETCH_NOTE.format(
-                record=self.items.record_line(wid, self._items_total(wid)))})
+        note = (STRETCH_NOTE.format(record=self.items.record_line(wid, self._items_total(wid))) if self.items.kept(wid) else STRETCH_PLAIN)
+        self._append(wid, self._next_seq(wid), {"role": "user", "content": note})
         log.info("worker %s: stretch %d begins", wid, live.stretches + 1)
         self._emit(wid)
 
@@ -1407,7 +1474,7 @@ class Workers:
                     pass
             else:
                 wait = {"kind": "user"}
-        report = {"status": status, "summary": summary.strip()[:4000], "details": (details or "").strip()[:8000], "keep_tab": keep, "at": now}
+        report = {"status": status, "summary": summary.strip(), "details": (details or "").strip(), "keep_tab": keep, "at": now}
         if note := self.items.report_note(wid):   # steps that went through after the list's last record are not in its counts (job_items)
             report["details"] = "\n\n".join(x for x in (report["details"], note) if x)
         if wake_at > 0:
@@ -1577,7 +1644,11 @@ class Workers:
         quiet = r["parent_source"] not in ("chat", "api") and st == "done" and not started
         if started:
             lines.append(STARTED_BY_HANDOFF.format(name=started["name"], prompt=started["prompt"]))
-        lines.append("Answer briefly in the user's language. Do not start a new job for the same thing; use resume or worker_message."
+        stay = ("This job is still open: send more about the same work to it (worker_message, or resume when it stopped) instead of starting "
+                "another job." if st not in ("done", "failed", "stopped") else
+                "This job is over. If the same work is asked for again later, by the user or by a later run of a schedule, that request starts its "
+                "own job; resume this one only when the user asks to continue it.")
+        lines.append("Answer briefly in the user's language. " + stay
                      + (f" This came from a run the user is not watching: if nothing here is worth telling them, reply exactly NO_REPLY." if quiet else ""))
         return "\n".join(lines)
 
@@ -1779,18 +1850,18 @@ class Workers:
             wid = current_worker.get()
             live = self._live.get(wid) if wid else None
             if live is None:
-                return "Error: job_progress is only for background jobs."
+                return ToolError("Error: job_progress is only for background jobs.")
             if args.get("total") is not None:
                 try:
                     total = int(args["total"])
                 except (TypeError, ValueError):
-                    return "Error: total must be a whole number (0 if unknown)."
+                    return ToolError("Error: total must be a whole number (0 if unknown).")
                 if total < 0:
-                    return "Error: total cannot be negative."
+                    return ToolError("Error: total cannot be negative.")
                 self._update(wid, items_total=total)
             items = args.get("items")
             if items is not None and not isinstance(items, list):
-                return "Error: items must be a list."
+                return ToolError("Error: items must be a list.")
             lines = self.items.record(wid, [dict(i) for i in (items or []) if isinstance(i, dict)], lambda: self._last_action(wid))
             if self.items.kept(wid):
                 total_now = self._items_total(wid)
@@ -1800,10 +1871,10 @@ class Workers:
                 try:
                     done = int(args["done"]) if args.get("done") is not None else None
                 except (TypeError, ValueError):
-                    return "Error: done must be a whole number."
+                    return ToolError("Error: done must be a whole number.")
                 shown = "" if done is None else f"{done:,}"
             label = " ".join(str(args.get("label") or "").split())
-            live.progress = ((shown + (f" · {label}" if label and shown else label)) if (shown or label) else "")[:80]
+            live.progress = told((shown + (f" · {label}" if label and shown else label)) if (shown or label) else "", TASK_TITLE_CHARS)   # OPEN p-caps-owner-texts
             self._update(wid, status_text=live.progress)
             self._emit(wid)
             record = self.items.record_line(wid, self._items_total(wid)) if self.items.kept(wid) else ""
@@ -1832,13 +1903,13 @@ class Workers:
             wid = current_worker.get()
             live = self._live.get(wid) if wid else None
             if live is None:
-                return "Error: report is only for background jobs."
+                return ToolError("Error: report is only for background jobs.")
             status = str(args.get("status") or "").strip()
             summary = str(args.get("summary") or "").strip()
             if status not in REPORT_STATUSES:
-                return f"Error: status must be one of {', '.join(REPORT_STATUSES)}."
+                return ToolError(f"Error: status must be one of {', '.join(REPORT_STATUSES)}.")
             if not summary:
-                return "Error: summary is required: say in a few sentences what came of the job, in the user's language."
+                return ToolError("Error: summary is required: say in a few sentences what came of the job, in the user's language.")
             if self.items.kept(wid):   # the report gate: a job with items left is not done, and needs a reason to stop short
                 tl = self.items.tally(wid, self._items_total(wid))
                 if tl.open:
@@ -1854,9 +1925,9 @@ class Workers:
                 kept, left = verify(raw if isinstance(raw, list) else [], pages_read(self.transcript(wid)), wid)
                 if left and live.product_refused == 0:
                     live.product_refused = 1
-                    return ("Error: not recorded. Report only products whose own page you opened in this job, with the price that page shows "
+                    return (ToolError("Error: not recorded. Report only products whose own page you opened in this job, with the price that page shows "
                             "and only when it can be bought now. Left out:\n- " + "\n- ".join(left) +
-                            "\nOpen each one's page and report it again as it shows there, or leave it out, then call report again.")
+                            "\nOpen each one's page and report it again as it shows there, or leave it out, then call report again."))
                 live.report_products = kept          # second try: what passed is kept, the rest stays out (no loop)
             retry_after_min = None
             if "retry_after_min" in args and args["retry_after_min"] is not None:
@@ -1908,14 +1979,14 @@ class Workers:
         async def worker_status(args: dict[str, Any]) -> str:
             w = self.get(str(args.get("id") or args.get("worker_id") or ""))
             if w is None:
-                return "Error: no such job. workers_list shows them."
+                return ToolError("Error: no such job. workers_list shows them.")
             out = [line(w)]
             if w.get("question_id"):
                 out.append(f"Open question id: {w['question_id']} (answer it with worker_message and answer_to)")
             if w["report"]:
                 out.append(f"Report: {w['report']['status']}: {w['report']['summary']}")
                 if w["report"].get("details"):
-                    out.append(f"Details: {w['report']['details'][:3000]}")
+                    out.append(f"Details: {w['report']['details']}")
             if w["reason"] and not w["report"]:
                 out.append(f"Reason: {w['reason']}")
             if w["lines"]:
@@ -1925,7 +1996,7 @@ class Workers:
         async def worker_message(args: dict[str, Any]) -> str:
             text = str(args.get("text") or "").strip()
             if not text:
-                return "Error: text is required."
+                return ToolError("Error: text is required.")
             wid = str(args.get("id") or args.get("worker_id") or "")
             answer_to = str(args.get("answer_to") or "").strip()
             turn = current_turn.get() or {}   # the owner's own message of this turn (never the model's words, never a page's)
@@ -1935,10 +2006,10 @@ class Workers:
             if how in ("stale", "wrong"):
                 r = self._row(wid)
                 open_id = r["question_id"] if r is not None and r["status"] in ("needs_input", "blocked") else ""
-                return ("Error: " + (f"that job has no open question with id {answer_to} (it was answered, or the job went on). "
+                return (ToolError("Error: " + (f"that job has no open question with id {answer_to} (it was answered, or the job went on). "
                         "Send the text without answer_to if it is only an update, or check worker_status." if how == "stale" or not open_id else
                         f"answer_to {answer_to} is not the job's open question; the open question's id is {open_id}. Use that id, "
-                        "or leave answer_to out for an update."))
+                        "or leave answer_to out for an update.")))
             return {"delivered": "Sent: the job reads it before its next step. Its report comes back by itself: tell the owner in one short line "
                                  "that you passed it on.",
                     "resumed": "The job was not running; it goes on now with your message. Its report comes back to you by itself: tell the owner "
@@ -1949,6 +2020,8 @@ class Workers:
             return "Stopped." if await self.stop(str(args.get("id") or args.get("worker_id") or "")) else "Error: no such job."
 
         async def resume(args: dict[str, Any]) -> str:
+            if (held := self.resume_allowed(str(args.get("worker_id") or args.get("id") or ""))) is not None:
+                return held
             ok, how = self.resume(str(args.get("worker_id") or args.get("id") or ""), str(args.get("note") or ""), why="The main assistant resumed you.")
             return {"resumed": "The job goes on from where it stopped; its report comes back to you by itself.", "missing": "Error: no such job.",
                     "running": "Error: that job is running already."}[how]
@@ -1957,9 +2030,9 @@ class Workers:
         return [
             Tool("delegate", "Hand work to a background job and return at once; tell the user in one line that it started. Kind browser: "
                  "anything done on a website (you do not click or type on websites yourself), research: reading many sources. The job cannot "
-                 "read this chat or your memory: put everything it needs in task: how the user wants it done, every instruction of the "
-                 "request that belongs to the job's part (what to record and where, what to report, the rules the user set), their choices and "
-                 "saved preferences (sizes, options, address), the limits they set and no others. Its report "
+                 "read this chat or your memory: put everything it needs in task, as the user gave it: every instruction of the "
+                 "request that belongs to the job's part, their choices and saved preferences (sizes, options, address), the limits they set and "
+                 "no others. Add no steps or checks of your own and do not widen one they described. Its report "
                  "comes back by itself. Only kind checkout can pay: for a purchase, booking or payment use it with url = the shop's home page "
                  "and a self-contained task (items, variants, quantities, total, delivery, limits). Only kind phone drives "
                  "the Android device (you have no phone tools): task = app, goal, choices made, limits, where to stop; one at a time.",
@@ -1980,7 +2053,8 @@ class Workers:
                                                                  "leave out for an update"}}, "required": ["id", "text"]}, worker_message),
             Tool("worker_stop", "Stop a background job.",
                  {"type": "object", "properties": wid_prop, "required": ["id"]}, worker_stop),
-            Tool("resume", "Let a stopped background job go on from where it stopped (same tab and history).",
+            Tool("resume", "Let a stopped background job go on from where it stopped (same tab and history): a job of this conversation's or this run's "
+                 "own work; a later run of a schedule starts its own job.",
                  {"type": "object", "properties": {"worker_id": {"type": "string"},
                                                    "note": {"type": "string", "description": "only what changed, or what comes next (everything else the job was told still holds); not the work again from the start (the job keeps its history and finished items); or the user's answer"}},
                   "required": ["worker_id"]}, resume),

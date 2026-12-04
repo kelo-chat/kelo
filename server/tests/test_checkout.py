@@ -396,7 +396,7 @@ class FakeJudge:
     def __init__(self, verdict):
         self.verdict, self.calls = verdict, 0
 
-    async def web(self, info):
+    async def web(self, info, **kw):
         self.calls += 1
         return self.verdict
 
@@ -437,3 +437,17 @@ async def test_a_send_found_by_the_judge_asks_a_card(ctx):
     tools = {t.name: t for t in browser_tools(session)}
     assert await tools["browser_click"].hold({"selector": "#go"}) is None
     assert await tools["browser_click"].auto_approve({"selector": "#go"}) is False
+
+
+async def test_checkout_review_is_refused_when_reading_the_page_breaks(ctx, monkeypatch):
+    """review_hold reads the page before the card. If that read raises, the review is refused: no card, nothing recorded as found."""
+    from assistant.agent.loop import HOLD_FAILED
+    from assistant.tools import purchase
+    session, page = await on(ctx, "https://shop.example.com/co")
+
+    async def broken(*a, **k):
+        raise RuntimeError("the page read broke")
+    monkeypatch.setattr(purchase, "read_page", broken)
+    agen, asked = run(session, [call("checkout_review", {**ORDER, "status": "ready"}), END], [True])
+    out = (await results(agen))[0]
+    assert out.is_error and out.output == HOLD_FAILED.format(name="checkout_review", error="RuntimeError") and asked == []

@@ -63,7 +63,6 @@ public struct PhoneEvent: Equatable, Sendable {
 public enum PhoneCalendarRules {
     public static let daysBack = 7
     public static let daysAhead = 60
-    public static let maxEvents = 3000
 
     /// [start, end) in seconds: from local midnight 7 days ago to local midnight 60 days ahead.
     public static func window(now: Double, zone: TimeZone) -> (Double, Double) {
@@ -90,12 +89,11 @@ public enum PhoneCalendarRules {
         return rows.filter { !$0.declined && !$0.cancelled }
             .filter { seen.insert("\($0.id)|\($0.start)|\($0.title)").inserted }
             .sorted { $0.start < $1.start }
-            .prefix(maxEvents)
             .map { e in
                 var o: [String: JSON] = [:]
                 // what a change or a deletion from Kelo names (the server keeps whole numbers only)
                 if !e.id.isEmpty, let n = number(e.id) { o["id"] = .number(Double(n)) }
-                o["title"] = .string(String(e.title.prefix(300)))
+                o["title"] = .string(e.title)
                 o["all_day"] = .bool(e.allDay)
                 if e.allDay {
                     o["day"] = .string(day(e.start, zone: zone))
@@ -103,15 +101,15 @@ public enum PhoneCalendarRules {
                 }
                 o["start"] = .number(e.start)
                 o["end"] = .number(max(e.start, e.end))
-                if !e.location.trimmingCharacters(in: .whitespaces).isEmpty { o["location"] = .string(String(e.location.prefix(300))) }
-                if !e.calendar.trimmingCharacters(in: .whitespaces).isEmpty { o["calendar"] = .string(String(e.calendar.prefix(120))) }
+                if !e.location.trimmingCharacters(in: .whitespaces).isEmpty { o["location"] = .string(e.location) }
+                if !e.calendar.trimmingCharacters(in: .whitespaces).isEmpty { o["calendar"] = .string(e.calendar) }
                 if e.attendees > 0 { o["attendees"] = .number(Double(e.attendees)) }
                 let notes = e.notes.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !notes.isEmpty { o["notes"] = .string(String(notes.prefix(500))) }
+                if !notes.isEmpty { o["notes"] = .string(notes) }
                 let account = e.account.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !account.isEmpty { o["account"] = .string(String(account.prefix(120))) }
+                if !account.isEmpty { o["account"] = .string(account) }
                 let accountType = e.accountType.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !accountType.isEmpty { o["account_type"] = .string(String(accountType.prefix(80))) }
+                if !accountType.isEmpty { o["account_type"] = .string(accountType) }
                 return .object(o)
             }
     }
@@ -121,14 +119,14 @@ public enum PhoneCalendarRules {
     public static func snapshot(_ events: [JSON], window: (Double, Double), zone: TimeZone, deviceName: String,
                                 write: (Int64, String)? = nil) -> JSON {
         var o: [String: JSON] = [
-            "device_name": .string(String(deviceName.prefix(40))),
+            "device_name": .string(deviceName),
             "can_write": .bool(write != nil),
             "timezone": .string(zone.identifier),
             "window_start": .number(window.0),
             "window_end": .number(window.1),
             "events": .array(events),
         ]
-        if let write { o["write_calendar"] = .object(["id": .number(Double(write.0)), "name": .string(String(write.1.prefix(120)))]) }
+        if let write { o["write_calendar"] = .object(["id": .number(Double(write.0)), "name": .string(write.1)]) }
         return .object(o)
     }
 }
@@ -162,17 +160,17 @@ public enum ContactRules {
             .filter { !$0.name.trimmingCharacters(in: .whitespaces).isEmpty || !$0.phones.isEmpty || !$0.emails.isEmpty }
             .map { c in
                 var seenPhone = Set<String>()
-                let phones = c.phones.filter { seenPhone.insert(digits($0.number)).inserted }.prefix(10)
+                let phones = c.phones.filter { seenPhone.insert(digits($0.number)).inserted }
                     .map { JSON.object(["number": .string($0.number), "label": .string($0.label)]) }
                 var seenMail = Set<String>()
-                let emails = c.emails.filter { seenMail.insert($0).inserted }.prefix(10).map { JSON.string($0) }
-                var o: [String: JSON] = ["name": .string(String(c.name.prefix(120))), "phones": .array(Array(phones)), "emails": .array(Array(emails))]
-                if !c.org.trimmingCharacters(in: .whitespaces).isEmpty { o["org"] = .string(String(c.org.prefix(120))) }
-                if !c.title.trimmingCharacters(in: .whitespaces).isEmpty { o["title"] = .string(String(c.title.prefix(120))) }
+                let emails = c.emails.filter { seenMail.insert($0).inserted }.map { JSON.string($0) }
+                var o: [String: JSON] = ["name": .string(c.name), "phones": .array(Array(phones)), "emails": .array(Array(emails))]
+                if !c.org.trimmingCharacters(in: .whitespaces).isEmpty { o["org"] = .string(c.org) }
+                if !c.title.trimmingCharacters(in: .whitespaces).isEmpty { o["title"] = .string(c.title) }
                 if let b = birthday(c.birthday) { o["birthday"] = .string(b) }
                 return .object(o)
             }
-        return .object(["device_name": .string(String(device.prefix(40))), "items": .array(items)])
+        return .object(["device_name": .string(device), "items": .array(items)])
     }
 
     /// "1990-05-08", "--05-08" (no year), or nil.

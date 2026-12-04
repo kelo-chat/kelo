@@ -7,6 +7,9 @@ interface ChatPlatform {
     /** A steady clock in milliseconds (the phone's time since boot) the header's activity line counts quiet time with. */
     fun uptimeMs(): Long = System.nanoTime() / 1_000_000
 
+    /** Whether the app is on screen (a line that drops while it is away is not shown; its breaks do not count toward giving up on sockets). */
+    fun visible(): Boolean = true
+
     /** An approval was answered "allow": a text, call or calendar change may now wait for this phone (the phone starts that work). */
     fun afterApproval() {}
 

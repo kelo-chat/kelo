@@ -89,6 +89,8 @@
     <string name="chat_error_step_limit">Gestoppt, weil das Schrittlimit erreicht wurde.</string>
     <string name="chat_error_pick_model">Es ist noch kein KI-Modell gewählt. Tippe unter dem Eingabefeld auf die Modell-Schaltfläche, wähle eines und sende erneut.</string>
     <string name="chat_error_network">Die Verbindung ist abgebrochen (Netzwerkfehler). Vielleicht ging der Bildschirm aus oder das Signal war kurz weg. Bitte sende es noch mal.</string>
+    <string name="chat_error_maybe_sent">Es ließ sich nicht bestätigen, dass die Nachricht den Kelo-Server erreicht hat. Sie könnte schon dort sein, deshalb wurde sie nicht noch einmal gesendet.</string>
+    <string name="chat_error_stored_no_reply">Die Nachricht ist bei Kelo angekommen, aber die Antwort konnte nicht gestartet werden. Tippe auf „Noch mal versuchen“.</string>
     <string name="chat_approval_deny">Ablehnen</string>
     <string name="chat_approval_allow">Erlauben</string>
     <string name="chat_model_none">Modell wählen</string>
@@ -229,6 +231,7 @@
     <string name="key_note_checked">Kelo probiert ihn zuerst einmal aus und speichert nur, wenn er funktioniert. Der Wert wird verschlüsselt gespeichert und ist für den Agent unsichtbar.</string>
     <string name="key_note_unchecked">Dieser Dienst berechnet auch Testanfragen, daher merkst du erst beim ersten Einsatz, ob er stimmt. Der Wert wird verschlüsselt gespeichert und ist für den Agent unsichtbar.</string>
     <string name="key_file_failed">Die Datei ließ sich nicht lesen.</string>
+    <string name="key_file_too_large">Die Datei ist %1$d KB groß und damit zu groß für eine Schlüsseldatei.</string>
     <string name="browser_saved">Anmeldung im Schlüsselbund gespeichert · %1$s</string>
     <string name="browser_saved_default">Gespeichert</string>
     <string name="browser_ask">Anmeldung bei Kelo hinterlegen (optional)</string>

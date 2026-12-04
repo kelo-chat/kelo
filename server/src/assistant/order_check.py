@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from .compaction import is_context_error
 from .pay_terms import Terms, parse_verdict
 
 SYSTEM = (
@@ -46,7 +47,7 @@ def spec_text(spec: dict[str, Any]) -> str:
 async def run(ask: Any, request: str, terms: Terms, spec: dict[str, Any] | None = None) -> dict[str, Any]:
     """`ask(system, user)` -> dict | None (model_json.ModelJson.ask). The verdict dict (parse_verdict). `spec`: the owner's active
     one-order pre-approval (pay_preapprovals), when there is one: the answer then also says `within_spec`."""
-    words = " ".join((request or "").split())[:2000]
+    words = " ".join((request or "").split())
     if ask is None or not words:
         return {"verdict": "open_choice", "reason": "the owner's request words or the model were not available for the check",
                 "choice": "confirm with the owner that this cart is what they want"}
@@ -55,6 +56,9 @@ async def run(ask: Any, request: str, terms: Terms, spec: dict[str, Any] | None 
         if spec is not None:
             user += f"\n\nPre-approved order spec (data):\n{spec_text(spec)}"
         raw = await ask(SYSTEM + (SPEC_SYSTEM if spec is not None else ""), user)
-    except Exception:  # noqa: BLE001 - fail closed
+    except Exception as e:  # noqa: BLE001 - fail closed
+        if is_context_error(e):   # the model refused the order for its size: told as such (nothing was cut); the owner decides
+            return {"verdict": "open_choice", "reason": "the order is too large for the order check's model, so it could not be checked",
+                    "choice": "confirm with the owner that this cart is what they want"}
         raw = None
     return parse_verdict(raw)

@@ -5,5 +5,7 @@
     <string name="approval_sign_subtitle">फ़िंगरप्रिंट या चेहरे से पुष्टि करें</string>
     <string name="approval_sign_failed">इस फ़ोन पर यह भुगतान स्वीकृत नहीं हो सका। फिर से कोशिश करें।</string>
     <string name="approval_sign_key_lost">इस फ़ोन की स्वीकृति कुंजी नहीं मिली। इस फ़ोन को सर्वर से फिर से जोड़ें।</string>
+    <string name="approval_key_pair_again">इस फ़ोन से भुगतान मंज़ूर नहीं किए जा सकते: सर्वर पर इस फ़ोन के लिए कोई दूसरी मंज़ूरी कुंजी दर्ज है। “डिवाइस” में इस फ़ोन को हटाएँ और फिर से जोड़ें।</string>
+    <string name="approval_key_not_registered">इस फ़ोन की भुगतान मंज़ूरी कुंजी सर्वर पर दर्ज नहीं हो सकी। Kelo बाद में फिर कोशिश करेगा।</string>
     <string name="approval_pay_on_phone">भुगतान की स्वीकृति Kelo फ़ोन ऐप में दें।</string>
 </resources>

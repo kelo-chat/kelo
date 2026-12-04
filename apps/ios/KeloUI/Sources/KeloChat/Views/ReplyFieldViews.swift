@@ -19,12 +19,12 @@ struct ReplyFieldView: View {
         Group {
             switch kind {
             case ReplyFields.text:
-                KeloTextField(QuickReplyRules.placeholder(q) ?? L(R.string.reply_type_hint), text: $value, axis: .vertical, maxLength: 300)
+                KeloTextField(QuickReplyRules.placeholder(q) ?? L(R.string.reply_type_hint), text: $value, axis: .vertical)
             case ReplyFields.number:
                 VStack(alignment: .leading, spacing: 4) {
                     KeloTextField(q.unit.trimmingCharacters(in: .whitespaces).isEmpty ? L(R.string.reply_number_hint) : q.unit,
                                   text: Binding(get: { value }, set: { value = $0.filter { $0.isNumber || ".,-".contains($0) } }),
-                                  keyboard: .number, maxLength: 20)
+                                  keyboard: .number)
                         .frame(maxWidth: 240)
                     if let (lo, hi) = ReplyFields.range(q) {
                         let bad = !value.isEmpty && ReplyFields.check(q, value) == nil

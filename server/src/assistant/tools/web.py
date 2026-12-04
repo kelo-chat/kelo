@@ -29,16 +29,15 @@ from typing import Any
 from urllib.parse import parse_qs, quote_plus, urlsplit
 
 from .. import data_trail
-from ..agent import Ours, Tool
-from ..agent.fence import data
+from ..agent import Ours, OursError, Tool
+from ..agent.fence import data, text_window
 from ..netguard import NetGuardError
 from ..watchers import Node, Page, parse_html, public_get, text_of
 
 USER_AGENT = "Mozilla/5.0 (compatible; Kelo/1.0; +https://kelo.chat)"
 FETCH_TIMEOUT = 20.0
-MAX_BODY = 2_000_000           # bytes read from one page
-MAX_TEXT = 12_000              # characters of page text in one answer (the same as a browser page reading); `start` reads on
-MAX_RESULTS = 10
+# source: protection (a memory guard for one read; the server reads no more than this, and the model is told when a page is longer)
+MAX_BODY = 2_000_000
 SEARCH_SPACING = 1.0           # seconds between two requests to the same search engine
 DDG_URL = "https://html.duckduckgo.com/html/"
 BING_RSS = "https://www.bing.com/search?format=rss&q="
@@ -201,14 +200,14 @@ class WebTools:
 
     # ------------------------------------------------------------------------------------------------------------------- tools
     async def web_search(self, args: dict[str, Any]) -> str:
-        query = re.sub(r"\s+", " ", str(args.get("query") or "")).strip()[:400]
+        query = re.sub(r"\s+", " ", str(args.get("query") or "")).strip()
         if not query:
-            return Ours("Error: query is empty.")
-        count = max(1, min(MAX_RESULTS, int(args.get("count") or 8)))
+            return OursError("Error: query is empty.")
+        count = max(1, int(args.get("count") or 8))     # the backends give what they give; the model's count is the only limit here
         engine, found = await self.search(query, count)
         for r in found:   # the run's search results: reading one of these exact addresses asks no card (outside_rule.OutsideReview)
             data_trail.note_found(r["url"])
-        found_lines = [f"{i}. {r['title'][:200]}\n   {r['url']}" + (f"\n   {r['snippet'][:400]}" if r["snippet"] else "")
+        found_lines = [f"{i}. {r['title']}\n   {r['url']}" + (f"\n   {r['snippet']}" if r["snippet"] else "")
                        for i, r in enumerate(found, 1)]
         # the results are the sites' words (marked, so the loop fences them); the lines around them are ours
         return (f"Search results for {query!r} ({engine}):\n" + data("\n".join(found_lines))
@@ -217,7 +216,7 @@ class WebTools:
     async def web_fetch(self, args: dict[str, Any]) -> str:
         url = str(args.get("url") or "").strip()
         if not re.match(r"^https?://", url, re.I):
-            return Ours("Error: give a full http:// or https:// address.")
+            return OursError("Error: give a full http:// or https:// address.")
         start = max(0, int(args.get("start") or 0))
         page = await self.fetch(url, language=self._accept_language())
         ctype = (page.content_type or "").split(";")[0].strip().lower()
@@ -231,19 +230,27 @@ class WebTools:
                          "or the page is gone). Do not retry it right away; try another source, or open it in the browser if this page matters.]")
         elif _needs_browser(page.body, text):
             notes.append("[This page shows almost nothing without JavaScript. Open it in the browser (browser_open) to read it.]")
+        if page.truncated:
+            notes.append(f"[the page was larger than the server reads ({MAX_BODY:,} bytes); the text above is its first part]")
         total = len(text)
-        part = text[start:start + MAX_TEXT]
-        if start + MAX_TEXT < total:
-            notes.append(f"[text cut at {start + MAX_TEXT} of {total} characters; call web_fetch again with start={start + MAX_TEXT} for more]")
-        # the page's title and text are fenced; the address and the notes are ours, outside
-        body = (f"Title: {title}\n\n" if title else "") + part
-        return f"URL: {page.url}\n" + data(body) + "".join("\n" + n for n in notes)
+        # the title and the text are fenced; the address and the notes are ours, outside. The text part takes the room the result has
+        # (checked with the same rendering the loop uses, so nothing is cut again): the cut note names the next start
+        title_line = f"Title: {title}\n\n" if title else ""
+        head_line = f"URL: {page.url}\n"
+        notes_text = "".join("\n" + n for n in notes)
+
+        def compose(piece: str, note: str) -> str:
+            return head_line + data(title_line + piece) + notes_text + note
+
+        result, _ = text_window(text, start, compose, how=lambda at: f"call web_fetch again with start={at} for more",
+                                label="The page text", source="web")
+        return result
 
     def tools(self) -> list[Tool]:
         return [
             Tool("web_search", "Search the web: results with title, address and snippet. Read the best ones with web_fetch. Results and articles are background: never offer a price, stock or link from them as something the user can buy now.",
                  {"type": "object", "properties": {"query": {"type": "string"},
-                                                   "count": {"type": "integer", "description": f"results, 1-{MAX_RESULTS} (default 8)"}},
+                                                   "count": {"type": "integer", "description": "results (default 8)"}},
                   "required": ["query"]}, self.web_search, untrusted=True, source="web", read_only=True, trail="web", fetches=True),
             Tool("web_fetch", "Read one public web page as plain text. A page that needs JavaScript or refuses: browser_open.",
                  {"type": "object", "properties": {"url": {"type": "string"},

@@ -108,17 +108,27 @@ extension ChatModel {
     /// Starts the reply to `text`. `secrets` = `SecretGuard.allow` only when the owner chose "Send as is" on the secret sheet. When
     /// the server holds the message back for a secret (409), its bubble goes again, the composer and the attachments come back as
     /// they were, and `secretAsk` opens the sheet (no error row, no failed reply).
+    /// `lost`: a resend of a send whose answer was lost (the same client id and `afterId`); nil for a new send.
     func start(_ text: String, fromComposer: Bool, tookAttachments: Bool, answers: [ReplyAnswer], secrets: String?,
-               files: [MessageFile] = [], autoText: Bool = false, call: String? = nil, amend: Bool = false, keepInTray: Set<String> = []) {
+               files: [MessageFile] = [], autoText: Bool = false, call: String? = nil, amend: Bool = false, keepInTray: Set<String> = [],
+               lost: LostSend? = nil, repeating: Bool = false) {
         // a search window on screen: the newest page comes back first, so the reply lands under the newest messages (not in a gap)
         if hasNewer {
             leaveWindow { [weak self] in
                 self?.start(text, fromComposer: fromComposer, tookAttachments: tookAttachments, answers: answers, secrets: secrets,
-                            files: files, autoText: autoText, call: call, amend: amend, keepInTray: keepInTray)
+                            files: files, autoText: autoText, call: call, amend: amend, keepInTray: keepInTray, lost: lost, repeating: repeating)
             }
             return
         }
         guard let api = api() else { return }
+        // one id per send (the same again on a resend); the newest stored message when it is sent tells a later check which reply is new
+        let sendId = lost?.sendId ?? newSendId()
+        let afterId = lost?.afterId ?? (items.compactMap { $0.asMsg?.id }.max() ?? 0)
+        let bubble = lost?.bubbleKey ?? key()   // the send's own bubble: a retry reuses the key its first start made (R6-2)
+        let sent = LostSend(sendId: sendId, text: text, afterId: afterId, files: files, answers: answers, secrets: secrets,
+                            autoText: autoText, call: call, bubbleKey: bubble)
+        rememberPending(sent)   // kept until the reply is over or the server is known not to have it: a kill in between is checked on the next start
+        if lost != nil { dropRows(sendId) }   // the resend replaces the row while it runs (its entry stays: it is still pending)
         let beforeInput = input
         let beforeAttachments = attachments
         if fromComposer {
@@ -131,26 +141,46 @@ extension ChatModel {
         turnCall = call
         callQuiet = call != nil
         phase = Phase(.waiting, since: clock())
-        let bubble = key()
-        items.append(.msg(.init(key: bubble, mine: true, text: text, at: Int64(Date().timeIntervalSince1970 * 1000), files: files, autoText: autoText, fromCall: call != nil, callId: call)))
+        // a repeat of a send, or a retry whose bubble is still on screen, adds no bubble
+        if !repeating && !items.contains(where: { $0.key == bubble }) {
+            items.append(.msg(.init(key: bubble, mine: true, text: text, at: Int64(Date().timeIntervalSince1970 * 1000), files: files, autoText: autoText, fromCall: call != nil, callId: call)))
+        }
         onEvent(.sent)
         app.activity.startFollowing()
         let canCallFn = canCall
+        let line = LineSink()
+        lineTask = trackLine(line)
+        followedLine = line
+        let tf = makeFollower(api: api, canCall: canCallFn, amend: amend && call != nil, line: line)
         turn = Task { [weak self] in
             var finished = false
             do {
-                try await TurnFollower(api: KeloTurnApi(api: api, canCall: canCallFn, amend: amend && call != nil)).talk(
+                // a reply that ended while the phone was away is finished too: its stored answer is loaded at the end
+                _ = try await tf.talk(
                     text: text, timezone: TimeZone.current.identifier, answers: answers,
-                    secrets: secrets, attachments: files.map(\.path), autoText: autoText, call: call, onId: { id in
-                    await MainActor.run { self?.turnId = id }
+                    secrets: secrets, attachments: files.map(\.path), autoText: autoText, call: call, clientMessageId: sendId, onId: { id in
+                    await MainActor.run { self?.turnId = id; self?.app.cache.put("following", id) }
                 }) { ev in
                     await MainActor.run { self?.apply(ev) }
                 }
+                self?.forgetPending(sendId)   // answered without a reply id (the server has it: "again", empty id)
                 finished = true
             } catch is CancellationError {
+                self?.forgetPending(sendId)   // the owner stopped the send: it is not checked again (Kotlin: a cancelled send is forgotten)
             } catch let e as ApiError {
-                if secrets == nil, let held = SecretGuard.of(e), let self {
+                if e.code == "message_too_long", let self {
+                    // the server's window check: nothing was stored or sent; the text goes back, the sentence says why (never cut)
+                    self.fresh.remove(bubble)
+                    self.items.removeAll { $0.key == bubble }
+                    if fromComposer { self.input = beforeInput }
+                    if tookAttachments {
+                        let currentIds = Set(self.attachments.map(\.id))
+                        self.attachments = beforeAttachments.filter { !currentIds.contains($0.id) } + self.attachments
+                    }
+                    self.addError(.message(e.detail))
+                } else if secrets == nil, let held = SecretGuard.of(e), let self {
                     // nothing was sent to the model or stored: no bubble left behind, the text back where it was
+                    self.forgetPending(sendId)
                     self.fresh.remove(bubble)
                     self.items.removeAll { $0.key == bubble }
                     if fromComposer { self.input = beforeInput }
@@ -164,6 +194,7 @@ extension ChatModel {
                                                composerSpans: fromComposer ? SecretGuard.composerSpans(beforeInput, held.spans) : [])
                 } else if let need = AiConsent.of(e), let self {
                     // nobody agreed yet: nothing was stored or sent; the text goes back and the question opens
+                    self.forgetPending(sendId)
                     self.fresh.remove(bubble)
                     self.items.removeAll { $0.key == bubble }
                     if fromComposer { self.input = beforeInput }
@@ -175,29 +206,63 @@ extension ChatModel {
                     self.consentError = nil
                     self.consentAsk = ConsentAsk(need: need, text: text, answers: answers, fromComposer: fromComposer,
                                                  tookAttachments: tookAttachments, secrets: secrets)
+                } else if let self, self.turnId.isEmpty, ChatModel.mayHaveArrived(e) {
+                    // the POST failed in a way that may have reached the server (no answer, a gateway error, a 500 after the store, a timeout,
+                    // a rate limit): the server is asked with the same id; a message it does not have is shown as not sent (다시 시도 sends it
+                    // again with that id), a stored one is followed or shown, never sent by itself. A definite refusal (a 4xx with its own
+                    // words, a model that is not chosen) says its words: nothing was stored, so there is nothing to look up.
+                    finished = await self.recoverLost(api: api, sent, line: line, repeating: repeating)
                 } else {
-                    self?.addError(e.isNetwork ? .network : (ChatRules.modelRequired(e) ? .pickModel(e.detail) : .message(e.detail)))
+                    let err: ChatError = e.isNetwork ? .network : (ChatRules.modelRequired(e) ? .pickModel(e.detail) : .message(e.detail))
+                    if let self, self.turnId.isEmpty {
+                        // a definite refusal: the server kept nothing, so the pending entry goes (Kotlin: pendingForget); the row keeps the
+                        // send for a tapped 다시 시도, which sends it again with the same client id
+                        self.forgetPending(sendId)
+                        self.addRefused(err, sent)
+                    } else {
+                        self?.addError(err)
+                    }
                 }
             } catch {
-                self?.addError(.message(String(describing: error)))
+                if let self, self.turnId.isEmpty {
+                    finished = await self.recoverLost(api: api, sent, line: line, repeating: repeating)
+                } else {
+                    self?.addError(.message(String(describing: error)))
+                }
             }
             self?.endTurn(finished: finished)
+            if let again = self?.repeatNext {   // a stored send with no turn: repeated once, after this attempt has ended
+                self?.repeatNext = nil
+                self?.startRepeat(again)
+            }
         }
     }
 
     private func endTurn(finished: Bool) {
         turn = nil
         turnCall = nil
+        followedLine = nil
         callQuiet = false
         #if canImport(ActivityKit) && os(iOS)
         if liveStarted { ReplyLiveActivity.shared.finished(state: finished ? "done" : (Task.isCancelled ? "stopped" : "failed")) }
         #endif
         turnId = ""
         liveStarted = false
+        lineTask?.cancel()
+        lineTask = nil
+        reconnecting = false
+        app.cache.put("following", "")   // the reply is over: nothing to pick up again after a kill
         app.activity.stopFollowing(finished: finished)
         // questions nobody answered are denied by the server once the reply is over
         busy = false
         phase = nil
+        if !pendingRetries.isEmpty {   // the first 다시 시도 tapped during the reply runs now; the rest follow when it ends
+            run(pendingRetries.removeFirst())
+        }
+        if let hit = pendingHit {   // a search hit that waited for the reply opens now (OpenAt.Later)
+            pendingHit = nil
+            Task { [weak self] in await self?.openSearchHit(hit) }
+        }
         items = ChatReducer.endTurn(items)
         secrets = SecretRules.settled(secrets)   // answered entries go with the reply's end; open ones stay (spec 5.16)
         if finished { onEvent(.replyDone) }
@@ -216,7 +281,7 @@ extension ChatModel {
     /// Follows a reply the server started by itself for this phone (a secure entry saved after the reply that asked had ended): the
     /// same status line, events and end as a reply sent from here, without a bubble of the user's own.
     @discardableResult
-    public func followTurn(_ turnId: String, call: String? = nil) -> Bool {
+    public func followTurn(_ turnId: String, call: String? = nil, lost: LostSend? = nil) -> Bool {
         guard !busy, let api = api() else { return false }
         busy = true
         turnCall = call
@@ -225,10 +290,15 @@ extension ChatModel {
         phase = Phase(.waiting, since: clock())
         app.activity.startFollowing()
         let canCallFn = canCall
+        let line = LineSink()
+        lineTask = trackLine(line)
+        followedLine = line
+        app.cache.put("following", turnId)
+        let tf = makeFollower(api: api, canCall: canCallFn, amend: false, line: line)
         turn = Task { [weak self] in
             var finished = false
             do {
-                try await TurnFollower(api: KeloTurnApi(api: api, canCall: canCallFn)).follow(id: turnId) { ev in
+                _ = try await tf.follow(id: turnId) { ev in
                     await MainActor.run { self?.apply(ev) }
                 }
                 finished = true
@@ -238,15 +308,38 @@ extension ChatModel {
             } catch {
                 self?.addError(.message(String(describing: error)))
             }
+            // a reply followed for a lost send: the send is checked once more (still not stored: NotSent, 다시 시도 sends it again)
+            if finished, let lost, let self, let api = self.api() { await self.noteLost(api: api, lost) }
             self?.endTurn(finished: finished)
         }
         return true
     }
 
-    /// 다시 시도 on a reply or an error: the user's message before it goes again.
+    /// 다시 시도: a send that did not arrive (`notSent`) is asked about first and sent again with the SAME id (`resend`); anything else is
+    /// a new ask with a new id.
     public func retry(_ key: String) {
-        guard !busy, let text = MessageActions.retryText(items, key: key) else { return }
-        send(text)
+        guard let action = retryAction(key) else { return }
+        if busy {   // waits for the reply (and its check), then runs; taps are kept in order, one at a time (Kotlin)
+            if !pendingRetries.contains(action) { pendingRetries.append(action) }   // the same tap twice runs once
+            return
+        }
+        run(action)
+    }
+
+    /// What 다시 시도 on [key] sends, decided now: a not-sent or refused send goes again with its own client id; anything else is a new ask.
+    func retryAction(_ key: String) -> RetryAction? {
+        guard let text = MessageActions.retryText(items, key: key) else { return nil }
+        if let item = items.first(where: { $0.key == key }), case .error(_, .notSent(let lost)) = item { return .resend(text, lost) }
+        if let item = items.first(where: { $0.key == key }), case .error(_, .notStarted(let lost)) = item { return .resend(text, lost) }
+        if let sent = refusedSends[key] { return .resend(text, sent) }   // the server checks the id, then sends it again
+        return .ask(text)
+    }
+
+    func run(_ action: RetryAction) {
+        switch action {
+        case .resend(let text, let lost): resend(text, lost: lost)
+        case .ask(let text): send(text)
+        }
     }
 
     /// The Stop button: cancelling the reply tells the server to stop (DELETE /api/turns/{id}).
@@ -256,6 +349,14 @@ extension ChatModel {
 
     func addError(_ e: ChatError) {
         items.append(.error(key: key(), e))
+        onEvent(.error)
+    }
+
+    /// A refusal of a send (its row keeps the send, so 다시 시도 reuses the client id).
+    func addRefused(_ e: ChatError, _ sent: LostSend) {
+        let k = key()
+        refusedSends[k] = sent
+        items.append(.error(key: k, e))
         onEvent(.error)
     }
 }

@@ -23,11 +23,11 @@ public struct PastApprovalSheet: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
-                Text(a.label.isEmpty ? a.tool : a.label).font(KeloFont.titleMedium).foregroundStyle(c.ink)
+                ApprovalValueText(a.label.isEmpty ? a.tool : a.label).font(KeloFont.titleMedium).foregroundStyle(c.ink)
                     .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                 KeloBadge(ApprovalRecordRow.decision(a.decision), denied: a.decision == "denied")
             }
-            if !a.detail.isEmpty { Text(a.detail).font(KeloFont.body).foregroundStyle(c.ink) }
+            if !a.detail.isEmpty { ApprovalValueText(a.detail).font(KeloFont.body).foregroundStyle(c.ink) }
             let where_ = a.place.isEmpty ? a.site : a.place
             if !where_.isEmpty { pastLine(L(R.string.approval_history_where), where_) }
             if a.askedAt > 0 { pastLine(L(R.string.approval_history_when), MyFormat.dayTime(a.askedAt)) }
@@ -41,8 +41,8 @@ public struct PastApprovalSheet: View {
 
     private func pastLine(_ label: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(label).font(KeloFont.small).foregroundStyle(c.muted).frame(minWidth: 64, alignment: .leading)
-            Text(value).font(KeloFont.small).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
+            ApprovalValueText(label).font(KeloFont.small).foregroundStyle(c.muted).frame(minWidth: 64, alignment: .leading)
+            ApprovalValueText(value).font(KeloFont.small).foregroundStyle(c.ink)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }

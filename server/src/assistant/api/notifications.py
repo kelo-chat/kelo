@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import Any, Literal
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import Response
 from ..avatar import AvatarError, MAX_BYTES as MAX_AVATAR
@@ -51,8 +51,10 @@ def router(ctx: AppContext) -> APIRouter:
 
     # ---- notifications -----------------------------------------------------------------------------------------------------------
     @router.get("/api/notifications", dependencies=[Depends(require_auth)])
-    async def get_notifications(after: int = 0, limit: int = 50) -> dict[str, Any]:
-        return activity.notifications(after, limit)
+    async def get_notifications(after: int = 0, limit: int = 50, order: Literal["desc", "asc"] = "desc") -> dict[str, Any]:
+        """order=desc (default, the released apps): the newest notes above `after` first. order=asc: the oldest first, for a phone
+        that pages forward with its cursor (the next page starts after the last id it got)."""
+        return activity.notifications(after, limit, order)
 
     @router.get("/api/notifications/settled", dependencies=[Depends(require_auth)])
     async def settled_notifications(ids: str = "") -> dict[str, Any]:

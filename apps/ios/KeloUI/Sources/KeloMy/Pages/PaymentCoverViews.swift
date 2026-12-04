@@ -43,13 +43,13 @@ struct PaymentCoverSection: View {
     }
 
     private func orderRow(_ p: Preapproval) -> some View {
-        let what = TokenText.fit(PaymentCoverRules.what(intent: p.intent, items: p.items), max: 40)
+        let what = PaymentCoverRules.what(intent: p.intent, items: p.items)
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(what).font(KeloFont.bodyLarge.weight(.medium)).foregroundStyle(c.ink).lineLimit(3)
+                ApprovalValueText(what).font(KeloFont.bodyLarge.weight(.medium)).foregroundStyle(c.ink)
                 Text(L(R.string.paycover_cap, MyFormat.money(p.maxTotal, currency: p.currency))).font(KeloFont.small).foregroundStyle(c.ink)
                 if p.expiresAt > 0 { Text(L(R.string.paycover_until, MyFormat.dayTime(Double(p.expiresAt)))).font(KeloFont.small).foregroundStyle(c.muted) }
-                Text("\(preapprovalFor(schedule: p.forSchedule, name: p.ownerName)) · \(L(R.string.paycover_one_order))")
+                ApprovalValueText("\(preapprovalFor(schedule: p.forSchedule, name: p.ownerName)) · \(L(R.string.paycover_one_order))")
                     .font(KeloFont.label).foregroundStyle(c.muted).fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -63,9 +63,9 @@ struct PaymentCoverSection: View {
         let name = a.scheduleName.isEmpty ? L(R.string.paycover_for_a_schedule) : a.scheduleName
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(TokenText.fit(name, max: 40)).font(KeloFont.bodyLarge.weight(.medium)).foregroundStyle(c.ink).lineLimit(2)
-                Text([a.shop, a.paymentLabel].filter { !$0.isEmpty }.map { TokenText.fit($0, max: 30) }.joined(separator: " · "))
-                    .font(KeloFont.small).foregroundStyle(c.ink).lineLimit(3)
+                ApprovalValueText(name).font(KeloFont.bodyLarge.weight(.medium)).foregroundStyle(c.ink)
+                ApprovalValueText([a.shop, a.paymentLabel].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(KeloFont.small).foregroundStyle(c.ink)
                 Text(L(R.string.paycover_allow_scope)).font(KeloFont.label).foregroundStyle(c.muted).fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)

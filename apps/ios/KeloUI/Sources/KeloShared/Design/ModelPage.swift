@@ -68,9 +68,9 @@ public struct ModelPage: View {
                 if addingEndpoint {
                     KeyBox {
                         FieldLabel(L(R.string.endpoint_name))
-                        KeloTextField(L(R.string.endpoint_name_hint), text: $addName, maxLength: 40)
+                        KeloTextField(L(R.string.endpoint_name_hint), text: $addName)
                         FieldLabel(L(R.string.model_url_label))
-                        KeloTextField(L(R.string.model_url_placeholder), text: $addUrl, keyboard: .url, maxLength: 300)
+                        KeloTextField(L(R.string.model_url_placeholder), text: $addUrl, keyboard: .url)
                         HStack(spacing: 12) {
                             PrimaryButton(L(R.string.save), enabled: !vm.savingEndpoint && !addName.trimmingCharacters(in: .whitespaces).isEmpty && !addUrl.trimmingCharacters(in: .whitespaces).isEmpty) {
                                 vm.addEndpoint(name: addName, baseUrl: addUrl) {
@@ -277,7 +277,7 @@ public struct ModelPage: View {
             }
         }
         if custom.wrappedValue || (shownList?.models.isEmpty ?? true) {
-            KeloTextField(L(R.string.model_picker_custom_placeholder), text: value, keyboard: .ascii, maxLength: 200)
+            KeloTextField(L(R.string.model_picker_custom_placeholder), text: value, keyboard: .ascii)
         }
     }
 
@@ -379,7 +379,7 @@ public struct ModelPage: View {
             if isUser || isCustom {
                 if editingName {
                     FieldLabel(L(R.string.endpoint_name))
-                    KeloTextField(L(R.string.endpoint_name_hint), text: $renameInput, maxLength: 40)
+                    KeloTextField(L(R.string.endpoint_name_hint), text: $renameInput)
                     HStack(spacing: 12) {
                         PrimaryButton(L(R.string.save), enabled: !renameInput.trimmingCharacters(in: .whitespaces).isEmpty || isCustom) {
                             vm.renameEndpoint(cur.name, name: renameInput) {
@@ -413,7 +413,7 @@ public struct ModelPage: View {
                 LinkButton(L(R.string.model_url_change)) { urlInput = saved; vm.clearUrlMsg(); editingUrl = true }
             } else {
                 FieldLabel(L(R.string.model_url_label))
-                KeloTextField(L(R.string.model_url_placeholder), text: $urlInput, keyboard: .url, maxLength: 300) { saveUrl() }
+                KeloTextField(L(R.string.model_url_placeholder), text: $urlInput, keyboard: .url) { saveUrl() }
                 PrimaryButton(L(R.string.save), enabled: !vm.savingUrl && !urlInput.trimmingCharacters(in: .whitespaces).isEmpty) { saveUrl() }
                 MutedText(L(R.string.model_url_help), small: true)
                 if !saved.isEmpty { LinkButton(L(R.string.cancel)) { editingUrl = false; urlInput = ""; vm.clearUrlMsg() } }
@@ -435,7 +435,7 @@ public struct ModelPage: View {
                 MutedText(L(R.string.model_key_env), small: true)
             case .none:
                 MutedText(L(R.string.model_key_none), small: true)
-                KeloTextField(L(R.string.model_key_paste), text: $keyInput, secure: true, keyboard: .ascii, maxLength: 512)
+                KeloTextField(L(R.string.model_key_paste), text: $keyInput, secure: true, keyboard: .ascii)
                 PrimaryButton(L(R.string.save), enabled: KeyRules.keyReady(keyInput)) { vm.saveKey(keyInput) { keyInput = "" } }
             }
             if !vm.keyMsg.isEmpty { MutedText(vm.keyMsg, small: true) }

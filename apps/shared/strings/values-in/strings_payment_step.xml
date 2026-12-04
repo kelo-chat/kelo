@@ -5,6 +5,7 @@
     <string name="pay_step_title_otp">Masukkan kode sekali pakai</string>
     <string name="pay_step_title_passkey">Konfirmasi dengan passkey</string>
     <string name="pay_step_title_pin">Masukkan PIN pembayaran</string>
+    <string name="pay_steps_earlier">Langkah pembayaran sebelumnya yang sudah selesai: %1$d</string>
     <string name="pay_step_copy">Salin kode</string>
     <string name="pay_step_tap_copy">Ketuk kode untuk menyalin</string>
     <string name="pay_step_copied">Disalin</string>

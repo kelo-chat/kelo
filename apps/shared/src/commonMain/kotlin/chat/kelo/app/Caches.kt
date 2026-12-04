@@ -22,6 +22,10 @@ object Caches {
     val MY = CacheSlot("my", MyOverview.serializer())
     val CONNECTORS = CacheSlot("connectors", ListSerializer(Connector.serializer()))
     val GOALS = CacheSlot("goals", ListSerializer(Goal.serializer()))
+    /** The reply this phone started and follows, by its id ("" once it is over): picked up again after the app was killed meanwhile */
+    val FOLLOWING = CacheSlot("following", String.serializer())
+    /** The sends the app made that the server may not have yet (text, id, what they carried): checked again on the next start */
+    val PENDING = CacheSlot("pending_sends", ListSerializer(chat.kelo.app.chat.SentRef.serializer()))
     /** The providers the chat's model and effort chips need */
     val PROVIDERS = CacheSlot("providers", ListSerializer(ProviderInfo.serializer()))
     /** The providers as 마이 → 모델 shows them (its provider list shows at once on the next open; see [chat.kelo.app.chat.ModelCatalog]) */
@@ -33,5 +37,5 @@ object Caches {
     val AVATAR = CacheSlot("avatar", chat.kelo.app.agent.AvatarBlob.serializer())
 
     /** Read into memory at start-up, while the splash screen shows */
-    val ALL: List<CacheSlot<*>> = listOf(PROFILE, MESSAGES, PROVIDERS, MODEL_LISTS, MY, CONNECTORS, GOALS, PROVIDER_DETAILS)
+    val ALL: List<CacheSlot<*>> = listOf(PROFILE, MESSAGES, PROVIDERS, MODEL_LISTS, MY, CONNECTORS, GOALS, PROVIDER_DETAILS, FOLLOWING, PENDING)
 }

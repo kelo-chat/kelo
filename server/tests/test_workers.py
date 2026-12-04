@@ -45,6 +45,9 @@ class Brain:
 
     async def __call__(self, provider, request, **kw):
         kind = role_of(request)
+        # a model without assistant prefill (claude-fable-5-2 on the anthropic wire) answers 400 to a request that ends with an assistant
+        # message: every run of every test is held to it, as the real API holds it (the 2026-11-30 incident)
+        assert request.messages[-1]["role"] != "assistant", f"a {kind} request ended with an assistant message: {str(request.messages[-1].get('content'))[:80]}"
         self.calls[kind].append(request)
         out = self.scripts[kind](request, len(self.calls[kind]) - 1)
         if asyncio.iscoroutine(out):
@@ -668,3 +671,33 @@ def test_the_brief_asks_for_the_newest_word_and_the_relay_tools_for_only_what_ch
     assert "answer_to" in wm and "the user's answer" in note
     d = tools["delegate"].description
     assert "the limits they set and no others" in d and len(d) < 920
+
+
+def test_the_delegate_tool_asks_for_the_owners_instruction_as_given_and_no_added_steps():
+    """The 2026-11-30 incident: the brief the main agent wrote widened the owner's duplicate check to the purchase history before, during and
+    after. The tool text asks for the user's instruction as they gave it, with no steps or checks of the agent's own (general words)."""
+    from assistant.workers import Workers
+    desc = Workers.__dict__ and __import__("assistant.workers", fromlist=["x"])
+    import inspect, re
+    src = inspect.getsource(desc)
+    text = re.sub(r"\s+", " ", src.replace('"\n                 "', ""))
+    assert "as the user gave it" in text
+    assert "Add no steps or checks of your own and do not widen one they described" in text
+
+
+async def test_the_job_brief_carries_the_task_as_the_agent_wrote_it_and_the_server_adds_no_step_of_its_own(tmp_path):
+    seen = []
+
+    def worker(req, n):
+        seen.extend(str(m.get("content")) for m in req.messages)
+        return call("report", {"status": "done", "summary": "끝"}, cid=f"r{n}")
+    task = "같은 회차 구매내역이 이미 있으면 사지 않는다. 없으면 구매한다."
+    brain = Brain(chat=delegating({"task": task, "kind": "general"}), worker=worker, handoff=lambda r, n: say("끝"))
+    app = create_app(app_settings(tmp_path), tools=[], stream_fn=brain, with_worker_tools=True)
+    async with Running(app) as srv, httpx.AsyncClient(base_url=srv.url, headers=AUTH) as c:
+        await follow(c, (await c.post("/api/turns", json={"text": "해줘"})).json()["id"])
+        await until(lambda: one_worker(c, "done"), tries=600)
+    brief = next(b for b in seen if JOB_MARK in b)
+    assert task in brief
+    after = brief.split(task, 1)[1]
+    assert after.startswith("\nMessages that come after this brief")                      # the server's next line is its fixed note, not a step

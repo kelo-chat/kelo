@@ -51,31 +51,31 @@ fun TaskGrantApproval(g: TaskGrantAsk, open: Boolean, outcome: @Composable () ->
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (g.taskName.isNotBlank()) {
-                Text(listOf(g.taskName, g.taskWhen).filter { it.isNotBlank() }.joinToString(" · "),
+                chat.kelo.app.chat.ApprovalValueText(listOf(g.taskName, g.taskWhen).filter { it.isNotBlank() }.joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall, color = c.muted)
             }
             GrantPart(KeloIcons.Bell, string(Res.string.task_grant_when)) {
-                Text(g.trigger, style = MaterialTheme.typography.bodyMedium, color = c.ink)
+                chat.kelo.app.chat.ApprovalValueText(g.trigger, style = MaterialTheme.typography.bodyMedium, color = c.ink)
             }
             GrantPart(KeloIcons.Spark, string(Res.string.task_grant_does)) {
-                Text(g.action, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = c.ink)
+                chat.kelo.app.chat.ApprovalValueText(g.action, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = c.ink)
             }
             g.purchase?.let { p ->
                 HorizontalDivider(color = c.line)
                 GrantPart(KeloIcons.Package, string(Res.string.task_grant_buy)) {
-                    Text(p.what, style = MaterialTheme.typography.bodyMedium, color = c.ink)
-                    if (p.site.isNotBlank()) Text(p.site, style = MaterialTheme.typography.bodySmall, color = c.muted)
+                    chat.kelo.app.chat.ApprovalValueText(p.what, style = MaterialTheme.typography.bodyMedium, color = c.ink)
+                    if (p.site.isNotBlank()) chat.kelo.app.chat.ApprovalValueText(p.site, style = MaterialTheme.typography.bodySmall, color = c.muted)
                 }
                 GrantPart(KeloIcons.Receipt, string(Res.string.task_grant_limits)) {
-                    Text(string(Res.string.task_grant_per_time, p.maxAmountText), style = MaterialTheme.typography.bodyMedium,
+                    chat.kelo.app.chat.ApprovalValueText(string(Res.string.task_grant_per_time, p.maxAmountText), style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold, color = c.ink)
-                    Text(timesText(p.maxCount), style = MaterialTheme.typography.bodySmall, color = c.ink)
-                    if (p.monthlyCapText.isNotBlank()) Text(string(Res.string.task_grant_monthly, p.monthlyCapText),
+                    chat.kelo.app.chat.ApprovalValueText(timesText(p.maxCount), style = MaterialTheme.typography.bodySmall, color = c.ink)
+                    if (p.monthlyCapText.isNotBlank()) chat.kelo.app.chat.ApprovalValueText(string(Res.string.task_grant_monthly, p.monthlyCapText),
                         style = MaterialTheme.typography.bodySmall, color = c.muted)
                 }
                 p.card?.let { card ->
                     GrantPart(KeloIcons.Card, string(Res.string.task_grant_card)) {
-                        Text(listOf(card.label, card.last4.takeIf { it.isNotBlank() }?.let { "••$it" }).filterNotNull().joinToString(" "),
+                        chat.kelo.app.chat.ApprovalValueText(listOf(card.label, card.last4.takeIf { it.isNotBlank() }?.let { "••$it" }).filterNotNull().joinToString(" "),
                             style = MaterialTheme.typography.bodyMedium, color = c.ink)
                         val line = when (TaskGrantRules.cardLine(p)) {
                             CardLimitLine.AUTO_LIMIT -> string(Res.string.task_grant_card_limit, card.autoLimitText, p.maxAmountText)
@@ -84,36 +84,36 @@ fun TaskGrantApproval(g: TaskGrantAsk, open: Boolean, outcome: @Composable () ->
                             CardLimitLine.NONE -> ""
                         }
                         if (line.isNotEmpty()) {
-                            Text(line, style = MaterialTheme.typography.bodySmall,
+                            chat.kelo.app.chat.ApprovalValueText(line, style = MaterialTheme.typography.bodySmall,
                                 color = if (TaskGrantRules.aboveCardLimit(p) || card.phoneOnly) c.warn else c.muted)
                         }
                     }
                 }
                 if (p.shipping.isNotBlank()) {
                     GrantPart(KeloIcons.MapPin, string(Res.string.task_grant_ship_to)) {
-                        Text(p.shipping, style = MaterialTheme.typography.bodySmall, color = c.ink)
+                        chat.kelo.app.chat.ApprovalValueText(p.shipping, style = MaterialTheme.typography.bodySmall, color = c.ink)
                     }
                 }
             }
             g.send?.let { s ->
                 HorizontalDivider(color = c.line)
                 GrantPart(KeloIcons.Send, string(Res.string.task_grant_send_to)) {
-                    Text(TaskGrantRules.recipients(s), style = MaterialTheme.typography.bodyMedium, color = c.ink)
-                    Text(timesText(s.maxCount), style = MaterialTheme.typography.bodySmall, color = c.muted)
+                    chat.kelo.app.chat.ApprovalValueText(TaskGrantRules.recipients(s), style = MaterialTheme.typography.bodyMedium, color = c.ink)
+                    chat.kelo.app.chat.ApprovalValueText(timesText(s.maxCount), style = MaterialTheme.typography.bodySmall, color = c.muted)
                 }
                 if (s.template.isNotBlank()) {
                     GrantPart(KeloIcons.Chat, string(Res.string.task_grant_message)) {
-                        Text(s.template, style = MaterialTheme.typography.bodyMedium, color = c.ink)
-                        if (s.varies.isNotBlank()) Text(string(Res.string.task_grant_varies, s.varies), style = MaterialTheme.typography.bodySmall, color = c.muted)
+                        chat.kelo.app.chat.ApprovalValueText(s.template, style = MaterialTheme.typography.bodyMedium, color = c.ink)
+                        if (s.varies.isNotBlank()) chat.kelo.app.chat.ApprovalValueText(string(Res.string.task_grant_varies, s.varies), style = MaterialTheme.typography.bodySmall, color = c.muted)
                     }
                 }
             }
             g.change?.let { ch ->
                 HorizontalDivider(color = c.line)
                 GrantPart(KeloIcons.Edit, string(Res.string.task_grant_change)) {
-                    Text(ch.what, style = MaterialTheme.typography.bodyMedium, color = c.ink)
-                    Text(TaskGrantRules.places(ch), style = MaterialTheme.typography.bodySmall, color = c.muted)
-                    Text(timesText(ch.maxCount), style = MaterialTheme.typography.bodySmall, color = c.muted)
+                    chat.kelo.app.chat.ApprovalValueText(ch.what, style = MaterialTheme.typography.bodyMedium, color = c.ink)
+                    chat.kelo.app.chat.ApprovalValueText(TaskGrantRules.places(ch), style = MaterialTheme.typography.bodySmall, color = c.muted)
+                    chat.kelo.app.chat.ApprovalValueText(timesText(ch.maxCount), style = MaterialTheme.typography.bodySmall, color = c.muted)
                     Text(string(if (ch.allowDelete) Res.string.task_grant_delete_yes else Res.string.task_grant_delete_no),
                         style = MaterialTheme.typography.bodySmall, color = if (ch.allowDelete) c.warn else c.muted)
                 }
@@ -121,16 +121,16 @@ fun TaskGrantApproval(g: TaskGrantAsk, open: Boolean, outcome: @Composable () ->
             g.apply?.let { a ->
                 HorizontalDivider(color = c.line)
                 GrantPart(KeloIcons.Edit, string(Res.string.task_grant_apply)) {
-                    Text(a.what, style = MaterialTheme.typography.bodyMedium, color = c.ink)
-                    if (a.site.isNotBlank()) Text(a.site, style = MaterialTheme.typography.bodySmall, color = c.muted)
-                    Text(string(Res.string.task_grant_apply_per_run, a.maxCount), style = MaterialTheme.typography.bodySmall, color = c.ink)
-                    if (a.total > 0) Text(string(Res.string.task_grant_apply_total, a.total), style = MaterialTheme.typography.bodySmall, color = c.muted)
+                    chat.kelo.app.chat.ApprovalValueText(a.what, style = MaterialTheme.typography.bodyMedium, color = c.ink)
+                    if (a.site.isNotBlank()) chat.kelo.app.chat.ApprovalValueText(a.site, style = MaterialTheme.typography.bodySmall, color = c.muted)
+                    chat.kelo.app.chat.ApprovalValueText(string(Res.string.task_grant_apply_per_run, a.maxCount), style = MaterialTheme.typography.bodySmall, color = c.ink)
+                    if (a.total > 0) chat.kelo.app.chat.ApprovalValueText(string(Res.string.task_grant_apply_total, a.total), style = MaterialTheme.typography.bodySmall, color = c.muted)
                 }
             }
             g.login?.let { l ->
                 HorizontalDivider(color = c.line)
                 GrantPart(KeloIcons.Key, string(Res.string.task_grant_login)) {
-                    Text(string(Res.string.task_grant_login_line, l.label, l.site), style = MaterialTheme.typography.bodyMedium, color = c.ink)
+                    chat.kelo.app.chat.ApprovalValueText(string(Res.string.task_grant_login_line, l.label, l.site), style = MaterialTheme.typography.bodyMedium, color = c.ink)
                 }
             }
         }
@@ -155,7 +155,7 @@ fun UrgentLine(missed: String) {
         verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(KeloIcons.Alert, contentDescription = null, tint = c.dangerInk, modifier = Modifier.size(16.dp))
-        Text(
+        chat.kelo.app.chat.ApprovalValueText(
             if (missed.isNotBlank()) string(Res.string.task_grant_urgent_missed, missed) else string(Res.string.task_grant_urgent),
             style = MaterialTheme.typography.bodySmall, color = c.dangerInk, modifier = Modifier.weight(1f),
         )
@@ -168,7 +168,7 @@ private fun GrantPart(icon: ImageVector, title: String, content: @Composable () 
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Icon(icon, contentDescription = null, tint = c.muted, modifier = Modifier.size(16.dp))
-            Text(title, style = MaterialTheme.typography.labelMedium, color = c.muted)
+            chat.kelo.app.chat.ApprovalValueText(title, style = MaterialTheme.typography.labelMedium, color = c.muted)
         }
         Column(Modifier.padding(start = 22.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) { content() }
     }

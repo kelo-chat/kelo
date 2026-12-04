@@ -115,7 +115,7 @@ public enum SignInRules {
     public static func isDeviceCode(_ s: SignInSession) -> Bool { s.kind == "device_code" }
     public static func pasteReady(_ text: String) -> Bool {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !t.isEmpty && !t.contains(where: \.isWhitespace) && t.count <= 4096
+        return !t.isEmpty && !t.contains(where: \.isWhitespace)
     }
     public static func finished(_ s: SignInSession) -> Bool { s.state == "done" }
     public static func ended(_ s: SignInSession) -> Bool { s.state == "failed" || s.state == "expired" }

@@ -84,6 +84,7 @@ import chat.kelo.desktop.core.MY_PAGE_CLEANUP
 import chat.kelo.desktop.core.MY_PAGE_MODEL
 import chat.kelo.desktop.core.MY_PAGE_AGENT
 import chat.kelo.desktop.core.MY_PAGE_WALLET
+import chat.kelo.app.notify.ChatReturnRule
 import chat.kelo.app.notify.OpenTarget
 import chat.kelo.app.agent.ownTabId
 import chat.kelo.app.shell.PairAgainScreen
@@ -179,6 +180,7 @@ private fun ShellBody(app: AppContainer, chat: ChatViewModel, page: Page, onNavi
         val target = openRequest ?: return@LaunchedEffect
         app.openRequests.value = null
         app.chatSearchOpen.value = false   // a notification, a card's button or the tray: whatever it opens, the search page closes
+        ChatReturnRule.emit(target, app.chatReturns)
         when (target) {
             OpenTarget.Chat -> { app.liveTab.value = null; onPage(Page.CHAT) }
             // Kelo is locked (Keyguard): only an owner phone unlocks it; this computer shows the locked banner (spec 2.4: no key here)

@@ -5,6 +5,7 @@
     <string name="pay_step_title_otp">أدخل رمز الاستخدام لمرة واحدة</string>
     <string name="pay_step_title_passkey">أكّد بمفتاح المرور</string>
     <string name="pay_step_title_pin">أدخل رمز الدفع</string>
+    <string name="pay_steps_earlier">خطوات الدفع السابقة المنتهية: %1$d</string>
     <string name="pay_step_copy">نسخ الرمز</string>
     <string name="pay_step_tap_copy">اضغط على الرمز لنسخه</string>
     <string name="pay_step_copied">تم النسخ</string>

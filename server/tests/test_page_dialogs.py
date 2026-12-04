@@ -88,6 +88,24 @@ async def test_the_user_at_the_controls_an_allowed_purchase_or_the_order_still_a
     assert seen["answer"] == "ok" and seen["text"] == "The page asked: “Pay 24,000?” It was answered OK."
 
 
+async def test_with_an_approved_payment_only_checkout_submits_own_press_answers_a_native_pop_up_ok():
+    """p-pay-direct-click: after checkout_review approved a payment on the tab (its press record), a pop-up raised by a plain step inside the
+    purchase window is answered Cancel; one raised while checkout_submit presses (or carries the confirm step) is answered OK. Without such a
+    payment (confirm_purchase, the older path) the window still answers as before."""
+    session, page = shop()
+    await session.page()
+    session.allow_purchase("shop.example.com")
+    session.await_press(__import__("assistant.tools.checkout", fromlist=["UNREAD_PAGE"]).UNREAD_PAGE, "rv_1")   # an approved checkout_review payment
+    session.mark_pressed()
+    assert (await pop(page, "confirm", "Pay 24,000?")).answer == "dismiss"      # a plain step inside the window: Cancel
+    session.submitting(True)
+    assert (await pop(page, "confirm", "Pay 24,000?")).answer == "accept"       # checkout_submit's own press: OK
+    session.submitting(False)
+    session.end_purchase()
+    session.allow_purchase("shop.example.com")                                   # no checkout_review payment: the window answers as before
+    assert (await pop(page, "confirm", "Pay 24,000?")).answer == "accept"
+
+
 def test_a_tab_keeps_its_newest_pop_up_for_the_live_view_and_counts_what_a_step_must_compare():
     tab = TabDialogs()
     now = time.time()

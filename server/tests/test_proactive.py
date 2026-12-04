@@ -3,6 +3,7 @@ preferences file, and delivery as chat message + notification (fake model, fake 
 
 import asyncio
 import json
+import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -12,6 +13,8 @@ import pytest
 from assistant.home import Home
 from assistant.owner_copies import OwnerCopies
 from notify_fake import FakeRules
+from assistant import proactive
+from assistant.agent import fence
 from assistant.proactive import Proactive, find_date, in_waking_hours, section
 from assistant.providers import Done, TextDelta
 from assistant.schedules import Schedules
@@ -68,8 +71,11 @@ class Judge:
     async def __call__(self, provider, request, **kw):
         self.requests.append(request)
         body = request.messages[-1]["content"]
-        items = [line.split(". ", 1) for line in body.split("Items:\n", 1)[1].splitlines() if ". " in line]
-        out = self.decide([(int(n), text) for n, text in items])
+        head, listed = body.split("Items:\n", 1)
+        words = {int(m.group(1)): m.group(2) for m in (re.match(r"#(\d+) (.*)", ln) for ln in fence.all_inside(head).splitlines()) if m}
+        items = [line.split(". ", 1) for line in listed.splitlines() if ". " in line]
+        # a model reads the marked words of an item with its line (the words of others are in the blocks above the list)
+        out = self.decide([(int(n), text + (" " + words[int(n)] if int(n) in words else "")) for n, text in items])
         yield TextDelta(json.dumps({"items": out}, ensure_ascii=False))
         yield Done("stop")
 
@@ -170,7 +176,7 @@ async def test_daily_caps_two_regular_three_with_today_and_now_goes_out_at_once(
     p.stream_fn = Judge(lambda items: [{"n": n, "urgency": "지금" if "회의" in t else "보통", "due": soon, "reason": "테스트", "message": f"알림 {n}"}
                                        for n, t in items])                  # (the held leftovers are judged again too: regular, still over the cap)
     r = await p.run()
-    assert r["sent"] == 1 and sent[-1]["urgency"] == "지금" and sent[-1]["title"] == "회의 장소 변경"
+    assert r["sent"] == 1 and sent[-1]["urgency"] == "지금" and sent[-1]["title"] == "mail" and "회의 장소 변경" in sent[-1]["notice"]   # the task is titled by the label; the push keeps the subject
     # the next day the leftovers are looked at again
     clock.t = ts(2026, 11, 8, 9, 0)
     p.stream_fn = all_as("보통")
@@ -231,9 +237,9 @@ async def test_the_users_preferences_are_read_by_the_model_and_drop_items_in_cod
     await p.run()
     shown = judge.requests[0].messages[-1]["content"]
     assert "광고 모음" not in shown.split("Items:")[1] and "택배 도착 예정" in shown and "## 알려 줘" in shown
-    assert [s["title"] for s in sent] == ["택배 도착 예정"]
+    assert [s["title"] for s in sent] == ["mail"] and "택배 도착 예정" in sent[0]["notice"]   # the task's title is the label; the push names the subject
     assert any(x["reason"] == "It is on your don't-tell-me list" for x in p.log())
-    assert len(rules.calls) == 1 and [x["text"] for x in rules.calls[0]["items"]][0].startswith("주말 특가 광고 모음")
+    assert len(rules.calls) == 1 and "주말 특가 광고 모음" in [x["text"] for x in rules.calls[0]["items"]][0]
 
 
 async def test_rules_nobody_can_read_hold_proactive_items_back_unrecorded(tmp_path):
@@ -248,7 +254,7 @@ async def test_rules_nobody_can_read_hold_proactive_items_back_unrecorded(tmp_pa
     p.notify_block = FakeRules("ads").block
     clock.t += 3 * 3600
     await p.run()
-    assert [s["title"] for s in sent] == ["택배 도착 예정"]
+    assert [s["title"] for s in sent] == ["mail"] and "택배 도착 예정" in sent[0]["notice"]
 
 
 async def test_goals_commitments_and_already_told_runs_are_candidates(tmp_path):
@@ -308,7 +314,8 @@ async def test_api_switch_log_and_delivery_as_a_chat_message_with_a_notification
     s = Settings(token=TOKEN, provider="p", model="m", cdp_host=None, db_path=str(tmp_path / "a.db"), scheduler=False,
                  home_dir=str(tmp_path / "home"))
     async with Running(create_app(s, tools=[], stream_fn=judge)) as srv, httpx.AsyncClient(base_url=srv.url, headers=AUTH) as c:
-        await c.put("/api/profile", json={"timezone": "Asia/Seoul", "agent_name": "켈로"})
+        srv.server.config.app.state.store.set_profile(timezone="Asia/Seoul")   # PUT /api/profile took a zone only since p-server-local-days: set it on the store
+        await c.put("/api/profile", json={"agent_name": "켈로"})
         got = (await c.get("/api/proactive")).json()
         assert got["enabled"] is False and got["wake_start"] == "07:00" and got["wake_end"] == "22:00" and got["daily_regular"] == 2
         assert got["daily_total"] == 3 and got["every_minutes"] == 120 and got["prefs_file"] == "NOTIFY_PREFS.md"
@@ -463,3 +470,49 @@ async def test_a_manual_run_is_not_held_back_but_counts(tmp_path):
     one_new_mail(mail, 2)
     assert (await p.run())["sent"] == 1                      # the owner pressed "run now"
     assert p.public()["guard"]["backoff_level"] == 2
+
+
+def test_the_judge_prompt_lists_no_things_to_prepare_for_big_events():
+    coming_up = proactive.PROMPT.split('marked "coming up"', 1)[1].split("\n-", 1)[0]
+    assert re.search(r"\([^)]*,[^)]*\)", coming_up) is None
+    prepare_first = next(line for line in proactive.PROMPT.splitlines() if line.startswith("Prepare first:"))
+    assert re.search(r"\([^)]*,[^)]*\)", prepare_first) is None
+    assert "work out something the user would otherwise have to work out themselves" in prepare_first
+
+
+def test_the_big_event_tool_text_says_nothing_about_preparing(tmp_path):
+    _, _, _, p, _ = setup(tmp_path, all_as("보통"), FakeMail([]))
+    assert "prepare" not in p.ahead_tool().description.lower()
+
+
+def test_lead_told_reads_help_items_and_the_ledger(tmp_path):
+    from assistant import situation
+    from assistant.home import Home
+    from assistant.proactive import SENT_KEEP, Candidate, Proactive
+    from assistant.store import Store
+
+    async def no_stream(*_a, **_kw):
+        if False:
+            yield None
+
+    store = Store()
+    store._db.executescript(situation.SCHEMA)
+    now = 1000.0
+    p = Proactive(store, Home(tmp_path / "home"), stream_fn=no_stream, model=lambda: None, deliver=lambda _i: None, clock=lambda: now)
+    assert not p.lead_told("k0", now)
+    store._run("INSERT INTO help_items(key, title, status, expires_at, created_at, updated_at, pass_at) VALUES(?,?,?,?,?,?,?)",
+               ("k1", "t", "dropped", now + 9e9, now, now, now))
+    assert not p.lead_told("k1", now)
+    store._run("INSERT INTO help_items(key, title, status, expires_at, created_at, updated_at, pass_at) VALUES(?,?,?,?,?,?,?)",
+               ("k2", "t", "told", now + 9e9, now, now, now))
+    assert p.lead_told("k2", now)
+    p._record(Candidate("k3", "calendar", "t"), "sent", "old pass", keep=SENT_KEEP)
+    assert p.lead_told("k3", now)
+    assert not p.lead_told("k3", now + SENT_KEEP + 1)
+    p._record(Candidate("k4", "follow", "t"), "sent", "follow", keep=SENT_KEEP)
+    assert p.lead_told("k4", now) and not p.lead_told("k4", now, skip_source="follow")
+    store._run("INSERT INTO proactive_held(key, source, title, urgency, held_at, expires_at) VALUES(?,?,?,?,?,?)",
+               ("k5", "calendar", "t", "regular", now, now + 9e9))
+    assert p.lead_told("k5", now)
+    assert not Proactive(Store(), Home(tmp_path / "h2"), stream_fn=no_stream, model=lambda: None, deliver=lambda _i: None,
+                         clock=lambda: now).lead_told("k6", now)

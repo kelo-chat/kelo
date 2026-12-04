@@ -10,6 +10,9 @@
     <string name="report_reason_privacy">เปิดเผยข้อมูลส่วนตัว</string>
     <string name="report_reason_other">อย่างอื่น</string>
     <string name="report_comment_hint">มีอะไรเพิ่มเติมไหม (ไม่บังคับ)</string>
+    <string name="report_reply_cut">ส่งไปพร้อมการรายงานเฉพาะ %1$d ตัวอักษรแรกของคำตอบเท่านั้น</string>
+    <string name="report_asked_cut">ส่งพร้อมการรายงานเพียง %1$d ตัวอักษรแรกของคำถามของคุณ</string>
+    <string name="report_comment_cut">ส่งพร้อมการรายงานเพียง %1$d ตัวอักษรแรกของความคิดเห็น</string>
     <string name="report_include_asked">ส่งข้อความที่ฉันส่งไปก่อนหน้าด้วย</string>
     <string name="report_sent_title">สิ่งที่จะส่งไปยังผู้พัฒนา Kelo</string>
     <string name="report_sent_reply">คำตอบที่คุณรายงาน</string>

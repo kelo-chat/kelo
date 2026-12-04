@@ -19,7 +19,9 @@ enum ChatWords {
         case .stepLimit: L(R.string.chat_error_step_limit)
         case .message(let t): t
         case .pickModel(let d): L(R.string.chat_error_pick_model, d)
-        case .network: L(R.string.chat_error_network)
+        case .network, .notSent: L(R.string.chat_error_network)
+        case .maybeSent: L(R.string.chat_error_maybe_sent)
+        case .notStarted: L(R.string.chat_error_stored_no_reply)
         case .unsupported(let n): L(R.string.share_unsupported, n)
         case .shareFailed: L(R.string.share_failed)
         case .cameraDenied: L(R.string.chat_camera_denied)

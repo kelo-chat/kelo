@@ -29,6 +29,8 @@ from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from typing import Any
 
+from .outside_rule import asked_by_owner
+
 log = logging.getLogger("uvicorn.error")
 
 KINDS = ("key", "login", "card", "payment_pin")
@@ -112,6 +114,7 @@ CREATE TABLE IF NOT EXISTS secret_requests (
     task_id INTEGER,
     worker_id TEXT NOT NULL DEFAULT '',
     run_source TEXT NOT NULL DEFAULT '',
+    run_asked INTEGER NOT NULL DEFAULT 0,
     owner TEXT NOT NULL DEFAULT '',
     after_id INTEGER NOT NULL DEFAULT 0,
     state TEXT NOT NULL DEFAULT 'open',
@@ -143,8 +146,11 @@ class SecretRequests:
         self._waiters: dict[str, list[asyncio.Future[str]]] = {}
         with store._lock:
             store._db.executescript(SCHEMA)
-            if "username_hint" not in {c[1] for c in store._db.execute("PRAGMA table_info(secret_requests)")}:
+            have = {c[1] for c in store._db.execute("PRAGMA table_info(secret_requests)")}
+            if "username_hint" not in have:
                 store._db.execute("ALTER TABLE secret_requests ADD COLUMN username_hint TEXT NOT NULL DEFAULT ''")
+            if "run_asked" not in have:   # the run that asked was one the owner asked for (outside_rule.asked_by_owner): its carry-on is too
+                store._db.execute("ALTER TABLE secret_requests ADD COLUMN run_asked INTEGER NOT NULL DEFAULT 0")
             store._db.commit()
 
     # ------------------------------------------------------------------ reading
@@ -251,10 +257,10 @@ class SecretRequests:
             after = self.store._all("SELECT COALESCE(MAX(id), 0) AS m FROM messages")[0]["m"]
             rid = "sr_" + uuid.uuid4().hex[:16]
             self.store._run("INSERT INTO secret_requests(id, kind, name, label, hosts, reason, check_url, source, turn_id, task_id, worker_id, "
-                            "run_source, owner, after_id, state, created_at, username_hint) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'open', ?, ?)",
+                            "run_source, run_asked, owner, after_id, state, created_at, username_hint) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'open', ?, ?)",
                             (rid, kind, name, label[:80], json.dumps(list(hosts or [])), reason[:300], check_url, source,
-                             str(turn.get("turn_id") or ""), turn.get("task_id"), worker_id, str(turn.get("source") or ""), owner,
-                             int(after or 0), self.clock(), username_hint))
+                             str(turn.get("turn_id") or ""), turn.get("task_id"), worker_id, str(turn.get("source") or ""),
+                             int(asked_by_owner(turn)), owner, int(after or 0), self.clock(), username_hint))
         if source == "agent" and kind != "login" and self.on_open is not None:   # a login has its own follow-up item (followups.py)
             try:
                 self.on_open(self._row(rid) or {})

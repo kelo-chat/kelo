@@ -174,7 +174,7 @@ def test_everything_is_logged_newest_first_and_only_the_latest_entries_are_kept(
     for i in range(40):
         st.add_vault_log(f"item{i}", "used", "x" * 400, ok=i % 2 == 0)
     log = st.vault_log(100)
-    assert len(log) == 25 and log[0]["item"] == "item39" and log[-1]["item"] == "item15" and len(log[0]["detail"]) == 300
+    assert len(log) == 25 and log[0]["item"] == "item39" and log[-1]["item"] == "item15" and len(log[0]["detail"]) == 400   # whole: the vault log no longer cuts a detail at 300 (p-caps-pay-items)
     assert log[0]["ok"] is False and log[1]["ok"] is True and st.vault_log(3)[2]["item"] == "item37"
     assert LOG_KEEP == 1000
 

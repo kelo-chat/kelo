@@ -5,5 +5,7 @@
     <string name="approval_sign_subtitle">أكّد ببصمة الإصبع أو الوجه</string>
     <string name="approval_sign_failed">تعذّرت الموافقة على هذه الدفعة من هذا الهاتف. حاول مرة أخرى.</string>
     <string name="approval_sign_key_lost">مفتاح الموافقة لهذا الهاتف مفقود. أقرن هذا الهاتف بالخادم مرة أخرى.</string>
+    <string name="approval_key_pair_again">لا يمكن الموافقة على المدفوعات من هذا الهاتف: يحتفظ الخادم بمفتاح موافقة آخر له. أزل هذا الهاتف من «الأجهزة» ثم اقترنه من جديد.</string>
+    <string name="approval_key_not_registered">تعذّر تسجيل مفتاح الموافقة على المدفوعات لهذا الهاتف لدى الخادم. سيحاول Kelo مرة أخرى لاحقًا.</string>
     <string name="approval_pay_on_phone">وافِق على المدفوعات في تطبيق Kelo على الهاتف.</string>
 </resources>

@@ -35,26 +35,25 @@ async def test_incheon_flights_available_without_key_is_false():
     assert src_with_key.available() is True
 
 
+def icn_departures_payload(**item_overrides):
+    """The board's real answer shape (times as HHMM, tests/test_follow_sources.py fixture); overrides change one item's fields."""
+    item = {
+        "flightId": "KE123",
+        "gatenumber": "A11",
+        "terminalid": "T2",
+        "scheduleDateTime": "1405",
+        "remark": "출발",
+    }
+    item.update(item_overrides)
+    return {"response": {"body": {"items": [item]}}}
+
+
 @pytest.mark.asyncio
 async def test_incheon_flights_read_fake():
     async def fake_fetch(method: str, url: str, **kw):
         assert "serviceKey=my-key" in url
         assert "flight_id=KE123" in url
-        body = json.dumps({
-            "response": {
-                "body": {
-                    "items": [
-                        {
-                            "flightId": "KE123",
-                            "gatenumber": "A11",
-                            "terminalid": "T2",
-                            "scheduleDateTime": "1405",
-                            "remark": "출발",
-                        }
-                    ]
-                }
-            }
-        })
+        body = json.dumps(icn_departures_payload())
         return Reply(200, {}, body.encode(), False)
 
     src = IncheonFlights(key="my-key", fetcher=fake_fetch)

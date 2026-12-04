@@ -5,5 +5,7 @@
     <string name="approval_sign_subtitle">使用指纹或面部确认</string>
     <string name="approval_sign_failed">无法在此手机上批准这笔付款，请重试。</string>
     <string name="approval_sign_key_lost">找不到此手机的付款批准密钥。请将此手机重新与服务器配对。</string>
+    <string name="approval_key_pair_again">无法在这部手机上批准付款：服务器上保存的是这部手机的另一把批准密钥。请在“设备”中移除这部手机，然后重新配对。</string>
+    <string name="approval_key_not_registered">无法把这部手机的付款批准密钥登记到服务器。Kelo 稍后会再试。</string>
     <string name="approval_pay_on_phone">付款请在 Kelo 手机应用中批准。</string>
 </resources>

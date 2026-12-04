@@ -89,6 +89,8 @@
     <string name="chat_error_step_limit">Parou ao atingir o limite de etapas.</string>
     <string name="chat_error_pick_model">Ainda não há um modelo de IA escolhido. Toque no botão do modelo abaixo da caixa de mensagem, escolha um e envie de novo.</string>
     <string name="chat_error_network">A conexão caiu (erro de rede). A tela pode ter apagado ou o sinal falhou por um instante. Envie de novo.</string>
+    <string name="chat_error_maybe_sent">Não foi possível confirmar se a mensagem chegou ao servidor Kelo. Ela pode já estar lá, então não foi enviada de novo.</string>
+    <string name="chat_error_stored_no_reply">A Kelo recebeu sua mensagem, mas não foi possível iniciar a resposta. Toque em “Tentar de novo”.</string>
     <string name="chat_approval_deny">Negar</string>
     <string name="chat_approval_allow">Permitir</string>
     <string name="chat_model_none">Escolha um modelo</string>
@@ -228,6 +230,7 @@
     <string name="key_note_checked">O Kelo testa uma vez primeiro e só salva se funcionar. O valor fica guardado com criptografia e escondido do agente.</string>
     <string name="key_note_unchecked">Este serviço cobra até por pedidos de teste, então você vai saber se está certo no primeiro uso. O valor fica guardado com criptografia e escondido do agente.</string>
     <string name="key_file_failed">Não foi possível ler o arquivo.</string>
+    <string name="key_file_too_large">O arquivo tem %1$d KB, grande demais para ser um arquivo de chave.</string>
     <string name="browser_saved">Login salvo no Chaveiro · %1$s</string>
     <string name="browser_saved_default">Salvo</string>
     <string name="browser_ask">Deixe seu login com o Kelo (opcional)</string>

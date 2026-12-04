@@ -24,10 +24,10 @@ object DeviceModel {
      */
     fun name(manufacturer: String, model: String, marketName: String = ""): String {
         val m = model.trim()
-        marketName.trim().takeIf { it.isNotEmpty() && it.length <= 30 }?.let { return it }
+        marketName.trim().takeIf { it.isNotEmpty() }?.let { return it }
         if (m.startsWith("SM-")) {
             SAMSUNG[m.take(7)]?.let { return it }
-            return "Galaxy ($m)".take(30)
+            return "Galaxy ($m)"
         }
         if (m.isEmpty()) return "Android"
         val maker = manufacturer.trim()
@@ -35,7 +35,7 @@ object DeviceModel {
         return when {
             maker.isEmpty() || m.contains(maker, ignoreCase = true) || m.startsWith("Pixel") -> m
             else -> "${maker.replaceFirstChar { it.uppercase() }} $m"
-        }.take(30)
+        }
     }
 
     /** The vendor's marketing-name property, read without a permission ("" when the phone has none). */

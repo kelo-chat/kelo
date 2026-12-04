@@ -29,7 +29,7 @@ group = "chat.kelo"
  * Two numbers (docs/versioning.md):
  * - the release people see, `version` in the repository's version.json (e.g. 0.9.0), with `build` and `min_server`, compiled
  *   into chat.kelo.desktop.core.ReleaseInfo (shown in My, sent as X-Kelo-App, compared with the server's X-Kelo-Server);
- * - the installers' package number, `packageVersion` in apps/desktop/version.properties (1.0.8, ...): MSI needs MAJOR.MINOR.BUILD
+ * - the installers' package number, `packageVersion` in apps/desktop/version.properties (1.0.17 with release 0.11.0, ...): MSI needs MAJOR.MINOR.BUILD
  *   with MAJOR >= 1, macOS too, and an update needs a higher one; the MSIX adds a fourth part (packaging/windows/make_msix.ps1).
  *   `-PkeloVersion=X.Y.Z` overrides it for a one-off build only.
  */

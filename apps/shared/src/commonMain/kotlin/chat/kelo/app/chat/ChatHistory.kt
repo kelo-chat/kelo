@@ -28,12 +28,15 @@ internal class ChatHistory(private val host: ChatHost, private val sync: ChatSyn
         val ms = api.get<List<StoredMessage>>("/api/messages?limit=${ChatViewModel.PAGE}")
         host.sessions.keep(api, Caches.MESSAGES, ms)
         if (host.state.value.busy) return   // a reply started meanwhile: its own items are on screen
-        lastId = ms.lastOrNull()?.id ?: 0
         syncViews(api)
+        if (host.state.value.busy) return   // a send or a reply started while the views were asked for: its bubble has no stored id yet, so this page must not replace the list
+        lastId = ms.lastOrNull()?.id ?: 0
+        // the client ids of the owner's messages the server has: a red row whose id is among them was delivered
+        val delivered = ms.mapNotNullTo(HashSet()) { it.clientMessageId?.takeIf { id -> id.isNotEmpty() } }
         // the same rows (same keys) as the kept ones: the list updates in place, nothing jumps
         host.state.update {
             val kept = if (keepRows) refreshNewest(it.items, ms.map(::toChatItem)) else null
-            it.copy(items = withViews(kept ?: if (afterReply) mergeStored(it.items, ms.map(::toChatItem)) else ms.map(::toChatItem)),
+            it.copy(items = keepSendRows(it.items, withViews(kept ?: if (afterReply) mergeStored(it.items, ms.map(::toChatItem)) else ms.map(::toChatItem)), delivered),
             loaded = true, hasOlder = if (afterReply || kept != null) it.hasOlder else ms.size >= ChatViewModel.PAGE, offline = false,
             hasNewer = if (afterReply) it.hasNewer else false,
             secrets = chat.kelo.app.chat.vault.SecretRules.settled(it.secrets)) }
@@ -43,6 +46,21 @@ internal class ChatHistory(private val host: ChatHost, private val sync: ChatSyn
     }
 
     private fun mergeStored(shown: List<ChatItem>, stored: List<ChatItem>): List<ChatItem> = mergeStoredRows(shown, stored)
+
+    /**
+     * A send that did not reach the server keeps its row (its 다시 시도, or the note that it may have been sent) through a reload. The row
+     * goes only when the server has the message with the row's client id ([delivered]); a text match is never enough (two sends of the
+     * same text are two messages).
+     */
+    private fun keepSendRows(before: List<ChatItem>, after: List<ChatItem>, delivered: Set<String>): List<ChatItem> {
+        val keep = before.filter { r ->
+            val ref = sendRefOf(r)
+            // a stored message whose answer could not start keeps its row until the answer starts (its retry)
+            val gone = ref != null && ref.sendId in delivered && (r as? ChatItem.Error)?.error !is ChatError.StoredNoReply
+            ref != null && after.none { it.key == r.key } && !gone
+        }
+        return after + keep
+    }
 
     /** The server's views (the browser tabs and the phone the chat shows, GET /api/chat/views): fetched when they changed since [viewsVersion]. */
     private var viewsVersion = -1L
@@ -106,23 +124,25 @@ internal class ChatHistory(private val host: ChatHost, private val sync: ChatSyn
     /**
      * Opens the chat at message [id] (a search result, a notification). Already in the list: nothing to fetch ([ChatSearchRules.anchor]).
      * Otherwise its window (GET /api/messages/around) replaces the list, and the newest page comes back once the reader gets there.
-     * Returns whether the message is shown; false when it is unknown or hidden, or the server did not answer, and the list stays.
+     * Returns [OpenAt.Shown] when the message is on screen; [OpenAt.Missing] when it is unknown or hidden, or the server did not answer
+     * (the list stays); [OpenAt.Later] while a reply is written into the list: the caller asks again once the reply has ended.
      */
-    suspend fun openAt(id: Long): Boolean {
+    suspend fun openAt(id: Long): OpenAt {
         val shown = host.state.value
-        if (ChatSearchRules.anchor(shown.items.mapNotNull { (it as? ChatItem.Msg)?.id }, id) == ChatSearchRules.Anchor.Loaded) return true
-        if (shown.busy) return false   // a reply is being written into the list: it stays as it is
+        if (ChatSearchRules.anchor(shown.items.mapNotNull { (it as? ChatItem.Msg)?.id }, id) == ChatSearchRules.Anchor.Loaded) return OpenAt.Shown
+        if (shown.busy) return OpenAt.Later   // a reply is being written into the list: it stays as it is
         val window = try {
             host.api().get<List<StoredMessage>>(ChatSearchRules.aroundPath(id))
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            return false
+            return OpenAt.Missing
         }
-        if (ChatSearchRules.anchor(window.map { it.id }, id) == ChatSearchRules.Anchor.Missing) return false
+        if (ChatSearchRules.anchor(window.map { it.id }, id) == ChatSearchRules.Anchor.Missing) return OpenAt.Missing
+        if (host.state.value.busy) return OpenAt.Later   // a send started while the window was fetched: the list stays as it is
         host.state.update { it.copy(items = window.map(::toChatItem), hasOlder = true, hasNewer = true, loaded = true) }
         sync.loadFollowupsNow()
-        return true
+        return OpenAt.Shown
     }
 
     /**
@@ -163,7 +183,8 @@ internal class ChatHistory(private val host: ChatHost, private val sync: ChatSyn
 
     /** Another phone may have talked to the same assistant: while idle and in view, reload when the newest message changed. */
     suspend fun checkForNews() {
-        if (host.state.value.busy || host.state.value.hasNewer) return   // a search window stays; its end loads what is newer
+        if (host.state.value.hasNewer) return   // a search window stays; its end loads what is newer
+        if (host.state.value.busy) { addNewerReplies(); return }   // a reply runs: what else came in goes in before its bubble
         refreshing {
             val api = host.api()
             val viewsChanged = syncViews(api)
@@ -174,6 +195,31 @@ internal class ChatHistory(private val host: ChatHost, private val sync: ChatSyn
             } else if (viewsChanged && !host.state.value.busy) {
                 host.state.update { it.copy(items = withViews(it.items)) }   // a tab or the phone was shown or closed on the server
             }
+        }
+    }
+
+    /**
+     * While a reply runs, the stored replies newer than the newest message in the list (another phone's, a follow-up, a reply that ended
+     * while the app was away) go in before the live bubble, so they are not missing until the reply ends. The end of the reply reloads
+     * the list as usual.
+     */
+    private suspend fun addNewerReplies() {
+        val known = host.state.value.items.mapNotNull { (it as? ChatItem.Msg)?.id }.maxOrNull() ?: 0L   // the user's own bubbles have no id yet
+        val newer = try {
+            host.api().get<List<StoredMessage>>("/api/messages?limit=${ChatViewModel.PAGE}").filter { it.id > known && it.role != "user" }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return
+        }
+        if (newer.isEmpty()) return
+        host.state.update { st ->
+            val known2 = st.items.mapTo(HashSet()) { it.key }
+            val rows = newer.map(::toChatItem).filter { it.key !in known2 }
+            val live = st.items.indexOfLast { it is ChatItem.Msg && it.mine }   // the user's bubble of the reply that runs
+            if (rows.isEmpty()) st
+            else if (live < 0) st.copy(items = st.items + rows)
+            else st.copy(items = st.items.subList(0, live) + rows + st.items.subList(live, st.items.size))
         }
     }
 
@@ -190,10 +236,13 @@ internal class ChatHistory(private val host: ChatHost, private val sync: ChatSyn
     }
 }
 
+/** What [ChatHistory.openAt] found: on screen, not there (or not answered), or a reply is written now (ask again once it ends). */
+enum class OpenAt { Shown, Missing, Later }
+
 /** A stored message as a row of the chat. */
 internal fun toChatItem(m: StoredMessage) =
     ChatItem.Msg("m${m.id}", mine = m.role == "user", text = m.content, id = m.id, replies = m.replies, at = (m.createdAt * 1000).toLong(),
-        reaction = m.reaction, briefing = m.briefing, comparison = m.comparison, images = m.images, files = m.attachments, autoText = m.autoText,
+        reaction = m.reaction, briefing = m.briefing, comparison = m.comparison, trip = m.trip, images = m.images, files = m.attachments, autoText = m.autoText,
         fromCall = m.via == "call", callId = m.callId?.takeIf { it.isNotEmpty() })
 
 /**

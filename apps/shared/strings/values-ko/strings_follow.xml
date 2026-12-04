@@ -25,7 +25,6 @@
     <string name="follow_summary_lead_flight">출발 하루 전 알림</string>
     <string name="follow_summary_lead_general">하루 전 알림</string>
     <string name="follow_summary_lead_hours">%1$d시간 전 알림</string>
-    <string name="follow_summary_prep_checkin">체크인 열리면 준비</string>
     <string name="follow_summary_prep_general">%1$s 준비</string>
     <string name="follow_summary_watch_changes">변경 사항 확인</string>
     <string name="follow_summary_default">일정 챙기기</string>

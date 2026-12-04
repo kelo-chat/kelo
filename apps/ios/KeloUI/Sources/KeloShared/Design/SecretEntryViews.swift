@@ -197,14 +197,13 @@ private struct SecretSummaryEntry: View {
                     .accessibilityIdentifier("kelo.secretEntry.cancel")
             }
             if let reason = SecretEntryWords.reason(r) {
-                Text(reason)
+                ApprovalValueText(reason)
                     .font(KeloFont.body)
                     .foregroundStyle(c.ink)
-                    .lineLimit(2)
+                    
                     .truncationMode(.tail)
             }
-            MutedText(words(SecretEntryWords.destination(r)), small: true)
-                .lineLimit(1)
+            ApprovalValueText(words(SecretEntryWords.destination(r))).font(KeloFont.small).foregroundStyle(c.muted)
             PrimaryButton(L(R.string.secret_enter), action: onOpen)
                 .accessibilityIdentifier("kelo.secretEntry.open")
         }
@@ -293,9 +292,9 @@ private struct SecretOpenEntry: View {
                 .accessibilityIdentifier("kelo.secretEntry.cancel")
         }
         if let reason = SecretEntryWords.reason(r) {
-            Text(reason).font(KeloFont.body).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
+            ApprovalValueText(reason).font(KeloFont.body).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
         }
-        MutedText(words(SecretEntryWords.destination(r)), small: true)
+        ApprovalValueText(words(SecretEntryWords.destination(r))).font(KeloFont.small).foregroundStyle(c.muted)
         Group {
             if r.isCard {
                 SecretCardEntry(r: r, returnTo: returnTo, onSaved: onSaved, onGone: onGone)
@@ -481,7 +480,7 @@ struct SecretValueField: View {
         VStack(alignment: .leading, spacing: 6) {
             FieldLabel(label)
             // no placeholder: the label is right above, and the same words inside the empty field showed them twice ("키 또는 토큰")
-            KeloTextField("", text: $value, secure: masked && !shown, keyboard: keyboard, maxLength: 4096, trailingInset: masked ? 36 : 0, onSubmit: onSubmit)
+            KeloTextField("", text: $value, secure: masked && !shown, keyboard: keyboard, trailingInset: masked ? 36 : 0, onSubmit: onSubmit)
                 .modifier(SecretContentType(kind: content))
                 .modifier(SecretSubmitLabel(label: submitLabel))
                 .accessibilityLabel(label)

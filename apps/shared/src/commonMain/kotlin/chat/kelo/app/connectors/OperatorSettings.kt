@@ -82,13 +82,13 @@ private fun OperatorSettingsContent(provider: String, onSaved: () -> Unit, start
             )
         }
         KeloTextField(
-            cid, { cid = it }, string(Res.string.client_id), maxLength = 100,
+            cid, { cid = it }, string(Res.string.client_id),
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii),
         )
         KeloTextField(
             secret, { secret = it },
             if (a.hasSecret) string(Res.string.operator_secret_saved, secretHint) else secretHint,
-            password = true, maxLength = 200,
+            password = true,
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
         )
         PrimaryButton(string(Res.string.save), enabled = cid.isNotBlank(), onClick = {

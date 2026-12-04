@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The trip card under a message (server trip_card.py; TripCardView, TripCardRules): one word, line or plural per key. -->
+<resources>
+    <plurals name="trip_card_next_day">
+        <item quantity="one">+%1$d день</item>
+        <item quantity="few">+%1$d дня</item>
+        <item quantity="many">+%1$d дней</item>
+        <item quantity="other">+%1$d дня</item>
+    </plurals>
+    <string name="trip_card_duration">%1$d ч %2$d мин</string>
+    <string name="trip_card_reference">Бронирование %1$s</string>
+    <string name="trip_card_zone_unknown">часовой пояс неизвестен</string>
+    <string name="trip_card_status_scheduled">По расписанию</string>
+    <string name="trip_card_status_delayed">Задерживается</string>
+    <string name="trip_card_status_departed">Вылетел</string>
+    <string name="trip_card_status_landed">Приземлился</string>
+    <string name="trip_card_status_cancelled">Отменён</string>
+    <string name="trip_card_status_diverted">Перенаправлен</string>
+    <string name="trip_card_gate">Выход %1$s</string>
+    <string name="trip_card_terminal">Терминал %1$s</string>
+    <string name="trip_card_expected">Ожидается %1$s</string>
+    <string name="trip_card_departed_at">Вылетел в %1$s</string>
+    <string name="trip_card_checked_page">Страница статуса %1$s, проверено %2$s</string>
+    <string name="trip_card_checked">Статус проверен %1$s</string>
+    <string name="trip_card_from_mail">Из письма от %1$s, %2$s</string>
+    <string name="trip_card_unconfirmed">В письме указано другое по этой поездке; это не подтверждено</string>
+    <string name="trip_card_kind_flight">Рейс</string>
+    <string name="trip_card_kind_trip">Поездка</string>
+    <string name="trip_card_kind_stay">Жильё</string>
+    <string name="trip_card_kind_train">Поезд</string>
+    <string name="trip_card_kind_parcel">Посылка</string>
+    <string name="trip_card_kind_other">Бронь</string>
+</resources>

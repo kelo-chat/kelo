@@ -196,7 +196,7 @@ private fun SelectSheet(
             Text(label, style = MaterialTheme.typography.titleMedium, color = c.ink, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
             KeloTextField(
                 query, { query = it }, string(Res.string.select_search),
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), maxLength = 80,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
             LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), state = list) {
                 itemsIndexed(shown, key = { _, o -> o.value }) { i, o ->

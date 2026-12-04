@@ -97,7 +97,22 @@ class PhoneCalendarRulesTest {
     }
 
     @Test
-    fun theNotesAndTheAccountAreSentClippedAndOnlyWhenSet() {
+    fun theEventTextIsSentWholeNotClipped() {
+        val e = PhoneCalendarRules.clean(
+            listOf(PhoneEvent(7, "t".repeat(400), ms("2026-11-12T10:00:00+09:00[Asia/Seoul]"), ms("2026-11-12T12:00:00+09:00[Asia/Seoul]"), false,
+                location = "l".repeat(400), calendar = "c".repeat(200), notes = "n".repeat(900), account = "a".repeat(200), accountType = "x".repeat(100))),
+            seoul,
+        ).single()
+        assertEquals(400, e["title"]!!.jsonPrimitive.content.length)
+        assertEquals(400, e["location"]!!.jsonPrimitive.content.length)
+        assertEquals(200, e["calendar"]!!.jsonPrimitive.content.length)
+        assertEquals(900, e["notes"]!!.jsonPrimitive.content.length)
+        assertEquals(200, e["account"]!!.jsonPrimitive.content.length)
+        assertEquals(100, e["account_type"]!!.jsonPrimitive.content.length)
+    }
+
+    @Test
+    fun theNotesAndTheAccountAreSentWholeAndOnlyWhenSet() {
         val withAccount = PhoneCalendarRules.clean(
             listOf(
                 PhoneEvent(
@@ -108,7 +123,7 @@ class PhoneCalendarRulesTest {
             seoul,
         ).single()
         assertTrue(withAccount["notes"]!!.jsonPrimitive.content.startsWith("booking ref QQ9"))
-        assertEquals(500, withAccount["notes"]!!.jsonPrimitive.content.length)
+        assertEquals(616, withAccount["notes"]!!.jsonPrimitive.content.length)   // whole: the text is not cut
         assertEquals("me@example.test", withAccount["account"]!!.jsonPrimitive.content)
         assertEquals("com.google", withAccount["account_type"]!!.jsonPrimitive.content)
         val plain = PhoneCalendarRules.clean(

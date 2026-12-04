@@ -10,6 +10,9 @@
     <string name="report_reason_privacy">Expõe dados pessoais</string>
     <string name="report_reason_other">Outra coisa</string>
     <string name="report_comment_hint">Quer acrescentar algo? (opcional)</string>
+    <string name="report_reply_cut">Com a denúncia são enviados apenas os primeiros %1$d caracteres da resposta.</string>
+    <string name="report_asked_cut">Só os primeiros %1$d caracteres da sua pergunta são enviados com a denúncia.</string>
+    <string name="report_comment_cut">Só os primeiros %1$d caracteres do comentário são enviados com a denúncia.</string>
     <string name="report_include_asked">Enviar também a mensagem que mandei logo antes</string>
     <string name="report_sent_title">O que vai para o desenvolvedor do Kelo</string>
     <string name="report_sent_reply">A resposta que você está relatando</string>

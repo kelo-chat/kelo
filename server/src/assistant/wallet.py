@@ -61,6 +61,7 @@ REASONS = {
     "task_over_monthly": N_("Over this task's monthly cap"),
     "task_other_item": N_("Not what this task may buy"),
     "task_again": N_("This run already made the purchase allowed for it"),
+    "task_unsettled": N_("An earlier try of this run pressed pay and Kelo could not tell from the site whether the order went through. Buy again?"),
     "task_used_up": N_("This task already made the purchases allowed for it"),
     "task_other_card": N_("This task may pay only with another card"),
     "order_again": N_("This order already made its payment"),
@@ -209,9 +210,9 @@ def _text(value: Any, limit: int, what: str) -> str:
     if value is None:
         return ""
     if not isinstance(value, str) or len(value) > limit or re.search(r"[\x00-\x1f]", value):
-        raise WalletError(f"{what} must be text of at most {limit} characters")
+        raise WalletError(t("{what} must be text of at most {limit} characters", what=what, limit=limit))
     if re.search(r"(?:\d[ -]?){12,}", value):
-        raise WalletError(f"{what} must not contain a card number")
+        raise WalletError(t("{what} must not contain a card number", what=what))
     return value.strip()
 
 
@@ -451,8 +452,8 @@ class Wallet:
         and `last4` (+ `brand`); the server never sees the number, so the check digit is verified when the phone sends it for a payment."""
         auto = body.get("auto_pay") is True
         m, y = check_expiry(body.get("exp_month"), body.get("exp_year"))
-        holder = _text(body.get("holder"), 80, "holder")
-        postal = _text(body.get("postal_code"), 16, "postal_code")
+        holder = _text(body.get("holder"), 80, t("Cardholder name"))  # OPEN: no source (owner question)
+        postal = _text(body.get("postal_code"), 16, t("Postal code"))  # OPEN: no source (owner question)
         card_id = "card_" + secrets.token_hex(8)
         sealed = blob = None
         alg = key_id = ""
@@ -474,7 +475,7 @@ class Wallet:
             if brand not in ("visa", "mastercard", "amex", "jcb", "discover", "unionpay", "diners", "other"):
                 brand = "other"
             blob, alg, key_id = self._e2e(body.get("e2e"))
-        label = _text(body.get("label"), 60, "label") or default_label(brand, last4)
+        label = _text(body.get("label"), 60, t("Nickname")) or default_label(brand, last4)  # OPEN: no source (owner question)
         first = not self.store._all("SELECT 1 FROM wallet_cards LIMIT 1")
         self.store._run("INSERT INTO wallet_cards(id,label,brand,last4,exp_month,exp_year,holder,postal_code,created_at,auto_pay,sealed,"
                         "e2e_blob,e2e_alg,e2e_key_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -493,11 +494,11 @@ class Wallet:
             raise WalletError("no such card", 404)
         sets: dict[str, Any] = {}
         if "label" in body:
-            sets["label"] = _text(body.get("label"), 60, "label") or default_label(r["brand"], r["last4"])
+            sets["label"] = _text(body.get("label"), 60, t("Nickname")) or default_label(r["brand"], r["last4"])  # OPEN: no source (owner question)
         if "holder" in body:
-            sets["holder"] = _text(body.get("holder"), 80, "holder")
+            sets["holder"] = _text(body.get("holder"), 80, t("Cardholder name"))  # OPEN: no source (owner question)
         if "postal_code" in body:
-            sets["postal_code"] = _text(body.get("postal_code"), 16, "postal_code")
+            sets["postal_code"] = _text(body.get("postal_code"), 16, t("Postal code"))  # OPEN: no source (owner question)
         if "exp_month" in body or "exp_year" in body:
             sets["exp_month"], sets["exp_year"] = check_expiry(body.get("exp_month", r["exp_month"]), body.get("exp_year", r["exp_year"]))
         if body.get("e2e") is not None:

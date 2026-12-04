@@ -1,6 +1,6 @@
 [project]
 name = "assistant"
-version = "0.10.9"
+version = "0.11.0"
 description = "Kelo: a self-hosted personal AI agent"
 license = "AGPL-3.0-or-later"
 license-files = ["LICENSE", "NOTICE"]
@@ -23,6 +23,7 @@ dependencies = [
     "python-docx>=1.2.0",
     "pywinpty>=2.0; sys_platform == 'win32'",
     "recurring-ical-events>=3.8.2",
+    "markdown-it-py>=4.2",
     "rich>=13",
     "segno>=1.6.6",
     "uvicorn>=0.54.0",
@@ -53,6 +54,7 @@ module-root = "server/src"
 dev = [
     "pytest>=9.2.0",
     "pytest-asyncio>=1.4.1.post1",
+    "pytest-xdist>=3.8.0",
 ]
 
 [tool.pytest.ini_options]
@@ -60,3 +62,10 @@ asyncio_default_fixture_loop_scope = "function"
 asyncio_mode = "auto"
 testpaths = ["server/tests"]
 markers = ["keyguard_real: the test sees Keyguard's real state (auto-pay rules; see server/tests/conftest.py)"]
+
+[tool.ruff]
+target-version = "py312"
+extend-exclude = ["server/src/assistant/providers/vendor"]
+
+[tool.ruff.lint]
+select = ["E9", "F63", "F7", "F82"]   # errors only: syntax, undefined names, invalid comparisons, misplaced statements

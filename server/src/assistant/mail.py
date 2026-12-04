@@ -17,10 +17,12 @@ import email.policy
 import email.utils
 import imaplib
 import json
+import mimetypes
 import re
 import smtplib
 import ssl
 import time
+from pathlib import Path
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from email.message import EmailMessage
@@ -34,15 +36,15 @@ from .store import Store
 from .vault import VaultError
 
 TIMEOUT = 25
-BODY_CAP = 12_000
 UPDATE_TIMEOUT = 600   # a change over thousands of messages: many STORE/MOVE commands in one sign-in
 CHUNK = 500            # UIDs per STORE/MOVE command (keeps each command line a few KB)
 ACTIONS = ("read", "unread", "flag", "unflag", "archive", "move", "trash")
 # folder names to fall back on when a server marks no special-use folders (RFC 6154): compared case-insensitively, last segment
 ARRIVALS_WAIT = 300    # what arrived since the last look (a long gap can be thousands of messages, read in chunks)
 FETCH_CHUNK = 100      # UIDs per FETCH of those
-SNIPPET_BYTES = 2000   # how much of a body is fetched for the snippet
-SNIPPET_CHARS = 300
+SNIPPET_BYTES = 2000   # source: bookkeeping preview of a list row; the whole text is one email_read uid away
+SNIPPET_CHARS = 300   # source: bookkeeping preview of a list row; the whole text is one email_read uid away
+PAGE = 30   # source: bookkeeping page of header fetches while looking back for personal mail (no limit on how far back)
 
 
 @dataclass(frozen=True)
@@ -390,7 +392,7 @@ class Selection:
             raise MailError("uids must be the numbers email_list gave")
         if len(ids) > 1000:   # one SEARCH line; a search covers any number
             raise MailError("at most 1000 uids at once; a search (query, unread) covers any number")
-        query = " ".join(str(query or "").split())[:500]
+        query = " ".join(str(query or "").split())
         if not (ids or query or unread or every):
             raise MailError("say which messages: uids from email_list, or a search (query and/or unread), or all=true for the whole folder")
         return cls(str(folder or "INBOX").strip() or "INBOX", tuple(ids), query, bool(unread), bool(every))
@@ -400,6 +402,13 @@ class Selection:
         if self.uids:
             out += ["UID", ",".join(c for c, _ in uid_sets([int(u) for u in self.uids], size=len(self.uids)))]
         return out
+
+
+def _attach_blobs(msg: EmailMessage, blobs: list[Any]) -> None:
+    """The approved files onto the message (base64 work: run in a thread)."""
+    for b in blobs:
+        main, _, sub = str(b.content_type).partition("/")
+        msg.add_attachment(b.data, maintype=main or "application", subtype=sub or "octet-stream", filename=b.name)
 
 
 class Mail:
@@ -539,7 +548,7 @@ class Mail:
         return self._look_sync(p, user, pw, folder, query, limit, unread, skip_bulk)["rows"]
 
     def _look_sync(self, p: MailProvider, user: str, pw: str, folder: str, query: str, limit: int, unread: bool,
-                   skip_bulk: bool = False) -> dict[str, Any]:
+                   skip_bulk: bool = False, offset: int = 0) -> dict[str, Any]:
         """The rows of _list_sync and where it looked: {"rows", "folder", "total" (the folder's message count, or None)}."""
         conn = self.imap(p.imap)
         try:
@@ -551,25 +560,33 @@ class Mail:
             if skip_bulk and p.id == "gmail":   # Gmail's own sorting first: promotions, social and forums are left out by the search
                 query = f"{query} {GMAIL_NOT_PERSONAL}".strip()
             want = limit
-            if skip_bulk:
-                limit = min(30, limit * 3)   # some of the newest may be bulk mail: look at a few more, keep `want`
-            uids = _search(conn, p.id == "gmail", query, ["UNSEEN"] if unread else [])[-limit:][::-1]
-            out = []
-            if uids:
-                fields = " ".join(("FROM", "SUBJECT", "DATE", *BULK_HEADERS))
-                typ, rows = conn.uid("FETCH", b",".join(uids).decode(), f"(UID FLAGS BODY.PEEK[HEADER.FIELDS ({fields})])")
-                for row in rows or []:
-                    if not isinstance(row, tuple):
-                        continue
-                    meta = row[0].decode(errors="replace")
-                    uid = re.search(r"UID (\d+)", meta)
-                    head = email.message_from_bytes(row[1], policy=email.policy.default)
-                    out.append({"uid": uid.group(1) if uid else "", "from": str(head.get("from", "")), "subject": str(head.get("subject", "")),
-                                "date": str(head.get("date", "")), "unread": "\\Seen" not in meta, "bulk": is_bulk(head)})
-            order = {u.decode(): i for i, u in enumerate(uids)}
-            out = sorted(out, key=lambda m: order.get(m["uid"], 999))
-            rows = [m for m in out if not m["bulk"]][:want] if skip_bulk else out
-            return {"rows": rows, "folder": folder, "total": total}
+            found = _search(conn, p.id == "gmail", query, ["UNSEEN"] if unread else [])
+            newest_first = found[::-1]
+            fields = " ".join(("FROM", "SUBJECT", "DATE", *BULK_HEADERS))
+
+            def fetch(uids: list[bytes]) -> list[dict[str, Any]]:
+                out: list[dict[str, Any]] = []
+                if uids:
+                    typ, rows = conn.uid("FETCH", b",".join(uids).decode(), f"(UID FLAGS BODY.PEEK[HEADER.FIELDS ({fields})])")
+                    for row in rows or []:
+                        if not isinstance(row, tuple):
+                            continue
+                        meta = row[0].decode(errors="replace")
+                        uid = re.search(r"UID (\d+)", meta)
+                        head = email.message_from_bytes(row[1], policy=email.policy.default)
+                        out.append({"uid": uid.group(1) if uid else "", "from": str(head.get("from", "")), "subject": str(head.get("subject", "")),
+                                    "date": str(head.get("date", "")), "unread": "\\Seen" not in meta, "bulk": is_bulk(head)})
+                order = {u.decode(): i for i, u in enumerate(uids)}
+                return sorted(out, key=lambda m: order.get(m["uid"], 999))
+            if skip_bulk:   # some of the newest may be bulk mail: look further back, a page at a time, until `want` personal ones (or the end)
+                rows, at = [], offset
+                while at < len(newest_first) and len(rows) < want:
+                    page = newest_first[at:at + PAGE]
+                    at += len(page)
+                    rows += [m for m in fetch(page) if not m["bulk"]]
+                return {"rows": rows[:want], "folder": folder, "total": total, "more": max(0, len(newest_first) - at)}
+            uids = newest_first[offset:offset + limit]   # a page of the matches, newest first; `more` says how many are left
+            return {"rows": fetch(uids), "folder": folder, "total": total, "more": max(0, len(found) - offset - len(uids))}
         finally:
             try:
                 conn.logout()
@@ -596,13 +613,22 @@ class Mail:
             except Exception:  # noqa: BLE001
                 pass
 
-    async def _run(self, fn: Callable[..., Any], *args: Any, wait: float = TIMEOUT + 5) -> Any:
+    async def _run(self, fn: Callable[..., Any], *args: Any, wait: float | None = TIMEOUT + 5) -> Any:
+        """`wait` None: no whole-call clock (a send: its own socket time-outs bound each step, and it is waited for until its real outcome,
+        never reported as "not reached" while it may still be delivered)."""
         try:
             return await asyncio.wait_for(asyncio.to_thread(fn, *args), wait)
         except imaplib.IMAP4.error:
             raise MailError("the mail server refused the sign-in; ask the user to connect the mailbox again in the Connectors tab") from None
         except smtplib.SMTPAuthenticationError:
             raise MailError("the mail server refused the sign-in for sending; ask the user to connect the mailbox again") from None
+        except smtplib.SMTPRecipientsRefused as e:
+            raise MailError("the mail server refused the recipient(s): " + "; ".join(
+                f"{who}: {code} {(msg.decode(errors='replace') if isinstance(msg, bytes) else str(msg))[:200]}" for who, (code, msg) in e.recipients.items())
+                            + ". Nothing was sent") from None
+        except smtplib.SMTPResponseException as e:   # the server answered with a refusal (e.g. 552 message too large): its own words
+            said = e.smtp_error.decode(errors="replace") if isinstance(e.smtp_error, bytes) else str(e.smtp_error)
+            raise MailError(f"the mail server refused it: {e.smtp_code} {said[:300]}. Nothing was sent") from None
         except (OSError, asyncio.TimeoutError, smtplib.SMTPException) as e:
             raise MailError(f"the mail server could not be reached ({type(e).__name__}); nothing was repeated") from None
 
@@ -613,10 +639,13 @@ class Mail:
         p, _, user, pw = await self._signin(account, "email_list", f"{folder} {query}".strip())
         return await self._run(self._list_sync, p, user, pw, folder or "INBOX", query, max(1, min(int(limit or 10), 30)), unread, skip_bulk)
 
-    async def look(self, account: str = "", folder: str = "INBOX", query: str = "", limit: int = 10, unread: bool = False) -> dict[str, Any]:
-        """list() and where it looked: {"rows", "folder", "total" (the folder's message count, or None), "account", "address"}."""
+    async def look(self, account: str = "", folder: str = "INBOX", query: str = "", limit: int = 10, unread: bool = False,
+                   offset: int = 0) -> dict[str, Any]:
+        """list() and where it looked: {"rows", "folder", "total" (the folder's message count, or None), "more" (matches after this
+        page), "account", "address"}. `offset`: skip that many of the newest matches (paging)."""
         p, name, user, pw = await self._signin(account, "email_list", f"{folder} {query}".strip())
-        got = await self._run(self._look_sync, p, user, pw, folder or "INBOX", query, max(1, min(int(limit or 10), 30)), unread, False)
+        got = await self._run(self._look_sync, p, user, pw, folder or "INBOX", query, max(1, min(int(limit or 10), 30)), unread, False,
+                              max(0, int(offset or 0)))   # source: bookkeeping page of at most 30 rows; the rest is one offset away
         return {**got, "account": name, "address": user}
 
     # ---- what arrived since the last look (proactive.py)
@@ -649,9 +678,9 @@ class Mail:
                 top = hi if hi is not None else max([int(u) for u in _search(conn, False, "", [])] or [0])
                 return {"rows": [], "cursor": {"v": validity, "uid": top, "t": now}}
             last, same = int(cursor["uid"]), cursor.get("v") == validity
-            query = {"inbox": GMAIL_NOT_PERSONAL if gmail else "", "promo": "{category:promotions category:social category:forums}",
-                     "junk": ""}[kind]
-            crit = ["UNSEEN"] if kind != "junk" else []
+            query = {"inbox": GMAIL_NOT_PERSONAL if gmail else "", "all": "",
+                     "promo": "{category:promotions category:social category:forums}", "junk": ""}[kind]
+            crit = ["UNSEEN"] if kind not in ("junk", "all") else []
             if same:
                 if hi is not None and hi <= last:
                     return {"rows": [], "cursor": {**cursor, "t": now}}
@@ -705,7 +734,7 @@ class Mail:
             bulk = is_bulk(msg)
             if kind == "inbox" and bulk:
                 continue
-            if kind != "junk" and "\\Seen" in r["meta"]:
+            if kind not in ("junk", "all") and "\\Seen" in r["meta"]:
                 continue
             try:
                 snippet = " ".join(_text_of(msg).split())[:SNIPPET_CHARS]
@@ -755,7 +784,7 @@ class Mail:
                 if (arrived or at) and (arrived or at) < since:
                     continue
                 out.append({"from": str(msg.get("from", "")), "subject": str(msg.get("subject", "")), "at": at, "arrived": arrived,
-                            "text": _text_of(msg)[:6000], **_sender_headers(msg)})
+                            "text": _text_of(msg), **_sender_headers(msg)})
             return out
         finally:
             try:
@@ -930,17 +959,41 @@ class Mail:
             except Exception:  # noqa: BLE001
                 pass
 
+    async def attachment_limit(self, account: str) -> int | None:
+        """The most this mailbox's server takes in ONE message, in bytes: the size its SMTP server announces in its EHLO answer (the SIZE
+        extension, RFC 1870); None when it announces none (the server then decides when it is sent). No number of ours."""
+        mine = self.accounts()
+        name = account.strip() or (mine[0]["name"] if len(mine) == 1 else "")
+        pid = (name if name.startswith("mail-") else item_name(name)).removeprefix("mail-") if name else ""
+        if pid not in PROVIDERS:
+            return None
+        return await self._run(self._smtp_size_sync, PROVIDERS[pid])   # no sign-in: the EHLO answer comes before it
+
+    def _smtp_size_sync(self, p: MailProvider) -> int | None:
+        conn = None
+        try:
+            conn = self.smtp(p.smtp, p.smtp_port)
+            conn.ehlo()
+            size = str(getattr(conn, "esmtp_features", {}).get("size") or "")
+            return int(size) if size.isdigit() and int(size) > 0 else None
+        except Exception:  # noqa: BLE001 - a server that does not answer or announce: unknown
+            return None
+        finally:
+            try:
+                if conn is not None:
+                    conn.quit()
+            except Exception:  # noqa: BLE001
+                pass
+
     async def send(self, account: str, to: list[str], subject: str, body: str, cc: list[str] | None = None, reply_to_uid: str = "",
                    folder: str = "INBOX", reply_to: str = "",
-                   bcc: list[str] | None = None, html: str = "") -> str:
-        """`reply_to`: an address answers should go to instead of the sender (the beta mails: support@kelo.chat).
+                   bcc: list[str] | None = None, html: str = "", attachments: list[Any] | None = None) -> str:
+        """`attachments`: the files to attach, as mail_attachments.Blob (bytes already read). `reply_to`: an address answers should go to instead of the sender (the beta mails: support@kelo.chat).
         `html`: a designed version, sanitized by mail_html.clean; the message is multipart/alternative (plain text first). An empty
         `body` is then the HTML's own text."""
         people = [a for _, a in getaddresses([", ".join(to)] + ([", ".join(cc)] if cc else []) + ([", ".join(bcc)] if bcc else []))]
         if not to or not all(re.fullmatch(r"[^@\s,<>]+@[^@\s,<>]+\.[^@\s,<>]+", a) for a in people):
             raise MailError("every recipient must be a plain email address")
-        if len(people) > 20:
-            raise MailError("at most 20 recipients")
         designed = mail_html.clean(html) if html.strip() else ""
         if html.strip() and not designed:
             raise MailError("the designed (HTML) version has nothing left to send once its unsafe parts are removed")
@@ -961,9 +1014,11 @@ class Mail:
             if orig["message_id"]:
                 msg["In-Reply-To"] = orig["message_id"]
                 msg["References"] = (orig["references"] + " " + orig["message_id"]).strip()
-        msg.set_content(body[:50_000])
+        msg.set_content(body)   # never cut here: a mail too large is the provider's refusal, reported
         if designed:
             msg.add_alternative(designed, subtype="html")
-        await self._run(self._send_sync, p, user, pw, msg)
+        if attachments:   # the bytes the owner approved (read once, when the send was frozen); encoded off the event loop
+            await asyncio.to_thread(_attach_blobs, msg, attachments)
+        await self._run(self._send_sync, p, user, pw, msg, wait=None)
         self.store.add_vault_log(name, "used", f"email sent to {len(people)} recipient(s)")
         return f"sent to {', '.join(people)}"

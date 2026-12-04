@@ -27,10 +27,12 @@ from ..providers.registry import (
     set_user_endpoints,
     stored_base_url,
 )
-from ..providers import refused as refused_fields
+from ..providers import reasoning_ask, refused as refused_fields
 from ..api.provider_policy import CONSENT_VERSION, UNOFFICIAL
 from ..server import CLI_UPDATE_NOTE_DAYS
+from ..i18n import t
 from ..keyring_client import PLACEHOLDER, KeyringError, KeyringTransport, host_entry
+from ..keyring_service import MAX_SECRET as KEYRING_SECRET_MAX
 from ..cli_downloads import SIDECARS
 from .. import balances, review
 from fastapi import APIRouter
@@ -61,15 +63,17 @@ class CustomNameIn(BaseModel):
 
 
 class KeyIn(BaseModel):
-    api_key: str = Field(min_length=8, max_length=512)
+    api_key: str = Field(min_length=8)
 
 
 class AdminKeyIn(BaseModel):
+    # OPEN: protection (no provider document, owner decision or measurement) the same bound as a stored credential value (connections SecretIn.secret; cred_keyring.py)
     api_key: str = Field(min_length=8, max_length=4096)
 
 
 class LoginFinishIn(BaseModel):
     session: str = Field(min_length=1, max_length=100)
+    # OPEN: protection (no provider document, owner decision or measurement) a pasted redirect address or code is bounded (a longer one is not a redirect)
     code: str = Field(default="", max_length=4096)          # the code the page showed, or the address it ended on (url_code)
     redirect_url: str = Field(default="", max_length=4096)
 
@@ -362,6 +366,7 @@ def router(ctx: AppContext) -> APIRouter:
         set_stored_base_url(endpoint_id, url)
         set_user_endpoints(endpoints)
         refused_fields.forget(url)
+        reasoning_ask.forget(url)
         forget(endpoint_id)
         return new_item
 
@@ -384,6 +389,7 @@ def router(ctx: AppContext) -> APIRouter:
             set_stored_base_url(id, new_url)
             await drop_entry_if_moved(id, new_url)   # a key saved for the old host does not follow the endpoint to a new one
             refused_fields.forget(new_url)
+            reasoning_ask.forget(new_url)
             changed = True
         if changed:
             save_custom_endpoints(endpoints)
@@ -458,6 +464,7 @@ def router(ctx: AppContext) -> APIRouter:
         set_stored_base_url(prov.name, url)
         await drop_entry_if_moved(prov.name, url)
         refused_fields.forget(url)   # the address saved again: the server may take the thinking level now, so it is tried again
+        reasoning_ask.forget(url)
         forget(prov.name)
         return {"ok": True, "base_url": url}
 
@@ -480,6 +487,9 @@ def router(ctx: AppContext) -> APIRouter:
             entry = await asyncio.to_thread(host_entry, prov.resolve_base_url() or "")
             if entry is None:
                 raise HTTPException(422, "set the address first")
+            if len(key) > KEYRING_SECRET_MAX:   # the key container's own limit: told as what it is, not as an unreachable store
+                raise HTTPException(422, {"code": "invalid_field", "message": t("The key is too long to store: {n} characters, the most is {max}.",
+                                                                                 n=len(key), max=KEYRING_SECRET_MAX)})
             try:
                 await keyring.put(prov.name, key, entry[0], entry[1], hint=key[-4:])
             except KeyringError:

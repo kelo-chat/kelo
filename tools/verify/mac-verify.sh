@@ -7,7 +7,7 @@
 #   1. mounts the disk image read-only and copies Kelo.app out
 #   2. who signed it: `spctl` must say "Notarized Developer ID", and the app's TeamIdentifier must be the one in
 #      apps/desktop/packaging/macos/TEAM_ID (printed both ways)
-#   3. the app's version -> the tag mac-<version> must exist; that tag is checked out into a temporary worktree
+#   3. the app's version -> the tag macos-<version> must exist; that tag is checked out into a temporary worktree
 #   4. builds it there, unsigned, with the pinned Java runtime (apps/desktop/packaging/macos/JDK): ./gradlew createDistributable
 #   5. tools/verify/macdiff.py --normalize-signatures compares the two apps file by file. The signatures (Apple's, and the unsigned
 #      build's) are replaced by the same ad-hoc one on both sides, so only the code and data are compared.
@@ -60,7 +60,7 @@ fi
 log "3. version and tag"
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
 [ -n "$VERSION" ] || die "no CFBundleShortVersionString in Info.plist"
-TAG="mac-$VERSION"
+TAG="macos-$VERSION"
 COMMIT="$(git -C "$REPO" rev-parse --verify "refs/tags/$TAG^{commit}" 2>/dev/null)" || die "the tag $TAG does not exist in this checkout (git fetch --tags)"
 note "version $VERSION, tag $TAG = commit $COMMIT"
 SRC="$WORK/source"

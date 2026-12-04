@@ -84,6 +84,26 @@ async def test_two_lost_answers_are_no_verdict_and_nothing_is_remembered(caplog)
     assert got is not None and got.kind == "" and len(ask.calls) == 3
 
 
+
+async def test_the_step_judge_asks_once_more_after_a_cut_answer():
+    """A cut answer (finish "length") is no verdict, even when it still holds one whole object: the step judge asks once more."""
+    from assistant.model_json import ModelJson
+    from assistant.providers import Done, TextDelta
+    answers = [('{"spends_money": true, "sends": false, "deletes": false, "account_security": false, "signs_up": false, '
+                '"applies": false, "opts_out": false}', "length"),
+               ('{"spends_money": false, "sends": false, "deletes": false, "account_security": false, "signs_up": false, '
+                '"applies": false, "opts_out": false}', "stop")]
+    seen = []
+
+    async def stream(provider, req, **_k):
+        text, finish = answers[min(len(seen), len(answers) - 1)]
+        seen.append(1)
+        yield TextDelta(text)
+        yield Done(finish)
+    got = await StepJudge(ModelJson(stream, lambda: ("p", "m")).ask).web(CTRL)
+    assert got is not None and got.spends_money is False and len(seen) == 2
+
+
 # ---- the retry stays inside one request's time (model_json.TIMEOUT): a hang never becomes two
 async def test_a_hanging_judge_is_asked_once_and_ends_within_one_requests_time(monkeypatch):
     import asyncio

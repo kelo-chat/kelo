@@ -25,7 +25,6 @@
     <string name="follow_summary_lead_flight">प्रस्थान से 1 दिन पहले सूचना</string>
     <string name="follow_summary_lead_general">1 दिन पहले सूचना</string>
     <string name="follow_summary_lead_hours">%1$d घंटे पहले सूचना</string>
-    <string name="follow_summary_prep_checkin">चेक-इन खुलने पर तैयारी</string>
     <string name="follow_summary_prep_general">%1$s तैयार करें</string>
     <string name="follow_summary_watch_changes">बदलावों की जांच</string>
     <string name="follow_summary_default">शेड्यूल का ध्यान रखें</string>

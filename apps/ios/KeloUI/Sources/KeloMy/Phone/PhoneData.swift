@@ -150,7 +150,7 @@ extension AppModel: PhoneSource {}
             try await api.request("PUT", f.path, body: PhoneCalendarRules.snapshot(events, window: window, zone: zone, deviceName: device, write: write))
             return events.count
         case .dialer:
-            try await api.request("PUT", f.path, body: ["device_name": .string(String(device.prefix(40)))])
+            try await api.request("PUT", f.path, body: ["device_name": .string(device)])
             return 0
         case .contacts:
             let rows = try await Task.detached(priority: .utility) { try PhoneReaders.contacts() }.value

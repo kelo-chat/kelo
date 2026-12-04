@@ -52,7 +52,7 @@ public struct TaskGrantApproval<Trailing: View>: View {
                             case .none: ""
                             }
                             if !line.isEmpty {
-                                Text(line).font(KeloFont.small)
+                                ApprovalValueText(line).font(KeloFont.small)
                                     .foregroundStyle(TaskGrantRules.aboveCardLimit(p) || card.phoneOnly ? c.warn : c.muted)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
@@ -117,12 +117,12 @@ public struct TaskGrantApproval<Trailing: View>: View {
     }
 
     private func body(_ text: String, bold: Bool = false) -> some View {
-        Text(text).font(bold ? KeloFont.body.weight(.semibold) : KeloFont.body).foregroundStyle(c.ink)
+        ApprovalValueText(text).font(bold ? KeloFont.body.weight(.semibold) : KeloFont.body).foregroundStyle(c.ink)
             .fixedSize(horizontal: false, vertical: true)
     }
 
     private func small(_ text: String, muted: Bool = false) -> some View {
-        Text(text).font(KeloFont.small).foregroundStyle(muted ? c.muted : c.ink).fixedSize(horizontal: false, vertical: true)
+        ApprovalValueText(text).font(KeloFont.small).foregroundStyle(muted ? c.muted : c.ink).fixedSize(horizontal: false, vertical: true)
     }
 
     private func part<Content: View>(_ icon: KeloIcon, _ title: String, @ViewBuilder _ content: () -> Content) -> some View {
@@ -140,7 +140,7 @@ public struct UrgentLine: View {
     public var body: some View {
         HStack(alignment: .top, spacing: 8) {
             KeloIconView(.alert, size: 16, tint: c.dangerInk)
-            Text(missed.isBlank ? L(R.string.task_grant_urgent) : L(R.string.task_grant_urgent_missed, missed))
+            ApprovalValueText(missed.isBlank ? L(R.string.task_grant_urgent) : L(R.string.task_grant_urgent_missed, missed))
                 .font(KeloFont.small).foregroundStyle(c.dangerInk).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -167,18 +167,15 @@ public struct ApprovalItems: View {
             }
             .accessibilityIdentifier("kelo.approval.list")
             if open {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 4) {
-                        ForEach(Array(items.enumerated()), id: \.offset) { i, line in
-                            Text("\(i + 1). \(line)").font(KeloFont.small).foregroundStyle(c.ink)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
+                // every item, in the card itself (no inner scroll box: the buttons come after all of them)
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(items.enumerated()), id: \.offset) { i, line in
+                        ApprovalValueText("\(i + 1). \(line)").font(KeloFont.small).foregroundStyle(c.ink)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .padding(.horizontal, 12).padding(.vertical, 8)
                 }
-                .frame(maxHeight: 280)
-                .fixedSize(horizontal: false, vertical: items.count <= 10)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 10).fill(c.bubble))
                 .clipShape(RoundedRectangle(cornerRadius: 10))
             }

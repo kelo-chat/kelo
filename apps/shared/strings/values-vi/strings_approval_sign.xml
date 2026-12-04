@@ -5,5 +5,7 @@
     <string name="approval_sign_subtitle">Xác nhận bằng vân tay hoặc khuôn mặt</string>
     <string name="approval_sign_failed">Không thể duyệt khoản thanh toán này trên điện thoại này. Hãy thử lại.</string>
     <string name="approval_sign_key_lost">Không tìm thấy khóa duyệt của điện thoại này. Hãy ghép nối lại điện thoại này với máy chủ.</string>
+    <string name="approval_key_pair_again">Không thể duyệt thanh toán trên điện thoại này: máy chủ đang giữ một khóa duyệt khác cho nó. Hãy gỡ điện thoại này trong Thiết bị rồi ghép đôi lại.</string>
+    <string name="approval_key_not_registered">Không đăng ký được khóa duyệt thanh toán của điện thoại này với máy chủ. Kelo sẽ thử lại sau.</string>
     <string name="approval_pay_on_phone">Duyệt thanh toán trong ứng dụng Kelo trên điện thoại.</string>
 </resources>

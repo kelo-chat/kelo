@@ -59,8 +59,6 @@ public enum ForgottenRules {
     /// The everyday categories the server names (forget.CATEGORY_LABELS), in the order they are told.
     public static let categories = ["memory", "notes", "reminders", "skills", "history"]
 
-    public static let previewChars = 60
-
     /// The newest topic first.
     public static func ordered(_ items: [ForgottenTopic]) -> [ForgottenTopic] { items.sorted { $0.createdAt > $1.createdAt } }
 
@@ -71,11 +69,9 @@ public enum ForgottenRules {
         categories.compactMap { c in removed[c].flatMap { $0 > 0 ? (category: c, count: $0) : nil } }
     }
 
-    /// A preview of at most `previewChars` characters on one line.
+    /// The owner's text on one line, whole (round 4: the card shows what will be deleted in full; no preview cut).
     public static func preview(_ show: String) -> String {
-        let one = show.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-        guard one.count > previewChars else { return one }
-        return String(one.prefix(previewChars - 1)).trimmingCharacters(in: .whitespaces) + "…"
+        show.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
 
     /// The lines under the forget card: "category · preview", the empty ones dropped.

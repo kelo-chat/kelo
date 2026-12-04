@@ -27,11 +27,11 @@ import Testing
         #expect(FollowupRules.step(a("drop"), ownId: "7") == .drop(followupId: "7"))
     }
 
-    @Test func buttonsAreUniqueAndCapped() {
+    @Test func buttonsAreUniqueAndEveryDistinctOneIsShown() {
         let list = [a("drop", fid: "1"), a("drop", fid: "1"), a("snooze", fid: "1", minutes: 10), a("snooze", fid: "1", minutes: 60),
                     a("resume", worker: "w"), a("approve", approval: "x"), a("nope")]
         let b = FollowupRules.buttons(list).map(\.step)
-        #expect(b.count == FollowupRules.maxButtons)
+        #expect(b.count == 5)   // drop, snooze 10, snooze 60, resume, approve: nothing is dropped for a count
         #expect(Set(b).count == b.count)
     }
 

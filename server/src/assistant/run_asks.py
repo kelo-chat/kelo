@@ -15,8 +15,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from .activity import same_site
+from .activity import KEEP_TASKS, host_of
 from .i18n import t
+from .tools.sites import same_site as one_site
+
+
+def same_site(a: str, b: str) -> bool:
+    """One site by the Public Suffix List (the registrable domain): m.x.com is x.com, but evil.github.io is not github.io."""
+    return one_site(host_of(a), host_of(b))
 
 
 class RunAsks:
@@ -38,6 +44,36 @@ class RunAsks:
             return ""
         self.announced = True
         return t("Because {reason}, I am going to check {what}.", reason=reason, what=what or "")
+
+
+class TreeAllows:
+    """The sites the owner allowed reading, per job tree (the task a chat reply or job started with, every job it delegated, each stretch of
+    a job, a job resumed after needs_input or a restart: activity.root_task). One host is asked once in the tree. Only for a card whose
+    sole reason was the outside-text rule's line about reading that host (permissions.Verdict.site_read): a card about content (a
+    privacy-guard or data-trail reason, a judged-hostile run) is never kept per host."""
+
+    SCHEMA = """CREATE TABLE IF NOT EXISTS tree_allows (
+        root_task INTEGER NOT NULL, kind TEXT NOT NULL, host TEXT NOT NULL, approval_id TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL,
+        PRIMARY KEY(root_task, kind, host))"""
+
+    def __init__(self, store: Any, clock: Any = None) -> None:
+        import time
+        self.store, self._clock = store, clock or time.time
+        with store._lock:
+            store._db.execute(self.SCHEMA)
+            store._db.commit()
+
+    def allowed(self, root: int, kind: str, host: str) -> bool:
+        if not root or not kind or not host:
+            return False
+        return any(same_site(r["host"], host) for r in self.store._all("SELECT host FROM tree_allows WHERE root_task = ? AND kind = ?", (root, kind)))
+
+    def allow(self, root: int, kind: str, host: str, approval_id: str = "") -> None:
+        if not root or not kind or not host:
+            return
+        self.store._run("INSERT OR IGNORE INTO tree_allows(root_task, kind, host, approval_id, created_at) VALUES(?,?,?,?,?)",
+                        (root, kind, host, approval_id, self._clock()))
+        self.store._run("DELETE FROM tree_allows WHERE root_task <= ? - ?", (root, KEEP_TASKS))   # pruned with the task log
 
 
 def said_key(worker_id: str, task_id: int) -> str:

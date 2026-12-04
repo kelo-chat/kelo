@@ -6,6 +6,7 @@ transport converts to and from its own wire format.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -23,6 +24,7 @@ class ToolCall:
     id: str
     name: str
     arguments: str  # raw JSON string, exactly as the model produced it
+    cut: bool = False  # the reply reached the output limit while this call's arguments were being written: they are not whole, the call never runs
 
 
 @dataclass(slots=True)
@@ -37,18 +39,59 @@ class Usage:
 
 @dataclass(slots=True)
 class Done:
-    finish_reason: Literal["stop", "tool_calls", "length", "other"] = "stop"
+    """How the step ended. "dropped": the body ended before the provider said why it stopped (no finish reason, stop reason or completed
+    event), after text or a call had begun. A fact of the wire, never inferred from the text. A drop before anything arrived is no Done:
+    it raises ProviderError, a failed request."""
+    finish_reason: Literal["stop", "tool_calls", "length", "dropped", "other"] = "stop"
+
+
+# The reply was cut, by the output limit or by a dropped stream: what arrived is a part of it, not the whole.
+CUT_SHORT = frozenset({"length", "dropped"})
+
+
+class CutReply(RuntimeError):
+    """The reply ended cut (its finish reason is in CUT_SHORT): what arrived is a part of it. A reader that keeps or sends the text raises
+    this instead of using the part. `outage`: the connection dropped, which outages.failure_kind reads as the model not reached."""
+
+    def __init__(self, finish: str, chars: int):
+        super().__init__(f"the model's reply was cut ({finish}) after {chars} characters")
+        self.finish, self.outage = finish, finish == "dropped"
+
+
+async def whole_text(events: AsyncIterator[Event]) -> str:
+    """The text of one reply, read to its end. Raises CutReply when the reply ended cut ("length" or "dropped"). Only the finish reason
+    decides: never the text."""
+    parts: list[str] = []
+    finish = ""
+    async for ev in events:
+        if isinstance(ev, TextDelta):
+            parts.append(ev.text)
+        elif isinstance(ev, Done):
+            finish = ev.finish_reason
+    if finish in CUT_SHORT:
+        raise CutReply(finish, sum(len(p) for p in parts))
+    return "".join(parts)
 
 
 @dataclass(slots=True)
 class Thinking:
-    """The model is reasoning. A status signal only: the reasoning text itself is never kept or shown.
+    """The model is reasoning. A status signal only; the reasoning text, where the provider gives it, comes as a separate `Reasoning` event.
 
     Emitted once per reasoning run (again only after text arrived in between), not per token.
     """
 
 
-Event = TextDelta | ToolCall | Usage | Done | Thinking
+@dataclass(slots=True)
+class Reasoning:
+    """The reasoning text the provider returned for this step: a private record, never sent to a model.
+
+    A transport yields it whole, when the reasoning block ends. An EMPTY text (a block that came back with no text) is a signal for the
+    client only (client.py notes that the model thinks and hides the text) and never leaves it.
+    """
+    text: str
+
+
+Event = TextDelta | ToolCall | Usage | Done | Thinking | Reasoning
 
 
 # The machine-readable error codes providers put in their JSON error bodies (OpenAI "error.code", Anthropic "error.type", Google
@@ -89,6 +132,17 @@ class ProviderError(Exception):
         self.status = status
         self.code = (code or "").lower()
         self.retry_after = retry_after   # seconds the provider asked to wait (an HTTP Retry-After header), when it said
+
+
+OUTPUT_LIMIT_CODE = "output_limit"   # a provider refused the reply's length limit (max_tokens) and no resend could use its maximum
+
+
+class OutputLimitRefused(ProviderError):
+    """The provider refused the length of the reply (a max_tokens above what it allows) and it could not be resent with its maximum.
+    Told to the owner in plain words; it is never a context overflow (compaction.is_context_error)."""
+
+    def __init__(self, message: str, status: int | None = 400):
+        super().__init__(message, status=status, code=OUTPUT_LIMIT_CODE)
 
 
 class QuotaExhausted(ProviderError):

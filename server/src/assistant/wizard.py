@@ -488,12 +488,22 @@ class Wizard:
         m = Machine(found.cpus, found.ram, self.free_disk(self.root))
         self.ui.ok(self.t("This computer: RAM {ram} · CPU {cpus} · {disk} free disk",
                           ram=profiles.gb(m.ram), cpus=m.cpus or "?", disk=profiles.gb(m.disk_free)))
+        fresh = not self.env_file.exists()   # before anything is written: an install that is already there keeps its .env as it is
         self.env_file.parent.mkdir(parents=True, exist_ok=True)
         made = [ensure_token(self.env_file), ensure_secret_key(self.env_file), ensure_runner_token(self.env_file), ensure_keyring_token(self.env_file)]
         if not read_env(self.env_file, "BROWSER") or self.browser:
             write_env(self.env_file, {"BROWSER": self.browser or "chromium"})
         if any(made):
             self.ui.ok(self.t("Created the access token and the encryption key in {env} (kept private, never shown).", env=self.env_file.name))
+        from .host_locale import apply_locale_defaults
+        outcome = apply_locale_defaults(self.env_file, fresh=fresh)
+        if outcome.written:
+            self.ui.ok(self.t("Browser language and time zone: {values} (change in {env}).",
+                              values=", ".join(f"{k}={v}" for k, v in outcome.written.items()), env=self.env_file.name))
+        if outcome.unset:
+            self.ui.info(self.t("Browser language and time zone: not changed, this Kelo already existed. Add {keys} to {env} to choose "
+                                "them; until then the compose defaults ko-KR and Asia/Seoul apply.",
+                                keys=", ".join(outcome.unset), env=self.env_file.name))
         return m
 
     # -------------------------------------------------------------------------------------------------------- 2/4

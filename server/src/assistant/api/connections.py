@@ -20,7 +20,7 @@ from ..vault import VaultError
 from ..microsoft_accounts import MicrosoftAccounts, is_item
 from fastapi import APIRouter
 from .context import AppContext
-from .schemas import ExchangeIn, GitHubAppIn
+from .schemas import ExchangeIn, GitHubAppIn, GitHubRefreshIn
 
 
 class CredentialIn(BaseModel):
@@ -32,6 +32,7 @@ class CredentialIn(BaseModel):
 
 
 class SecretIn(BaseModel):
+    # OPEN: protection (no provider document, owner decision or measurement) one stored credential value has one bound on its request (the key container refuses more: cred_keyring.py)
     secret: str = Field(min_length=8, max_length=4096)
 
 
@@ -162,12 +163,9 @@ def router(ctx: AppContext) -> APIRouter:
             raise HTTPException(404, "this server is not a GitHub sign-in broker")
         return {"client_id": device_flows.client_id("github")}
 
-    @router.post("/broker/github/exchange", include_in_schema=False)
-    async def broker_exchange(body: ExchangeIn, request: Request) -> dict[str, Any]:
+    def github_broker_gate(request: Request) -> None:
         if not github_web.is_broker():
             raise HTTPException(404, "this server is not a GitHub sign-in broker")
-        if body.redirect_uri != settings.oauth_relay:
-            raise HTTPException(422, "the sign-in must come back through this server's relay page")
         who = request.client.host if request.client else "?"
         now = time.monotonic()
         hits = broker_hits.setdefault(who, deque())
@@ -176,11 +174,28 @@ def router(ctx: AppContext) -> APIRouter:
         if len(hits) >= 20:
             raise HTTPException(429, "too many sign-ins from one place; try again in a minute")
         hits.append(now)
+
+    @router.post("/broker/github/exchange", include_in_schema=False)
+    async def broker_exchange(body: ExchangeIn, request: Request) -> dict[str, Any]:
+        github_broker_gate(request)
+        if body.redirect_uri != settings.oauth_relay:
+            raise HTTPException(422, "the sign-in must come back through this server's relay page")
         try:
             tok = await github_web.exchange_here(body.code, body.redirect_uri, body.code_verifier)
         except GitHubWebError as e:
             raise HTTPException(502, str(e)) from None
-        return {k: tok[k] for k in ("access_token", "scope", "token_type", "error", "error_description") if k in tok}
+        return {k: tok[k] for k in ("access_token", "refresh_token", "expires_in", "refresh_token_expires_in", "scope", "token_type", "error",
+                                    "error_description") if k in tok}
+
+    @router.post("/broker/github/refresh", include_in_schema=False)
+    async def broker_refresh(body: GitHubRefreshIn, request: Request) -> dict[str, Any]:
+        github_broker_gate(request)
+        try:
+            tok = await github_web.refresh_here(body.refresh_token)
+        except GitHubWebError as e:
+            raise HTTPException(502, str(e)) from None
+        return {k: tok[k] for k in ("access_token", "refresh_token", "expires_in", "refresh_token_expires_in", "scope", "token_type", "error",
+                                    "error_description") if k in tok}
 
     ctx.add(device_provider=device_provider)
     return router

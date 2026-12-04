@@ -38,7 +38,7 @@ class LockIn(BaseModel):
 
 class LoginIn(BaseModel):
     username: str = Field(min_length=1, max_length=200)
-    password: str = Field(min_length=1, max_length=512)
+    password: str = Field(min_length=1)
     save: bool = True                              # older form of `mode`: true = now, false = once
     mode: str | None = Field(default=None, pattern="^(now|after_success|once)$")
 

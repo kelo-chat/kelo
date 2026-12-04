@@ -215,7 +215,7 @@ fun PurchaseApproval(a: ChatItem.Approval, p: PaymentInfo, onAnswer: (Boolean) -
         if (p.site.isNotEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(KeloIcons.Globe, contentDescription = null, tint = c.muted, modifier = Modifier.size(16.dp))
-                Text(p.site, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                ApprovalValueText(p.site, style = MaterialTheme.typography.bodySmall, color = c.muted, modifier = Modifier.weight(1f))   // the payee, whole and wrapped
             }
         }
         if (p.items.isNotEmpty()) {
@@ -223,14 +223,14 @@ fun PurchaseApproval(a: ChatItem.Approval, p: PaymentInfo, onAnswer: (Boolean) -
                 p.items.forEach { OrderItemRow(it) }
             }
         } else if (p.summary.isNotEmpty() || p.orderWhat.isNotEmpty()) {
-            Text(p.summary.ifEmpty { p.orderWhat }, style = MaterialTheme.typography.bodyMedium, color = c.ink)
+            ApprovalValueText(p.summary.ifEmpty { p.orderWhat }, style = MaterialTheme.typography.bodyMedium, color = c.ink)
         }
         p.shipping?.let { ship ->
             OrderPart(KeloIcons.MapPin, string(Res.string.order_ship_to)) {
                 val who = chat.kelo.app.wallet.AddressRules.who(ship.label, ship.name, chat.kelo.app.ui.platform.phoneShown(ship.phone, ship.country))
-                if (who.isNotEmpty()) Text(who, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = c.ink)
+                if (who.isNotEmpty()) ApprovalValueText(who, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = c.ink)
                 chat.kelo.app.wallet.AddressRules.lines(ship.formatted).forEach { line ->
-                    Text(line, style = MaterialTheme.typography.bodySmall, color = c.ink)
+                    ApprovalValueText(line, style = MaterialTheme.typography.bodySmall, color = c.ink)
                 }
                 when (ship.source) {
                     chat.kelo.app.wallet.OrderShipping.SOURCE_SITE -> MutedText(string(Res.string.order_ship_site), small = true)
@@ -243,10 +243,10 @@ fun PurchaseApproval(a: ChatItem.Approval, p: PaymentInfo, onAnswer: (Boolean) -
             val card = a.card
             if (card != null) {
                 // the owner's nickname for the card, with brand and last 4 under it
-                Text(card.card.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = c.ink)
+                ApprovalValueText(card.card.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = c.ink)
                 val b = chat.kelo.app.wallet.CardBrand.of(card.card.brand)
                 chat.kelo.app.wallet.CardMask.subtitle(card.card.label, chat.kelo.app.wallet.brandName(b) ?: chat.kelo.app.wallet.brandShort(b), card.card.last4)
-                    ?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.muted) }
+                    ?.let { ApprovalValueText(it, style = MaterialTheme.typography.bodySmall, color = c.muted) }
             } else {
                 Text(string(Res.string.order_pay_site), style = MaterialTheme.typography.bodyMedium, color = c.ink)
             }
@@ -255,13 +255,13 @@ fun PurchaseApproval(a: ChatItem.Approval, p: PaymentInfo, onAnswer: (Boolean) -
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(KeloIcons.Tag, contentDescription = null, tint = c.muted, modifier = Modifier.size(16.dp))
                 Text(string(Res.string.order_coupon), style = MaterialTheme.typography.bodySmall, color = c.muted)
-                Text(p.coupon, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = c.ink, modifier = Modifier.weight(1f))
+                ApprovalValueText(p.coupon, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = c.ink, modifier = Modifier.weight(1f))
             }
         }
         androidx.compose.material3.HorizontalDivider(color = c.line)
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(string(Res.string.order_total), style = MaterialTheme.typography.bodyMedium, color = c.muted, modifier = Modifier.padding(bottom = 3.dp))
-            Text(
+            chat.kelo.app.chat.ApprovalValueText(
                 p.amountText.ifEmpty { string(Res.string.wallet_money, p.amount.toString(), p.currency) },
                 fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold, color = c.ink,
                 textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.weight(1f),
@@ -270,7 +270,7 @@ fun PurchaseApproval(a: ChatItem.Approval, p: PaymentInfo, onAnswer: (Boolean) -
     }
     a.card?.let { card ->
         // why it asks (any card, also one saved to ask each time), as the server words it
-        if (card.reasonText.isNotEmpty()) MutedText(string(Res.string.chat_purchase_not_auto, card.reasonText), small = true)
+        if (card.reasonText.isNotEmpty()) ApprovalValueText(string(Res.string.chat_purchase_not_auto, card.reasonText), style = MaterialTheme.typography.bodySmall, color = c.muted)
         if (card.needsCard) MutedText(string(Res.string.chat_purchase_needs_card), small = true)
     }
     if (!a.open) {
@@ -279,6 +279,7 @@ fun PurchaseApproval(a: ChatItem.Approval, p: PaymentInfo, onAnswer: (Boolean) -
         return
     }
     CardSendLine(a.send, canDeny = true)
+    if (a.signable) chat.kelo.app.approval.ApprovalKeyLine()
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         SecondaryButton(string(Res.string.chat_approval_deny), onClick = { onAnswer(false) }, enabled = !working, modifier = Modifier.weight(1f))
         PrimaryButton(
@@ -295,7 +296,7 @@ private fun OrderPart(icon: androidx.compose.ui.graphics.vector.ImageVector, tit
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Icon(icon, contentDescription = null, tint = c.muted, modifier = Modifier.size(16.dp))
-            Text(title, style = MaterialTheme.typography.labelMedium, color = c.muted)
+            chat.kelo.app.chat.ApprovalValueText(title, style = MaterialTheme.typography.labelMedium, color = c.muted)
         }
         Column(Modifier.padding(start = 22.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) { content() }
     }
@@ -307,11 +308,11 @@ private fun OrderItemRow(item: chat.kelo.app.wallet.OrderItem) {
     val c = Kelo.colors
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(item.name, style = MaterialTheme.typography.bodyMedium, color = c.ink)
-            if (item.options.isNotEmpty()) Text(item.options, style = MaterialTheme.typography.bodySmall, color = c.muted)
+            ApprovalValueText(item.name, style = MaterialTheme.typography.bodyMedium, color = c.ink)
+            if (item.options.isNotEmpty()) ApprovalValueText(item.options, style = MaterialTheme.typography.bodySmall, color = c.muted)
         }
         Column(Modifier.widthIn(max = 140.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            if (item.priceText.isNotEmpty()) Text(item.priceText, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = c.ink,
+            if (item.priceText.isNotEmpty()) ApprovalValueText(item.priceText, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = c.ink,
                 textAlign = androidx.compose.ui.text.style.TextAlign.End)
             Text(string(Res.string.order_quantity, item.quantity), style = MaterialTheme.typography.bodySmall, color = c.muted)
         }
@@ -399,7 +400,7 @@ fun CardNeededCard(item: ChatItem.CardNeeded, onSend: () -> Unit) {
             over -> ResultLine(KeloIcons.Clock, string(Res.string.chat_card_needed_over, item.amountText), muted = true)
             else -> {
                 Text(string(Res.string.chat_card_needed_title), style = MaterialTheme.typography.titleMedium, color = c.ink)
-                Text(
+                chat.kelo.app.chat.ApprovalValueText(
                     string(Res.string.chat_card_needed_body, item.card.label, item.site, item.amountText),
                     style = MaterialTheme.typography.bodyMedium, color = c.ink,
                 )
@@ -432,7 +433,7 @@ fun PaymentAutoRow(p: ChatItem.PaymentAuto) {
     ) {
         Icon(KeloIcons.Card, contentDescription = null, tint = c.success, modifier = Modifier.size(18.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
+            chat.kelo.app.chat.ApprovalValueText(
                 if (p.cardLabel.isEmpty()) string(Res.string.chat_payment_auto_no_card, p.site, p.amountText)
                 else string(Res.string.chat_payment_auto, p.site, p.amountText, p.cardLabel),
                 style = MaterialTheme.typography.bodySmall, color = c.ink,
@@ -447,7 +448,7 @@ fun PaymentAutoRow(p: ChatItem.PaymentAuto) {
             // where the order goes, when the server said
             p.order?.shipping?.let { ship ->
                 val place = listOf(ship.label, chat.kelo.app.wallet.AddressRules.oneLine(ship.formatted)).filter { it.isNotBlank() }.joinToString(" · ")
-                if (place.isNotEmpty()) Text(string(Res.string.shipping_ask_done, place), style = MaterialTheme.typography.bodySmall, color = c.muted)
+                if (place.isNotEmpty()) chat.kelo.app.chat.ApprovalValueText(string(Res.string.shipping_ask_done, place), style = MaterialTheme.typography.bodySmall, color = c.muted)
             }
         }
     }

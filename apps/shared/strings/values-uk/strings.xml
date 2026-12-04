@@ -89,6 +89,8 @@
     <string name="chat_error_step_limit">Зупинено: досягнуто ліміту кроків.</string>
     <string name="chat_error_pick_model">Модель ШІ ще не вибрано. Натисніть кнопку моделі під полем введення, виберіть модель і надішліть знову.</string>
     <string name="chat_error_network">Зв\'язок обірвався (помилка мережі). Можливо, вимкнувся екран або на мить зник сигнал. Надішліть ще раз.</string>
+    <string name="chat_error_maybe_sent">Не вдалося підтвердити, що повідомлення дійшло до сервера Kelo. Можливо, воно вже там, тож його не надіслано ще раз.</string>
+    <string name="chat_error_stored_no_reply">Kelo отримала ваше повідомлення, але відповідь не вдалося почати. Натисніть «Спробувати ще раз».</string>
     <string name="chat_approval_deny">Відмовити</string>
     <string name="chat_approval_allow">Дозволити</string>
     <string name="chat_model_none">Виберіть модель</string>
@@ -228,6 +230,7 @@
     <string name="key_note_checked">Kelo спершу пробує один раз і зберігає, лише якщо вийшло. Значення зберігається зашифрованим і приховане від агента.</string>
     <string name="key_note_unchecked">Цей сервіс бере плату навіть за тестові запити, тож чи все правильно, ви дізнаєтеся під час першого використання. Значення зберігається зашифрованим і приховане від агента.</string>
     <string name="key_file_failed">Не вдалося прочитати файл.</string>
+    <string name="key_file_too_large">Файл завбільшки %1$d КБ — завеликий для файлу ключа.</string>
     <string name="browser_saved">Вхід збережено у в\'язці ключів · %1$s</string>
     <string name="browser_saved_default">Збережено</string>
     <string name="browser_ask">Залишити дані входу Kelo (необов\'язково)</string>

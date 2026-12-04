@@ -5,7 +5,9 @@ import KeloShared
 
 /// One list's loading state (Android Loadable).
 struct Loadable<T> {
-    var data: T?
+    var data: T? { didSet { changes &+= 1 } }
+    /// How many times `data` was set: a read that finds this changed on its return was overtaken by a change made here.
+    private(set) var changes = 0
     var loading = false
     var failed = false
 }
@@ -101,10 +103,14 @@ final class WorkModel {
         if polling && self[keyPath: path].loading { return }   // a poll never piles up behind a slow answer
         reads[path]?.cancel()
         self[keyPath: path].loading = true
+        let changes = self[keyPath: path].changes
         reads[path] = Task { @MainActor [self] in
             do {
                 let v = try await block()
                 if Task.isCancelled { return }
+                // the list was changed here while the answer was on its way (a row removed, a switch turned): the answer is older than
+                // that change, so it must not cover it; the change's own call asks again
+                if self[keyPath: path].changes != changes { self[keyPath: path].loading = false; return }
                 self[keyPath: path] = Loadable(data: v)
             } catch {
                 if Task.isCancelled { return }
@@ -342,7 +348,7 @@ final class WorkModel {
         }
     }
 
-    func scheduleRuns(_ id: Int64) async throws -> [ScheduleRun] { try await requireApi().scheduleRuns(id).items }
+    func scheduleRuns(_ id: Int64, limit: Int = 20) async throws -> [ScheduleRun] { try await requireApi().scheduleRuns(id, limit: limit).items }   // OPEN: page size, no provable source (listed for the guard)
     /// What a schedule may do without asking (allowed once at setup), and taking one back.
     func scheduleGrants(_ id: Int64) async throws -> [ScheduleGrant] { try await requireApi().scheduleGrants(id).items }
     func revokeScheduleGrant(_ g: ScheduleGrant) async throws { try await requireApi().revokeScheduleGrant(g) }
@@ -465,16 +471,17 @@ final class WorkModel {
             do {
                 // a signed payment Allow: the owner's check and this phone's signature first (a cancelled one sends nothing)
                 var sig: String?
+                var sigV = 1
                 if approve && a.event.signable {
-                    switch await ApprovalSignFlow.sign(id: a.id, issuedAt: a.event.issuedAt) {
-                    case .ready(let s): sig = s
+                    switch await ApprovalSignFlow.sign(id: a.id, issuedAt: a.event.issuedAt, sigV: a.event.sigV, cardHash: a.event.cardHash) {
+                    case .ready(let s, let v): sig = s; sigV = v
                     case .cancelled: answering.remove(a.id); return
                     case .failed(let reason): say(ApprovalSignFlow.failure(reason)); answering.remove(a.id); return
                     }
                 }
                 let edited = approve ? ApprovalDrafts.edited(a.id, a.event.editable) : nil
                 ApprovalDrafts.clear(a.id)
-                _ = try await requireApi().answerApproval(a.id, approve: approve, remember: mode, sig: sig, edited: edited)
+                _ = try await requireApi().answerApproval(a.id, approve: approve, remember: mode, sig: sig, sigV: sigV, edited: edited)
                 ApprovalHooks.itemSettled(a.id)
                 if approve { ApprovalHooks.afterAllow() }
                 if !approve && a.isHumanCheck { say(L(R.string.handover_skipped, a.site.isEmpty ? L(R.string.handover_this_site) : a.site)) }

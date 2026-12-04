@@ -223,10 +223,11 @@ async def test_rain_change_is_told_once_and_small_moves_are_not():
     assert activity.notes == []
 
     clock.now += 1900   # the forecast cache has run out
-    fake.rain, fake.temp = 25, 13.0   # a small move: neither told nor stored
+    fake.rain, fake.temp = 25, 13.0   # a small move: not told; the read is shown at once, the told value stays 10 so drift adds up
     await runner.tick()
     assert activity.notes == []
-    assert store.last_reading(check["id"])["fields"]["rain_chance"] == 10
+    assert store.last_reading(check["id"])["fields"]["rain_chance"] == 25
+    assert store.get_check(check["id"])["told"]["rain_chance"] == 10
 
     clock.now += 1900
     fake.rain = 70   # 60 points above the told value: rain is likely now

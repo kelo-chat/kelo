@@ -28,10 +28,11 @@ class FakeCalendarGoogle(FakeGoogle):
         self.api = []
         self.events = {"primary": [
             {"id": "e1", "summary": "치과", "start": {"dateTime": "2026-11-09T15:00:00+09:00"}, "end": {"dateTime": "2026-11-09T16:00:00+09:00"},
-             "location": "강남역"},
+             "location": "강남역", "organizer": {"self": True, "email": "me@x.y"}, "creator": {"self": True, "email": "me@x.y"}},   # the owner's own (positive proof)
             {"id": "e2", "summary": "Declined sync", "start": {"dateTime": "2026-11-09T17:00:00+09:00"}, "end": {"dateTime": "2026-11-09T18:00:00+09:00"},
              "attendees": [{"email": ADDRESS, "self": True, "responseStatus": "declined"}, {"email": "x@y.z"}]},
-            {"id": "e3", "summary": "Weekly", "recurringEventId": "w", "start": {"date": "2026-11-10"}, "end": {"date": "2026-11-11"}}],
+            {"id": "e3", "summary": "Weekly", "recurringEventId": "w", "start": {"date": "2026-11-10"}, "end": {"date": "2026-11-11"},
+             "organizer": {"self": True, "email": "me@x.y"}, "creator": {"self": True, "email": "me@x.y"}}],
             "family@group.calendar.google.com": [
             {"id": "f1", "summary": "Dinner", "start": {"dateTime": "2026-11-09T10:00:00Z"}, "end": {"dateTime": "2026-11-09T11:00:00Z"},
              "attendees": [{"email": "a"}, {"email": "b"}]}]}

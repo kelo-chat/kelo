@@ -81,10 +81,9 @@ private fun OriginLine(a: chat.kelo.app.agent.PendingApproval) {
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Icon(if (origin == AskOrigin.SCHEDULE) KeloIcons.Calendar else KeloIcons.Work, contentDescription = null, tint = c.muted, modifier = Modifier.size(14.dp))
-        Text(
+        ApprovalValueText(
             if (title != null) string(Res.string.chat_ask_titled, head, title) else head,
-            style = MaterialTheme.typography.labelMedium, color = c.muted, maxLines = 2,
-            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.labelMedium, color = c.muted, modifier = Modifier.weight(1f),
         )
     }
 }

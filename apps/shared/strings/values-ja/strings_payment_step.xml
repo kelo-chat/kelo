@@ -5,6 +5,7 @@
     <string name="pay_step_title_otp">ワンタイムコードを入力してください</string>
     <string name="pay_step_title_passkey">パスキーで確認してください</string>
     <string name="pay_step_title_pin">決済パスワードを入力してください</string>
+    <string name="pay_steps_earlier">終了済みの以前の支払いステップ: %1$d件</string>
     <string name="pay_step_copy">コードをコピー</string>
     <string name="pay_step_tap_copy">コードをタップするとコピーできます</string>
     <string name="pay_step_copied">コピーしました</string>

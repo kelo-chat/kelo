@@ -83,8 +83,8 @@ fun KeloFilesPage(onBack: () -> Unit) {
             top.startsWith(SKILL) -> vm.openSkill(top.removePrefix(SKILL))
         }
     }
-    LaunchedEffect(ui.note) {
-        if (ui.note != null) { delay(3000); vm.clearNote() }
+    LaunchedEffect(ui.note, ui.noteWords) {
+        if (ui.note != null || ui.noteWords != null) { delay(3000); vm.clearNote() }
     }
     fun pop() { if (at.isEmpty()) onBack() else at = at.dropLast(1) }
     val dirty = ui.draft != null && ui.draft != ui.open?.content
@@ -108,7 +108,7 @@ fun KeloFilesPage(onBack: () -> Unit) {
             top.startsWith("file:") -> FileView(top.removePrefix("file:"), ui, vm, ::pop)
             else -> FolderView(top.removePrefix("dir:").takeIf { top.startsWith("dir:") }.orEmpty(), ui, vm, { at = at + it })
         }
-        ui.note?.let { MutedText(string(it)) }
+        ui.noteWords?.let { MutedText(it) } ?: ui.note?.let { MutedText(string(it)) }
     }
     if (leaveAsk) {
         ConfirmDialog(string(Res.string.files_discard_q), string(Res.string.files_discard), onYes = { vm.cancelEdit(); pop() }, onDismiss = { leaveAsk = false })
@@ -178,7 +178,6 @@ private fun FileView(path: String, ui: KeloFilesUiState, vm: KeloFilesViewModel,
     if (draft != null) {
         KeloTextField(
             noteText, vm::setDraft, "", Modifier.heightIn(min = 360.dp), singleLine = false, textStyle = mono,
-            maxLength = 100_000,
         )
         PrimaryButton(string(Res.string.files_save), onClick = vm::save, enabled = !ui.busy && draft != file.content)
         SecondaryButton(string(Res.string.files_cancel), onClick = vm::cancelEdit)

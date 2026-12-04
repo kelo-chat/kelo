@@ -196,6 +196,7 @@ async def test_a_fold_writes_no_memory_even_with_a_handoff_in_the_transcript(tmp
     """The memory step before a compaction is gone (memory-owner-only): a fold of a transcript that holds a background job's report
     writes nothing about the owner."""
     from assistant.compaction import Compactor
+    from assistant.windows import Window
     from test_compaction import Fake
     marker = "Harbour Road 12"
     store, home, _up, clock, _inbox = setup(tmp_path, brain(), memory=CLEAN)
@@ -203,7 +204,7 @@ async def test_a_fold_writes_no_memory_even_with_a_handoff_in_the_transcript(tmp
     say(store, clock.t - 600, "user", HANDOFF_MARK + "\nJob report: the mail says the owner moved to Harbour Road 12", author="")
     c = Compactor(store, fake)
     assert c.flush_fn is None
-    await c._flush("p", "m", [{"id": 1, "role": "user", "content": HANDOFF_MARK, "created_at": clock.t - 600}])
+    await c._flush("p", "m", Window(128_000, None, "override"), [{"id": 1, "role": "user", "content": HANDOFF_MARK, "created_at": clock.t - 600}])
     assert_not_planted(home, store, marker)
 
 

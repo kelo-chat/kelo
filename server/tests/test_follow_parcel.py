@@ -15,6 +15,7 @@ from assistant.follow.runner import FollowRunner
 from assistant.follow.sources.page import PageSource
 from assistant.follow.sources.parcel import SYSTEM, ParcelSource
 from assistant.follow.store import FollowStore
+from assistant.providers.types import Done, TextDelta
 from assistant.i18n import t
 
 NOW = 1763600000.0
@@ -171,10 +172,10 @@ def test_the_plan_sets_the_parcel_refs_and_window_itself():
 
 
 @pytest.mark.asyncio
-async def test_without_a_model_plan_a_parcel_is_still_watched():
+async def test_without_a_model_plan_a_parcel_gets_no_scripted_check():
     src, _, _ = source("x", {})
-    plan = await Planner(sources=[src]).plan(parcel_item())
-    assert [c["kind"] for c in plan.checks] == ["parcel"]
+    plan = await Planner(sources=[src], model=lambda: None).plan(parcel_item())
+    assert plan.checks == []
 
 
 @pytest.mark.asyncio
@@ -185,7 +186,12 @@ async def test_runner_tells_the_status_moves_and_ends_the_item_when_delivered():
     db = sqlite3.connect(":memory:", check_same_thread=False)
     store = FollowStore(db, clock=lambda: now[0])
     activity = Activity()
-    runner = FollowRunner(store, ItemFinder(), Planner(sources=[src]), [src], activity=activity, jitter=False, clock=lambda: now[0])
+    async def parcel_answer(_provider, _req, **_kw):
+        yield TextDelta(text='{"checks": [{"kind": "parcel"}], "tell": {"on_change": true}}')
+        yield Done(finish_reason="stop")
+
+    model_planner = Planner(stream_fn=parcel_answer, model=lambda: ("agy", "m"), sources=[src])
+    runner = FollowRunner(store, ItemFinder(), model_planner, [src], activity=activity, jitter=False, clock=lambda: now[0])
 
     await runner._plan_new(parcel_item(), NOW)
     assert [c["kind"] for c in store.list_checks(item_key="mail:order-1")] == ["parcel"]

@@ -25,7 +25,6 @@
     <string name="follow_summary_lead_flight">إشعار قبل يوم من المغادرة</string>
     <string name="follow_summary_lead_general">إشعار قبل يوم</string>
     <string name="follow_summary_lead_hours">إشعار قبل %1$d ساعات</string>
-    <string name="follow_summary_prep_checkin">تجهيز تسجيل الوصول عند الفتح</string>
     <string name="follow_summary_prep_general">تحضير %1$s</string>
     <string name="follow_summary_watch_changes">التحقق من التغييرات</string>
     <string name="follow_summary_default">متابعة الموعد</string>

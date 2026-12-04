@@ -15,6 +15,9 @@ from .oauth import OAUTH_PROVIDERS
 # Wire protocol -> implemented?
 IMPLEMENTED_TRANSPORTS = {"chat_completions", "anthropic_messages", "codex_responses", "responses",
                           "bedrock_converse", "cli_claude", "cli_agy"}
+# The one wire protocol whose tool calls arrive inside the reply text: agy's plugin asks the model for <tool_call>{json}</tool_call>
+# blocks (vendor/antigravity/prompt.py _PROMPT_PREAMBLE). Every other transport carries calls in a field or block of its own.
+TEXT_CALL_TRANSPORTS = frozenset({"cli_agy"})
 # Auth kinds we deliberately do or do not support.
 SUPPORTED_AUTH = {"api_key", "none", "aws_sdk", "vertex", "cli"}
 
@@ -232,6 +235,14 @@ def get_provider(name: str) -> Provider:
         if key in (a.lower() for a in p.aliases):
             return p
     raise KeyError(f"unknown provider {name!r}")
+
+
+def calls_in_text(provider: str) -> bool:
+    """Whether `provider`'s tool calls come as text (agy). Unknown names: False (their text is only text)."""
+    try:
+        return get_provider(provider).transport in TEXT_CALL_TRANSPORTS
+    except KeyError:
+        return False
 
 
 def custom_provider(

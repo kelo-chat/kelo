@@ -21,7 +21,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from .agent import Tool
-from .home import Home, HomeError, PEOPLE_DIR
+from .home import INJECT_CAPS, Home, HomeError, PEOPLE_DIR
 from .memory_inbox import OWNER_LINE, MemoryInbox
 from .owner_messages import OwnerMessages
 from .memory_types import (
@@ -33,19 +33,18 @@ from .memory_types import (
 )
 from .memory_upkeep import (
     size_of,
-    CAPS,
     LOOKBACK_SECONDS,
     MAX_LOOKBACK_SECONDS,
     MEMORY_BUDGET,
-    PERSON_CAP,
     _content_lines,
     in_layout,
     scrub,
 )
 from .agent.fence import fence
 from .model_limits import limit_of
-from .providers import ChatRequest, TextDelta
+from .providers import ChatRequest, whole_text
 from .reflection import parse_output
+from .tool_error import ToolError
 
 log = logging.getLogger(__name__)
 
@@ -199,7 +198,7 @@ def explain_tool(store: Any, tz: Callable[[], str] = lambda: "UTC") -> Tool:
     async def memory_explain(args: dict[str, Any]) -> str:
         text = str(args.get("text") or "").strip()
         if not text:
-            return "error: text query is required"
+            return ToolError("error: text query is required")
         claims = search_claims(store, text, limit=5)
         if not claims:
             return "No memory claims match that statement."
@@ -270,7 +269,7 @@ def build_window(
             seen = float(store.meta("memory:seen_until") or 0)
         except ValueError:
             seen = 0.0
-        since = max(seen or now - LOOKBACK_SECONDS, now - MAX_LOOKBACK_SECONDS)
+        since = max(seen or now - LOOKBACK_SECONDS, now - MAX_LOOKBACK_SECONDS)   # OPEN p-caps-memory-reads: kept until room split
 
     # The owner's own messages only (owner_messages.py), and the messages the owner's inbox lines name, older ones included. Tasks,
     # approvals, the assistant's replies and every hidden row are not read by the pass at all.
@@ -336,22 +335,15 @@ def reconcile_due(
         user_text = home.read("user.md")
     except HomeError:
         user_text = ""
-    if len(user_text) > CAPS.get("user.md", 1500):
+    if len(user_text) > INJECT_CAPS["user.md"]:
         return True
 
     try:
         agents_text = home.read("AGENTS.md")
     except HomeError:
         agents_text = ""
-    if len(agents_text) > CAPS.get("AGENTS.md", 1500):
+    if len(agents_text) > INJECT_CAPS["AGENTS.md"]:
         return True
-
-    try:
-        for p in home.list(PEOPLE_DIR):
-            if p.get("type") == "file" and (p.get("bytes") or 0) > PERSON_CAP:
-                return True
-    except HomeError:
-        pass
 
     # 3. Dates before as_of
     as_of_date = as_of[:10] if len(as_of) >= 10 else ""
@@ -467,10 +459,7 @@ def apply_claims(
 def _write_claims(store: Any, home: Home, window: Window, fenced: list[Claim], now: float) -> None:
     # 2. Append Verified extraction block to memory/log/YYYY-MM-DD.md
     log_path = window.log_path
-    try:
-        existing = home.read(log_path)
-    except HomeError:
-        existing = ""
+    existing = home.read_for_update(log_path)   # the whole log: a cut read would be saved as the log
 
     prefix = (existing.rstrip() + "\n\n") if existing.strip() else ""
     header_offset = len(prefix.splitlines()) if prefix else 0
@@ -524,13 +513,9 @@ async def _call_stream(
     key_args: Callable[[str], dict[str, Any]],
     timeout: float = 600.0,
 ) -> str:
-    parts: list[str] = []
-    async def read() -> None:
-        async for ev in stream_fn(provider, req, **key_args(provider)):
-            if isinstance(ev, TextDelta):
-                parts.append(ev.text)
-    await asyncio.wait_for(read(), timeout)
-    return "".join(parts)
+    async def read() -> str:
+        return await whole_text(stream_fn(provider, req, **key_args(provider)))   # a cut reply raises: nothing is admitted from it
+    return await asyncio.wait_for(read(), timeout)
 
 
 def _zone_of(window: Window):

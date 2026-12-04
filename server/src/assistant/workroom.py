@@ -34,7 +34,8 @@ from typing import Any, Protocol
 import httpx
 
 from .agent import Tool, ToolOutput
-from .agent.fence import data
+from .agent.fence import LEFT_OUT, MAX_TOOL_OUTPUT_CHARS, data, render
+from .tool_output import PREFIX, ToolOutputStore
 from .deliverables import Deliverables, LibraryFileError
 from .home import Home, HomeError
 from .hosting.channels import LocalChannel
@@ -43,6 +44,7 @@ from .i18n import N_, t
 from .netguard import NetGuardError, resolve_public
 from .photos import PhotoError, view_bytes
 from .quota import fmt_size
+from .tool_error import ToolError
 
 log = logging.getLogger("assistant.workroom")
 
@@ -50,9 +52,6 @@ LANGUAGES = ("python", "bash", "node")
 KINDS = {"pip": "PyPI", "npm": "npm"}
 REGISTRY_HOSTS = {"pip": ("pypi.org", "files.pythonhosted.org"), "npm": ("registry.npmjs.org",)}
 MAX_IN_FILES, MAX_IN_TOTAL = 20, 100 * 1024**2
-MAX_OUT_FILES, MAX_OUT_FILE, MAX_OUT_TOTAL = 20, 20 * 1024**2, 50 * 1024**2
-MAX_VIEWS = 8                # pictures a job may leave in $VIEW_DIR (the agent program caps them too)
-SHOW_OUTPUT = 6_000          # characters of stdout / stderr the model sees (start and end kept)
 MAX_CODE = 200_000
 PIP_SPEC = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}(\[[A-Za-z0-9,._-]{1,60}\])?((==|>=|<=|~=|!=|<|>)[A-Za-z0-9.*+!_-]{1,40})?$")
 NPM_SPEC = re.compile(r"^(@[a-z0-9][a-z0-9._-]{0,60}/)?[a-z0-9][a-z0-9._-]{0,100}(@[A-Za-z0-9.^~<>=*_+-]{1,40})?$")
@@ -294,12 +293,16 @@ class Ledger:
 
 
 # ---------------------------------------------------------------------------------------------- the work room
-def _clip(text: str, cap: int = SHOW_OUTPUT) -> str:
+def _clip(text: str, cap: int, rel: str = "", label: str = "output") -> str:
+    """The start and the end of a long output (within `cap` characters), and the way to the whole one (`rel`: the stored file)."""
     text = text or ""
     if len(text) <= cap:
         return text
     head = cap * 2 // 3
-    return text[:head] + f"\n[... {len(text) - cap} characters cut ...]\n" + text[-(cap - head):]
+    tail_len = cap - head
+    how = f" The whole {label}: read_file {rel} reads all of it, by offset." if rel else ""
+    tail = text[len(text) - tail_len:] if tail_len > 0 else ""
+    return text[:head] + f"\n[... {len(text) - cap} characters cut ...{how}]\n" + tail
 
 
 def _versions(kind: str, listed: list[dict[str, str]]) -> dict[str, str]:
@@ -364,20 +367,13 @@ class Workroom:
             except (binascii.Error, ValueError):
                 refused.append({"name": name, "bytes": 0, "reason": "unreadable"})
                 continue
-            if len(kept) >= MAX_OUT_FILES:
-                refused.append({"name": name, "bytes": len(data), "reason": f"more than {MAX_OUT_FILES} files"})
-            elif len(data) > MAX_OUT_FILE:
-                refused.append({"name": name, "bytes": len(data), "reason": f"larger than {MAX_OUT_FILE // 1024**2} MB"})
-            elif total + len(data) > MAX_OUT_TOTAL:
-                refused.append({"name": name, "bytes": len(data), "reason": f"all outputs together over {MAX_OUT_TOTAL // 1024**2} MB"})
-            else:
-                try:
-                    saved = self.files.save(name, data)
-                except HomeError as e:
-                    refused.append({"name": name, "bytes": len(data), "reason": str(e)})
-                    continue
-                total += len(data)
-                kept.append({"name": saved, "path": f"files/{saved}", "bytes": len(data)})
+            try:
+                saved = self.files.save(name, data)
+            except HomeError as e:
+                refused.append({"name": name, "bytes": len(data), "reason": str(e)})
+                continue
+            total += len(data)
+            kept.append({"name": saved, "path": f"files/{saved}", "bytes": len(data)})
         return kept, refused
 
     def decode_views(self, views: list[dict[str, Any]], skipped: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -385,9 +381,6 @@ class Workroom:
         shown, refused = [], list(skipped or [])
         for v in views or []:
             name = str(v.get("name") or "picture")
-            if len(shown) >= MAX_VIEWS:
-                refused.append({"name": name, "bytes": 0, "reason": f"more than {MAX_VIEWS} pictures"})
-                continue
             try:
                 raw = base64.b64decode(str(v.get("b64", "")), validate=True)
             except (binascii.Error, ValueError):
@@ -471,8 +464,16 @@ class Workroom:
             raise WorkroomError(str(r["error"]))
         kept, refused = self.keep_outputs(r.get("files") or [], r.get("skipped") or [])
         views, not_viewed = self.decode_views(r.get("views") or [], r.get("skipped_views") or [])
+        caps = shown_caps(r)
+        files = {k: (self.keep_output(job, k, r.get(k) or "") if len(r.get(k) or "") > caps[k] else "") for k in ("stdout", "stderr")}
         return {**{k: r.get(k) for k in ("exit_code", "stdout", "stderr", "timed_out", "killed_for", "duration_s")},
+                "shown_caps": caps, "stdout_file": files["stdout"], "stderr_file": files["stderr"],
                 "saved": kept, "not_saved": refused, "views": views, "skipped_views": not_viewed, "note": note}
+
+    def keep_output(self, job: str, name: str, text: str) -> str:
+        """The whole stdout / stderr of a run, in the server's store for long tool output (tool_output.py). The result shows the start and
+        the end and names this path; read_file reads it on by offset."""
+        return ToolOutputStore(self.home.tool_output_dir).keep(text)
 
     async def install(self, kind: str, packages: list[str], reason: str) -> dict[str, Any]:
         problem = check_install(kind, packages)
@@ -516,23 +517,19 @@ def _size(n: int) -> str:
     return fmt_size(int(n or 0))
 
 
-def run_text(r: dict[str, Any]) -> str:
-    head = f"exit code {r.get('exit_code')} ({r.get('duration_s')} s)"
-    if r.get("killed_for") == "timeout":
-        head += " - stopped: the time limit was reached"
-    elif r.get("killed_for") == "disk":
-        head += " - stopped: the job wrote more than the work room's scratch space allows"
-    elif r.get("killed_for") == "disk_full":
-        head += " - stopped: the Kelo server's disk was almost full"
+_SHARE = 2   # the two streams share what the result has room for (stdout and stderr: a computed share, not a size of its own)
+
+
+def _compose(r: dict[str, Any], caps: dict[str, int], head: str) -> str:
     parts = [r["note"]] if r.get("note") else []
     parts.append(head)
     if r.get("killed_for") == "disk_full":
         parts.append("Tell the user in these words: " + t(DISK_STOP_TEXT))
     # what the program printed can quote its inputs (uploads, saved pages): marked as external data, fenced by the agent loop
     if (r.get("stdout") or "").strip():
-        parts.append("stdout:\n" + data(_clip(r["stdout"])))
+        parts.append("stdout:\n" + data(_clip(r["stdout"], caps["stdout"], rel=r.get("stdout_file") or "", label="stdout")))
     if (r.get("stderr") or "").strip():
-        parts.append("stderr:\n" + data(_clip(r["stderr"])))
+        parts.append("stderr:\n" + data(_clip(r["stderr"], caps["stderr"], rel=r.get("stderr_file") or "", label="stderr")))
     if r.get("saved"):
         parts.append("Saved in the user's library (files/): " + ", ".join(f"{f['name']} ({_size(f['bytes'])})" for f in r["saved"])
                      + ". Tell the user the file names; they find them under Results in the app.")
@@ -541,6 +538,47 @@ def run_text(r: dict[str, Any]) -> str:
     if r.get("not_saved"):
         parts.append("Not saved: " + "; ".join(f"{f['name']} ({_size(f.get('bytes', 0))}): {f['reason']}" for f in r["not_saved"]))
     return "\n".join(parts)
+
+
+def shown_caps(r: dict[str, Any]) -> dict[str, int]:
+    """How many characters of stdout and of stderr the result shows, so that the whole result fits one result (MAX_TOOL_OUTPUT_CHARS).
+    A stream that fits its share is shown whole; the other one is cut to what is left. The result's own words are counted (the file
+    names take the length of a stored path)."""
+    placeholder = PREFIX + "0" * 16 + ".txt"     # the length of every stored path (tool_output.py)
+    head = f"exit code {r.get('exit_code')} ({r.get('duration_s')} s)"
+    texts = {"stdout": r.get("stdout") or "", "stderr": r.get("stderr") or ""}
+    fixed = len(_compose({**r, "stdout": "", "stderr": ""}, {"stdout": 0, "stderr": 0}, head))
+    room = MAX_TOOL_OUTPUT_CHARS - fixed
+    caps: dict[str, int] = {}
+    left, shares = room, _SHARE
+    for name in sorted(texts, key=lambda k: len(texts[k])):
+        cap = min(len(texts[name]), left // shares)
+        caps[name] = cap
+        left -= cap
+        shares -= 1
+    for _ in range(MAX_TOOL_OUTPUT_CHARS):   # the notes name a stored path: count it in place, and take the overflow off the larger stream
+        probe = {k: (placeholder if len(texts[k]) > caps[k] else "") for k in caps}
+        text = _compose({**r, **{f"{k}_file": probe[k] for k in caps}}, caps, head)
+        rendered = render(text, source="")
+        over = len(rendered) - MAX_TOOL_OUTPUT_CHARS
+        held_back = LEFT_OUT in rendered or "[Cut:" in rendered      # render kept room for its note and cut a fenced stream to fit
+        if (over <= 0 and not held_back) or not any(caps.values()):
+            break
+        big = max(caps, key=lambda k: caps[k])
+        caps[big] = max(0, caps[big] - max(over, 0) - (len(LEFT_OUT) + 1 if held_back else 0) - 1)
+    return caps
+
+
+def run_text(r: dict[str, Any]) -> str:
+    head = f"exit code {r.get('exit_code')} ({r.get('duration_s')} s)"
+    if r.get("killed_for") == "timeout":
+        head += " - stopped: the time limit was reached"
+    elif r.get("killed_for") == "disk":
+        head += " - stopped: the job wrote more than the work room's scratch space allows"
+    elif r.get("killed_for") == "disk_full":
+        head += " - stopped: the Kelo server's disk was almost full"
+    caps = r.get("shown_caps") or shown_caps(r)
+    return _compose(r, caps, head)
 
 
 def _pictures(shown: list[dict[str, Any]]) -> tuple[list[tuple[str, str]], list[dict[str, Any]]]:
@@ -562,7 +600,7 @@ def workroom_tools(room: Workroom, *, share: Callable[[str], dict[str, Any]] | N
         try:
             r = await room.run(str(args.get("language", "")), args.get("code", ""), args.get("files_in"), args.get("timeout_s"))
         except WorkroomError as e:
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
         text = run_text(r)
         if not r.get("views") and not r.get("skipped_views"):
             return text
@@ -595,7 +633,7 @@ def workroom_tools(room: Workroom, *, share: Callable[[str], dict[str, Any]] | N
         try:
             r = await room.install(str(args["kind"]), list(args["packages"]), str(args.get("reason") or ""))
         except WorkroomError as e:
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
         lines = [r["note"]] if r.get("note") else []
         if r.get("stopped_for") == "disk_full":
             lines.append("Stopped: the Kelo server's disk was almost full; what was half installed was removed. Tell the user in these "
@@ -612,7 +650,7 @@ def workroom_tools(room: Workroom, *, share: Callable[[str], dict[str, Any]] | N
         try:
             r = await room.uninstall(str(args.get("kind", "")), list(args.get("packages") or []))
         except WorkroomError as e:
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
         return ("Removed: " + ", ".join(r["removed"])) if r["removed"] else "Nothing was removed.\n" + data(_clip(r["output"], 2000))
 
     async def files(args: dict[str, Any]) -> str:
@@ -621,7 +659,7 @@ def workroom_tools(room: Workroom, *, share: Callable[[str], dict[str, Any]] | N
             try:
                 return data(room.files.read_text(str(args.get("name") or "")))   # a library file can come from a site: fenced
             except HomeError as e:
-                return f"error: {e}"
+                return ToolError(f"error: {e}")
         rows = room.files.list()
         lines = [f"- files/{r['name']} ({_size(r['bytes'])}, {time.strftime('%Y-%m-%d %H:%M', time.localtime(r['created']))})"
                  + (" [shared]" if r["shared_until"] else "") for r in rows[:60]]
@@ -660,7 +698,7 @@ def workroom_tools(room: Workroom, *, share: Callable[[str], dict[str, Any]] | N
             try:
                 s = share(str(args.get("name") or ""))
             except (HomeError, LibraryFileError) as e:
-                return f"error: {e}"
+                return ToolError(f"error: {e}")
             return (f"Link for {s['name']} (anyone with it can download the file until {time.strftime('%Y-%m-%d %H:%M', time.localtime(s['expires_at']))}; "
                     f"the user can stop it in the app): {s['url']}")
 

@@ -97,6 +97,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.filter
 import chat.kelo.app.my.MyPage
 import chat.kelo.app.my.MyScreenHooks
+import chat.kelo.app.notify.ChatReturnRule
 import chat.kelo.app.notify.OpenTarget
 import chat.kelo.app.ui.character.KeloCharacter
 import chat.kelo.app.ui.character.centerShift
@@ -208,6 +209,7 @@ private fun MainShellContent(profile: Profile, onProfile: (Profile) -> Unit, onS
     LaunchedEffect(openRequest) {
         val target = openRequest ?: return@LaunchedEffect
         container.openRequests.value = null
+        ChatReturnRule.emit(target, container.chatReturns)
         when (target) {
             OpenTarget.Chat -> { liveTab = null; go(Routes.CHAT) }
             is OpenTarget.ChatAt -> { liveTab = null; container.chatFocus.value = target.messageId; go(Routes.CHAT) }

@@ -108,7 +108,7 @@ internal fun WalletList(
                             fontWeight = FontWeight.Bold, color = c.ink, style = MaterialTheme.typography.bodyLarge,
                         )
                     }
-                    notices.take(5).forEach { p ->
+                    notices.forEach { p ->
                         Text(
                             string(Res.string.wallet_notice_line, p.site, p.amountText.ifEmpty { moneyText(p.amount, p.currency) }, p.cardLabel, whenText(p.at)),
                             style = MaterialTheme.typography.bodySmall, color = c.ink,
@@ -535,7 +535,7 @@ private fun RenameDialog(current: String, onDismiss: () -> Unit, onSave: (String
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 androidx.compose.material3.OutlinedTextField(
-                    value = field, onValueChange = { v -> field = if (v.text.length <= 60) v else field },
+                    value = field, onValueChange = { v -> field = v },
                     singleLine = true, modifier = Modifier.fillMaxWidth(),
                     placeholder = { chat.kelo.app.ui.components.FieldPlaceholder(string(Res.string.wallet_rename_hint)) },
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
@@ -653,9 +653,9 @@ private fun LimitEditor(row: WalletLimit, onSave: (Double, Double) -> Unit, onRe
     val check = LimitRules.check(perV, monV)
     val decimals = Money.decimals(row.currency) > 0
     val kb = KeyboardOptions(keyboardType = if (decimals) KeyboardType.Decimal else KeyboardType.Number)
-    WalletField(string(Res.string.wallet_limit_per, row.currency), per, { per = it.take(16) }, keyboard = kb,
+    WalletField(string(Res.string.wallet_limit_per, row.currency), per, { per = it }, keyboard = kb,
         error = if (per.isNotEmpty() && perV == null) string(Res.string.wallet_limit_bad_number) else null)
-    WalletField(string(Res.string.wallet_limit_month, row.currency), mon, { mon = it.take(16) }, keyboard = kb,
+    WalletField(string(Res.string.wallet_limit_month, row.currency), mon, { mon = it }, keyboard = kb,
         error = when {
             mon.isNotEmpty() && monV == null -> string(Res.string.wallet_limit_bad_number)
             check == LimitCheck.PER_ABOVE_MONTHLY -> string(Res.string.wallet_limit_per_above)
@@ -729,5 +729,8 @@ internal fun PaymentsPage(onBack: () -> Unit) {
                 }
             }
         }
+    }
+    if (ui.next != null) {
+        SecondaryButton(string(Res.string.wallet_card_history_more), onClick = vm::loadMore, enabled = !ui.loadingMore, modifier = Modifier.fillMaxWidth())
     }
 }

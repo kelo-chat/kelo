@@ -204,7 +204,7 @@ fun DeviceConnect(
             BoldLine(string(Res.string.device_register, name))
             Steps(provider.help)
             KeloTextField(
-                clientId, { clientId = it }, string(Res.string.client_id), maxLength = 100,
+                clientId, { clientId = it }, string(Res.string.client_id),
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii),
             )
             PrimaryButton(string(Res.string.save), enabled = !ui.busy && clientId.trim().length >= 6, onClick = {

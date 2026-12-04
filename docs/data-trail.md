@@ -164,3 +164,7 @@ owner-named send ask, a target only in outside text asks, content copied from ou
 from outside content are labelled and fenced when read, an unsupported attribute store fails closed.
 
 Memory the owner did not say (a mail, a page, a job report) is never kept: see memory-pipeline.md, "Owner's words only".
+
+## Saved recipient allows and reads (2026-12-03)
+A recipient allow for a `site:<host>` also names that host for reading it (web_fetch, browser_open) in the outside-text rule
+(`OutsideReview.saved_reads`); it never names it for a typed value, a form submit or any send. A judged-hostile run ignores it.

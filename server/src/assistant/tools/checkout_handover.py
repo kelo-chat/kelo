@@ -18,12 +18,12 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..agent import ToolOutput
+from ..agent.fence import fence
 from .checkout import REFUSAL, Probe, read_page
 
 # The tools whose result may land on a final checkout step: the page's own readings and the steps that move through it.
 WATCHED = frozenset({"browser_open", "browser_read", "browser_click", "browser_type", "browser_click_at", "browser_drag"})
 GUARDED = frozenset({"browser_click", "browser_type", "browser_click_at", "browser_drag"})   # these have the click guard (hold) as well
-PAGE_CHARS = 1500
 JOB_ID = re.compile(r"\bjob (w[0-9a-f]+)")
 
 
@@ -70,14 +70,16 @@ class CheckoutHandover:
         if probe.totals:
             lines.append("Total shown: " + "; ".join(probe.totals[:3]) + (f" (currency {probe.currency})" if probe.currency else ""))
         if probe.text.strip():
-            lines.append("The page as the app read it (cart lines and total; check it against the cart yourself):\n" + probe.text.strip()[:PAGE_CHARS])
+            # the page's text is outside text (a shop's words, not the owner's): fenced like any web page (agent/fence.py)
+            lines.append("The page as the app read it (cart lines and total; check it against the cart yourself):\n"
+                         + fence(probe.text.strip(), source="page"))
         if (o := self.order()) is not None:
             lines.append(f"The order's terms: {o.what or 'no description'} (on {o.site})")
             if o.profile:
                 lines.append("Ship to the profile: " + str(o.profile.get("label") or o.profile.get("one_line") or ""))
             if o.grant:
                 lines.append("The owner's standing permission for it: " + json.dumps(
-                    {k: v for k, v in o.grant.items() if isinstance(v, (str, int, float, bool))}, ensure_ascii=False)[:600])
+                    {k: v for k, v in o.grant.items() if isinstance(v, (str, int, float, bool))}, ensure_ascii=False))
         try:
             covered = self.cover(urlsplit(probe.url).hostname or host)
         except Exception:  # noqa: BLE001 - the brief goes without it
@@ -85,7 +87,7 @@ class CheckoutHandover:
         if covered:
             lines.append(covered)
         if request.strip():
-            lines.append("The owner's last request, in their words:\n" + request.strip()[:800])
+            lines.append("The owner's last request, in their words:\n" + request.strip())
         lines.append("Complete this one checkout: check that the cart is what was asked, fill what is missing, pay only through "
                      "checkout_review and checkout_submit; a difference goes back to the user as a question.")
         return "\n".join(lines)

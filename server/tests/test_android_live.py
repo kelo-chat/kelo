@@ -211,9 +211,11 @@ async def test_a_tap_needs_a_frame_first():
     assert e.value.code == "no_frame"
 
 
-async def test_typed_text_is_forwarded_and_never_logged_or_kept(caplog):
+async def test_typed_text_is_forwarded_and_never_logged_or_kept(caplog, request):
     caplog.set_level(logging.DEBUG)
     logging.getLogger("assistant").addHandler(caplog.handler)
+    # the handler is detached again: the "assistant" logger is shared by every later test in the same process (xdist worker)
+    request.addfinalizer(lambda: logging.getLogger("assistant").removeHandler(caplog.handler))
     bridge, live = make()
     live.take("android", "d1")
     out = await live.input("android", "d1", {"type": "text", "text": SECRET})

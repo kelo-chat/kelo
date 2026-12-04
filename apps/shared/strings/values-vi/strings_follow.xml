@@ -25,7 +25,6 @@
     <string name="follow_summary_lead_flight">Báo trước ngày khởi hành 1 ngày</string>
     <string name="follow_summary_lead_general">Báo trước 1 ngày</string>
     <string name="follow_summary_lead_hours">Báo trước %1$d giờ</string>
-    <string name="follow_summary_prep_checkin">Chuẩn bị check-in khi mở</string>
     <string name="follow_summary_prep_general">Chuẩn bị %1$s</string>
     <string name="follow_summary_watch_changes">Kiểm tra thay đổi</string>
     <string name="follow_summary_default">Chăm sóc lịch trình</string>

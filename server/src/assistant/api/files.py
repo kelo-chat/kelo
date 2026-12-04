@@ -49,7 +49,7 @@ from .context import AppContext
 
 
 class FileIn(BaseModel):
-    content: str = Field(max_length=200_000)
+    content: str
 
 
 class PartsStart(BaseModel):
@@ -88,7 +88,7 @@ def router(ctx: AppContext) -> APIRouter:
     @router.get("/api/files/{path:path}", dependencies=[Depends(require_auth)])
     async def read_agent_file(path: str) -> dict[str, Any]:
         try:
-            return {"path": path, "content": need_home().read(path)}
+            return {"path": path, "content": need_home().read(path, whole=True)}   # the editor saves what it reads: never a cut
         except HomeError as e:
             raise HTTPException(404, str(e)) from None
 

@@ -75,6 +75,20 @@ async def test_chunks_become_events_with_split_tool_call(fake):
     assert c.kwargs["stream"] is True and c.closed
 
 
+async def test_reasoning_tokens_reported_by_the_cli_reach_the_usage_event(fake):
+    """The CLI's usage says how many of the output tokens were reasoning (completion_tokens_details); it must reach the Usage event."""
+    c = FakeClient([chunk({"content": "x"}, finish="stop",
+                          usage=NS(prompt_tokens=5, completion_tokens=40, completion_tokens_details=NS(reasoning_tokens=30)))])
+    fake(cli_agents.CLAUDE, c)
+    ev = [e async for e in stream_chat("claude-subscription", REQ)]
+    assert Usage(5, 40, reasoning_tokens=30) in ev
+    d = FakeClient([chunk({"content": "x"}, finish="stop",
+                          usage=NS(prompt_tokens=5, completion_tokens=40, completion_tokens_details={"reasoning_tokens": 30}))])
+    fake(cli_agents.CLAUDE, d)
+    ev = [e async for e in stream_chat("claude-subscription", REQ)]
+    assert Usage(5, 40, reasoning_tokens=30) in ev   # directsdk's shape: a plain dict
+
+
 async def test_claude_kwargs(fake):
     c = FakeClient([chunk({"content": "x"}, finish="stop")])
     fake(cli_agents.CLAUDE, c)

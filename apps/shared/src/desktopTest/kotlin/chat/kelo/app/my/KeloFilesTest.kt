@@ -1,11 +1,13 @@
 package chat.kelo.app.my
 
 import chat.kelo.app.core.KeloApi
+import okhttp3.mockwebserver.MockResponse
 import chat.kelo.app.my.MyFakeServer.Companion.fail
 import chat.kelo.app.my.MyFakeServer.Companion.ok
 import chat.kelo.app.my.MyFakeServer.Companion.until
 import chat.kelo.app.res.Res
 import chat.kelo.app.res.files_core_reset_hint
+import chat.kelo.app.res.files_load_failed
 import chat.kelo.app.res.files_saved
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -83,6 +85,24 @@ class KeloFilesViewModelTest {
         assertTrue(put.contains("\"content\":\"new\""))
         assertEquals("new", vm.state.value.open?.content)
         assertNull(vm.state.value.draft)
+    }
+
+    @Test fun aRefusedOpenShowsTheServersWordsAndAServerFailureTheLocalLine() {
+        val s = MyFakeServer { m, p, _ ->
+            when {
+                m == "GET" && p == "/api/files/memory/bad.md" -> fail(422, "memory/bad.md is not UTF-8 text")
+                m == "GET" && p == "/api/files/memory/down.md" -> MockResponse().setResponseCode(503).setBody("""{"detail":"the disk is busy"}""")
+                m == "GET" && p == "/api/files?folders=1" -> ok("[]")
+                else -> null
+            }
+        }.also { server = it }
+        val vm = vms.make { KeloFilesViewModel(s.sessions()) }
+        vm.openFile("memory/bad.md")
+        until("refused") { vm.state.value.noteWords != null }
+        assertEquals("memory/bad.md is not UTF-8 text", vm.state.value.noteWords)   // a 4xx: the server's own sentence
+        vm.openFile("memory/down.md")
+        until("failed") { vm.state.value.note == Res.string.files_load_failed }
+        assertNull(vm.state.value.noteWords)                                         // a 5xx: the app's own line, not the server's words
     }
 
     @Test fun deletingACoreFileTellsToGoBackToTheStart() {

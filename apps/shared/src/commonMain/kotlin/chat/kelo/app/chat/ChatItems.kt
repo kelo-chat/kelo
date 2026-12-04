@@ -14,6 +14,8 @@ sealed interface ChatItem {
         /** The morning briefing's card: shown instead of the plain bubble */
         val briefing: BriefingCard? = null,
         val comparison: ComparisonCard? = null,
+        /** The trip card under this reply (server trip_card.py) */
+        val trip: TripCard? = null,
         /** Screenshots Kelo showed with this reply, under its text */
         val images: List<ChatImage> = emptyList(),
         /** The user's message: the files sent with it (pictures as thumbnails, other files as chips) */
@@ -76,6 +78,9 @@ sealed interface ChatItem {
         /** A payment the server checks this phone's signature for on Allow ([issuedAt] is what it signs) */
         val signable: Boolean = false,
         val issuedAt: Long = 0,
+        /** 2 and the card hash when the card offers the signature over what it shows (approval/ApprovalSigning.kt) */
+        val sigV: Int = 1,
+        val cardHash: String = "",
         /** The readable pairs the card shows (never the raw arguments) */
         val lines: List<ApprovalLine> = emptyList(),
         /** The server's whole question for the title ("로그인할까요?"), or "" (then it is built from [shown]) */
@@ -191,12 +196,19 @@ sealed interface ChatNotice {
 
 sealed interface ChatError {
     data object StepLimit : ChatError
-    data class Message(val text: String) : ChatError
+    /** [ref]: the send this is the answer to (a 4xx of a send): its 다시 시도 sends it again with the same client id */
+    data class Message(val text: String, val ref: SentRef? = null) : ChatError
     /** A text the app already has in the user's language (shown as it is) */
     data class Localized(val res: org.jetbrains.compose.resources.StringResource) : ChatError
     /** A 400 when starting a reply: no usable model */
     data class PickModel(val detail: String) : ChatError
     data object Network : ChatError
+    /** A message that did not reach the server, which has no copy of it: 다시 시도 sends it again with the same id ([ref]) */
+    data class NotSent(val ref: SentRef) : ChatError
+    /** Stored, but its answer could not be started (the app's own repeat failed too): 다시 시도 starts the answer with the same id */
+    data class StoredNoReply(val ref: SentRef) : ChatError
+    /** Whether a message reached the server is not known: no 다시 시도 (it may already be there) */
+    data class MaybeSent(val ref: SentRef) : ChatError
     /** A shared file the server does not take (it reads PDF, Word and Excel) */
     data class Unsupported(val name: String) : ChatError
     /** A shared file that could not be read */
@@ -319,7 +331,7 @@ object ChatReducer {
                     newKey(), ev.approvalId, ev.name, TurnEvent.prettyArgs(ev.arguments), ev.detail, label = ev.label, payment = ev.payment, card = ev.card,
                     canRememberSchedule = ev.canRememberSchedule && ev.payment == null,
                     site = ev.site, canRemember = ev.canRemember && ev.payment == null && ev.grant == null,
-                    signable = ev.signable, issuedAt = ev.issuedAt,
+                    signable = ev.signable, issuedAt = ev.issuedAt, sigV = ev.sigV, cardHash = ev.cardHash,
                     lines = ev.lines, ask = ev.ask,
                     grant = ev.grant, urgent = ev.urgent, missed = ev.missed, items = ev.items, pin = ev.pin,
                     offers = if (ev.payment == null && ev.grant == null) ev.offers else emptyList(),
@@ -404,7 +416,8 @@ object ChatReducer {
             }
             is TurnEvent.Fallback -> next += ChatItem.Notice(newKey(), ChatNotice.Fallback(ev.model, ev.reason))
             is TurnEvent.Retry -> next += ChatItem.Notice(newKey(), ChatNotice.Retry)
-            is TurnEvent.Reconnecting -> next += ChatItem.Notice(newKey(), ChatNotice.Reconnecting)
+            // the line's trouble is a status line while it is down (ReconnectRules), never a row: nothing is written into the conversation
+            is TurnEvent.Reconnecting -> return items
             // a newer server says what follows in a line of its own (and a Continue button, or a background job): no error bubble
             is TurnEvent.StepLimit -> if (ev.next.isNotEmpty()) return items else next += ChatItem.Error(newKey(), ChatError.StepLimit)
             is TurnEvent.Error -> next += ChatItem.Error(newKey(), ChatError.Message(ev.message))
@@ -427,7 +440,7 @@ object ChatReducer {
                 val m = next[i] as ChatItem.Msg
                 next[i] = m.copy(id = m.id ?: ev.messageId.takeIf { it > 0 }, files = ev.attachments.ifEmpty { m.files }, autoText = ev.autoText)
             }
-            is TurnEvent.Comparison -> return items
+            is TurnEvent.Comparison, is TurnEvent.Trip -> return items
             else -> return items
         }
         return next
@@ -440,7 +453,7 @@ object ChatReducer {
             val v = str(k)
             if (v.isEmpty()) continue
             val shown = if (k == "url" || k == "site") v.substringAfter("://").substringBefore('/').removePrefix("www.") else v
-            return if (shown.length > 60) shown.take(59) + "…" else shown
+            return shown   // whole: the folded chip's list wraps it (round 4, no 60-character cut)
         }
         val many = args["uids"] as? kotlinx.serialization.json.JsonArray
         return if (many != null && many.isNotEmpty()) many.size.toString() else ""

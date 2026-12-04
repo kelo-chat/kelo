@@ -74,7 +74,7 @@ private struct SelectSheet: View {
         let shown = SelectRules.arrange(options, query: query, sorted: sorted)
         VStack(alignment: .leading, spacing: 8) {
             SheetHeader(label, onClose: onClose).padding(.horizontal, 20)
-            KeloTextField(L(R.string.select_search), text: $query, maxLength: 80).padding(.horizontal, 16)
+            KeloTextField(L(R.string.select_search), text: $query).padding(.horizontal, 16)
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -213,7 +213,7 @@ struct SignInBox: View {
                         LinkButton(L(R.string.signin_check_now)) { model.finish(code: paste) { paste = "" } }
                     } else {
                         Text(L(R.string.signin_step_paste)).font(KeloFont.body).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
-                        KeloTextField(L(R.string.signin_paste_placeholder), text: $paste, keyboard: .url, maxLength: 4096)
+                        KeloTextField(L(R.string.signin_paste_placeholder), text: $paste, keyboard: .url)
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: 8) { pasteButtons }
                             VStack(spacing: 8) { pasteButtons }

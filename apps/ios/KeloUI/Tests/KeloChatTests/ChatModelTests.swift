@@ -95,6 +95,25 @@ private func until(_ cond: @MainActor () -> Bool) async {
         #expect(turn?.value(forHTTPHeaderField: "Authorization") == "Bearer tok")
     }
 
+    /// A message too long for the model (the server's window check, 413): nothing was stored or sent, so the text goes back to the composer
+    /// and the server's sentence says why (review Revision 2, M3; as 409 and 428 do).
+    @MainActor @Test func aMessageTooLongForTheModelComesBackToTheComposer() async {
+        let (app, _) = makeApp { method, path, _ in
+            if method == "POST" && path == "/api/turns" {
+                return (413, #"{"detail": {"code": "message_too_long", "tokens": 160000, "window": 150000, "message": "This message is too long for this model (160000 of 149000 tokens)."}, "code": "message_too_long"}"#)
+            }
+            return (200, path == "/api/profile" ? "{}" : "[]")
+        }
+        let m = ChatModel(app: app, uploader: FakeUploader())
+        m.setInput("긴 글 한 편")
+        m.send()
+        await m.waitForTurn()
+        #expect(m.input == "긴 글 한 편")
+        #expect(!m.items.contains { $0.isMine })
+        #expect(m.items.last == .error(key: m.items.last!.key, .message("This message is too long for this model (160000 of 149000 tokens).")))
+        #expect(!m.busy)
+    }
+
     @MainActor @Test func noModelIsSaidInWords() async {
         let (app, _) = makeApp { method, path, _ in
             if method == "POST" && path == "/api/turns" { return (400, #"{"detail": {"code": "model_required", "message": "no model chosen"}}"#) }

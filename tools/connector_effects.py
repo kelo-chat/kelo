@@ -92,6 +92,9 @@ def render() -> str:
                        "main model that reads the tool's description (read, change, send or delete; also whether it pays or touches an "
                        "account). Never the words in the tool's name. A tool nothing can tell about is a change that asks.")
             out.append("")
+        if fam == "phone":
+            out.append("")
+            out.append("Kelo keeps a mark (event id and version, no content) of each event it added, changed or deleted, so a later change by someone else can be told apart; it is removed 60 days after the event.")
         if fam == "package":
             out.append("")
             out.append("The package's id is the connector id. A Nest connector package that keeps a mailbox or a calendar is a mail or a "

@@ -108,6 +108,14 @@ wait_provisioned() {
     done
 }
 
+host_locale_env() {   # KELO_HOST_TZ / KELO_HOST_LANG for the VM: the Mac's own zone and first preferred language
+    local tz lang
+    tz=$(readlink "${KELO_LOCALTIME:-/etc/localtime}" 2>/dev/null | sed -n 's#.*/zoneinfo/##p' | tr -cd 'A-Za-z0-9_/+-') || true
+    lang=$(defaults read -g AppleLanguages 2>/dev/null | sed -n 's/^[[:space:]]*"\([^"]*\)".*$/\1/p' | head -1 | sed 's/[@.].*//' | tr -cd 'A-Za-z0-9_-') || true
+    [ -n "$lang" ] || lang=$(defaults read -g AppleLocale 2>/dev/null | sed 's/@.*//' | tr -cd 'A-Za-z0-9_/+-') || true
+    printf 'KELO_HOST_TZ=%s KELO_HOST_LANG=%s' "$tz" "$lang"
+}
+
 install_kelo() {
     if vm_cat /home/kelo/kelo/compose.yml >/dev/null 2>&1; then
         log "Kelo is already installed in the VM: its data is kept"
@@ -116,7 +124,7 @@ install_kelo() {
     log "installing Kelo in the VM (this downloads the images; it can take a while)"
     copy_retry "$BUNDLE/share/kelo/install.sh" "$VM:/opt/kelo-installer/install.sh" || die 72 "could not copy the installer"
     copy_retry "$BUNDLE/share/kelo/kelo-src.tar.gz" "$VM:/opt/kelo-installer/kelo-src.tar.gz" || die 72 "could not copy the sources"
-    "$LIMACTL" shell "$VM" -- bash /opt/kelo-installer/install.sh --yes --from-release --source /opt/kelo-installer/kelo-src.tar.gz >>"$LOG" 2>&1 \
+    "$LIMACTL" shell "$VM" -- env $(host_locale_env) bash /opt/kelo-installer/install.sh --yes --from-release --source /opt/kelo-installer/kelo-src.tar.gz >>"$LOG" 2>&1 \
         || die 72 "the Kelo installer failed (see the log)"
 }
 
@@ -148,7 +156,7 @@ prepare() {
 
 setup_page() {
     # the page's link is the only thing on stdout; the app opens it, nothing here logs it
-    exec "$LIMACTL" shell "$VM" -- env PYTHONUNBUFFERED=1 /home/kelo/.local/bin/kelo setup --web --no-open --web-port "$PORT_SETUP"
+    exec "$LIMACTL" shell "$VM" -- env PYTHONUNBUFFERED=1 $(host_locale_env) /home/kelo/.local/bin/kelo setup --web --no-open --web-port "$PORT_SETUP"
 }
 
 remove_data() {

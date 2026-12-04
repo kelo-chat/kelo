@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable  # noqa: F401
 from typing import TYPE_CHECKING, Any
 
 from . import tool_roles
+from .asking_runs import Carried
 from .reply_text import ReplyText
 from .workers import ALREADY_SAID_NOTE, already_said
 from .turn_engine import Turn, _server  # noqa: F401
@@ -72,6 +73,7 @@ async def worker_handoff(ctx: Any, w: dict[str, Any], text: str, head: str, quie
                 stored()
             except Exception:  # noqa: BLE001 - the chat's bookkeeping never stops the hand-off
                 log.exception("stored callback failed")
+    ctx_app = ctx   # (`ctx` is the turn's own context further down)
     TurnContext = ctx.TurnContext
     activity = ctx.activity
     handoff_lock = ctx.handoff_lock
@@ -126,7 +128,7 @@ async def worker_handoff(ctx: Any, w: dict[str, Any], text: str, head: str, quie
         # a retry of an approval that ran out (followups.py) starts this again: a watcher's hit keeps working for the watcher
         # (`cond`), so what the owner allowed it at setup still covers the step, as it did on the first run
         if not self_started:   # a run Kelo started on its own asks nothing, so there is nothing to try again
-            turn.rerun = {"kind": "background", "prompt": text[:8000], "title": w["title"], "source": "background",
+            turn.rerun = {"kind": "background", "prompt": text, "title": w["title"], "source": "background",
                           "owner": f"task:{secrets.token_hex(4)}", "note": BACKGROUND_NOTE,
                           "saved_as": i18n.t("[Task handed over · {title}]", title=w["title"]), **({"cond": cond} if cond else {})}
         turn.note_head = head
@@ -136,6 +138,10 @@ async def worker_handoff(ctx: Any, w: dict[str, Any], text: str, head: str, quie
                            "parent_task_id": w["parent_task_id"], "worker_id": w["id"], **({"cond": cond} if cond else {}),
                            **({"self_started": True} if self_started else {}), **({"owner_asked": True} if owner_asked else {})},
                     int((again or {}).get("restarts") or 0), (again or {}).get("from"))
+        if again is not None:   # a hand-off that goes on keeps what its earlier part read (asking_runs.py)
+            asking_runs = getattr(ctx_app, "asking_runs", None)
+            turn.carried = (asking_runs.resumed(activity.resume_row(int(again["from"]))) if again.get("from") else Carried.unknown()) \
+                if asking_runs is not None else Carried.unknown()
         if once_key:   # from here the turn's resume record names the message: the report is with the chat (workers.report_owed_at)
             workers.report_handed(w["id"], once_key)
         await turn.ended.wait()
@@ -228,10 +234,10 @@ def worker_limit_notice(ctx: Any, row: dict[str, Any], until: float) -> bool:
     main = journal_model()
     if main and limit_guard.balance_out(main[0]):
         name = model_limits.provider_name(main[0])
-        activity.notify("task_failed", f"{i18n.t(model_limits.BALANCE_USED_UP, provider=name)}: {row.get('title') or ''}"[:120],
+        activity.notify("task_failed", f"{i18n.t(model_limits.BALANCE_USED_UP, provider=name)}: {row.get('title') or ''}",
                         worker_limit_text(until), task_id=int(row["parent_task_id"]) if row.get("parent_task_id") else None)
         return True
-    activity.notify("task_waiting", i18n.t(model_limits.DELAYED_HEAD, title=row.get("title") or "")[:120],
+    activity.notify("task_waiting", i18n.t(model_limits.DELAYED_HEAD, title=row.get("title") or ""),
                     worker_limit_text(until), task_id=int(row["parent_task_id"]) if row.get("parent_task_id") else None)
     return True
 

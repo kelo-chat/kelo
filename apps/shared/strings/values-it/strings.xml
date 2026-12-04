@@ -89,6 +89,8 @@
     <string name="chat_error_step_limit">Fermato: raggiunto il limite di passaggi.</string>
     <string name="chat_error_pick_model">Non hai ancora scelto un modello di IA. Tocca il pulsante del modello sotto la casella di testo, scegline uno e invia di nuovo.</string>
     <string name="chat_error_network">La connessione si è interrotta (errore di rete). Forse lo schermo si è spento o il segnale è saltato per un attimo. Invialo di nuovo.</string>
+    <string name="chat_error_maybe_sent">Non è stato possibile confermare che il messaggio sia arrivato al server Kelo. Potrebbe essere già lì, quindi non è stato inviato di nuovo.</string>
+    <string name="chat_error_stored_no_reply">Kelo ha ricevuto il messaggio, ma non è stato possibile avviare la risposta. Tocca Riprova.</string>
     <string name="chat_approval_deny">Nega</string>
     <string name="chat_approval_allow">Consenti</string>
     <string name="chat_model_none">Scegli un modello</string>
@@ -228,6 +230,7 @@
     <string name="key_note_checked">Kelo la prova prima una volta e salva solo se funziona. Il valore è salvato cifrato e nascosto all\'agente.</string>
     <string name="key_note_unchecked">Questo servizio fa pagare anche le richieste di prova, quindi scoprirai se è corretta al primo utilizzo. Il valore è salvato cifrato e nascosto all\'agente.</string>
     <string name="key_file_failed">Impossibile leggere il file.</string>
+    <string name="key_file_too_large">Il file è di %1$d KB, troppo grande per essere un file di chiave.</string>
     <string name="browser_saved">Accesso salvato nel Portachiavi · %1$s</string>
     <string name="browser_saved_default">Salvato</string>
     <string name="browser_ask">Lascia il tuo accesso a Kelo (facoltativo)</string>

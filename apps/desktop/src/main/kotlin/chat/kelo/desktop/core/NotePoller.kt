@@ -9,6 +9,7 @@ import chat.kelo.app.agent.SettledItems
 import chat.kelo.app.notify.ItemIds
 import chat.kelo.app.core.ApiError
 import chat.kelo.app.core.KeloApi
+import chat.kelo.app.notify.NotePolling
 import chat.kelo.app.notify.NoteTypes
 import chat.kelo.app.notify.NotifyRules
 import kotlinx.coroutines.CancellationException
@@ -21,7 +22,7 @@ import kotlin.coroutines.coroutineContext
 /**
  * The desktop's notifications from the server: what the phone gets as a push (a finished scheduled run, an approval waiting, a
  * message the agent sent by itself under "Kelo가 먼저 알려주기"), asked for every [PERIOD_MS] while Kelo runs, also from the tray.
- * GET /api/notifications?after=<last>: the first check only notes where the list stands (old ones are not replayed); later ones
+ * GET /api/notifications?after=<last>&order=asc: the first check only notes where the list stands (old ones are not replayed); later ones
  * show what nobody has seen, but not while the window is in front (the app itself shows it then).
  */
 class NotePoller(
@@ -36,21 +37,26 @@ class NotePoller(
 
     suspend fun check(api: KeloApi) = lock.withLock {
         val last = settings.lastNote(api.baseUrl)
-        val page = api.get<NotificationPage>("/api/notifications?after=${last ?: 0}&limit=50")
-        if (last != null) {
-            NotifyRules.fresh(page.items, last).forEach { n ->
-                if (NotifyRules.shouldPost(foreground = shown(), seen = n.seen, alreadyPosted = n.id <= last)) post(n)
+        val cursor = if (last == null) {
+            val page = api.get<NotificationPage>("/api/notifications?after=0&limit=${NotePolling.PAGE_SIZE}")
+            NotifyRules.nextCursor(0, page.items)
+        } else {
+            NotePolling.fetchAll(api, last, onCursor = { settings.setLastNote(api.baseUrl, it) }) { items ->
+                NotifyRules.fresh(items, last).forEach { n ->
+                    if (NotifyRules.shouldPost(foreground = shown(), seen = n.seen, alreadyPosted = n.id <= last)) post(n)
+                }
             }
         }
-        settings.setLastNote(api.baseUrl, NotifyRules.nextCursor(last ?: 0, page.lastId, page.items))
+        settings.setLastNote(api.baseUrl, cursor)
         dropSettled(api)
     }
 
     /** The notes of waiting items that were answered elsewhere, ran out or were cancelled leave the shelf (same ask as the phones). */
     suspend fun dropSettled(api: KeloApi) {
-        val path = ItemIds.settledPath(shownItems()) ?: return
-        val gone = try { api.get<SettledItems>(path).ids } catch (e: CancellationException) { throw e } catch (e: Exception) { return }
-        settle(gone)
+        for (path in ItemIds.settledPaths(shownItems())) {
+            val gone = try { api.get<SettledItems>(path).ids } catch (e: CancellationException) { throw e } catch (e: Exception) { return }
+            settle(gone)
+        }
     }
 
     /** Runs until cancelled; [api] is read each round (signing out stops the checks, signing in starts them again). */

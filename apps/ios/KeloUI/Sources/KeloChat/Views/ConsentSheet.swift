@@ -21,7 +21,7 @@ struct ConsentSheet: View {
                     .padding(.top, 20)
                 Text(L(R.string.ai_consent_body)).font(KeloFont.bodyLarge).foregroundStyle(c.ink)
                     .fixedSize(horizontal: false, vertical: true)
-                if !ask.need.company.isEmpty { MutedText(L(R.string.ai_consent_now, ask.need.company), small: true) }
+                if !ask.need.company.isEmpty { ApprovalValueText(L(R.string.ai_consent_now, ask.need.company)).font(KeloFont.small).foregroundStyle(c.muted) }
                 MutedText(L(R.string.ai_consent_not_now_note), small: true)
                 LinkButton(L(R.string.ai_consent_privacy)) { if let u = URL(string: ask.need.privacyUrl) { openURL(u) } }
                     .accessibilityIdentifier("kelo.consent.privacy")

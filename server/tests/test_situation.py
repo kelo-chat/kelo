@@ -661,3 +661,303 @@ async def test_the_send_time_look_reads_the_checklist_in_a_pass_that_runs_and_an
     assert (await r.p.run())["status"] == "done" and r.agent.count("situation") == 2  # the section went: a change
     r.advance(3600)
     assert (await r.p.run())["status"] == "nothing_new" and r.agent.count("situation") == 2   # nothing listed, nothing new: no model call
+
+
+# ---------------------------------------------------------------------------------------------------------------- the pass record
+class FailingMail(FakeMail):
+    async def arrivals(self, account, cursor, kind: str = "inbox"):
+        if kind == "inbox":
+            raise OSError("imap down")
+        return None
+
+
+def sections_of(r: Rig) -> dict[str, dict]:
+    return {s["id"]: s for s in r.sit.passes()[0]["sources"]}
+
+
+async def test_a_pass_records_mail_and_calendar_as_sections(tmp_path):
+    r = rig(tmp_path, mail_box=FakeMail([mail("1", "Hello"), mail("2", "Again")]))
+    r.agent.on("situation", lambda tools, user: "nothing to propose")
+    await r.p.run()
+    sources = r.sit.passes()[0]["sources"]
+    assert [s["id"] for s in sources[:2]] == ["mail", "calendar"]   # the sections come before the declared reads
+    got = sections_of(r)
+    assert got["mail"] == {"id": "mail", "name": "", "kind": "section", "state": "new", "entries": 2}
+    assert got["calendar"] == {"id": "calendar", "name": "", "kind": "section", "state": "same", "entries": 0}
+
+
+async def test_a_failing_mailbox_is_recorded_failed(tmp_path):
+    r = rig(tmp_path, mail_box=FailingMail())
+    r.agent.on("situation", lambda tools, user: "nothing to propose")
+    await r.p.run()
+    got = sections_of(r)
+    assert got["mail"]["state"] == "failed" and got["mail"]["entries"] == 0
+    assert got["calendar"]["state"] == "same"
+
+
+async def test_mail_check_off_and_no_calendar_are_recorded_off(tmp_path):
+    r = rig(tmp_path, mail_box=FakeMail([mail("1", "Hello")]))
+    r.p.update(mail_check=False)
+    r.agent.on("situation", lambda tools, user: "nothing to propose")
+    await r.p.run()
+    assert sections_of(r)["mail"]["state"] == "off"
+    assert r.mail.calls == 0   # no mailbox is opened: the section says so and nothing else
+
+    r2 = rig(tmp_path / "second", mail_box=FakeMail())
+    r2.p.calendar = None
+    r2.agent.on("situation", lambda tools, user: "nothing to propose")
+    await r2.p.run()
+    assert sections_of(r2)["calendar"]["state"] == "off"
+
+
+async def test_an_unchanged_calendar_with_events_is_recorded_same(tmp_path):
+    ev = [{"id": "e1", "title": "치과", "start": ts(2026, 11, 18, 15, 0)},
+          {"id": "e2", "title": "동창회", "start": ts(2026, 11, 19, 19, 0)}]
+    r = rig(tmp_path, events=ev)
+    r.agent.on("situation", lambda tools, user: "nothing to propose")
+    await r.p.run()
+    r.advance(3600)
+    await r.p.run()   # the same two events: nothing changed since the snapshot
+    assert sections_of(r)["calendar"] == {"id": "calendar", "name": "", "kind": "section", "state": "same", "entries": 0}
+    r.advance(3600)
+    r.events[0]["start"] = ts(2026, 11, 18, 16, 0)   # one event moved
+    r.agent.on("situation", lambda tools, user: "nothing to propose")
+    await r.p.run()
+    assert sections_of(r)["calendar"] == {"id": "calendar", "name": "", "kind": "section", "state": "new", "entries": 1}
+
+
+# ---------------------------------------------------------------------------------------------------------------- lead times, kinds, skim
+LEADS_TITLE = "Coming up at the owner's lead times"
+FLIGHT = {"id": "f1", "title": "ICN-PVG", "start": ts(2026, 11, 24, 10, 0), "end": ts(2026, 11, 24, 12, 0)}   # 7 days after the clock
+WORDS_TRIP = {"id": "w1", "title": "서울 방문", "start": ts(2026, 11, 21, 14, 0), "end": ts(2026, 11, 21, 16, 0)}   # 4 days, no structure
+
+
+async def lead_ids(r: Rig) -> list[str] | None:
+    """The ids of the lead-time section of the pack as a send pass builds it now (None: no such section)."""
+    pack = await r.sit.build_pack(r.clock.t, r.clock.t - 3600, r.sit.checkpoint())
+    sec = next((s for s in pack.sections if s["title"] == LEADS_TITLE), None)
+    return None if sec is None else sec["ids"]
+
+
+class FakeKinds:
+    """The main model's judgement of the events (event_kinds.EventKinds.classify): every event is one kind and needs care."""
+
+    def __init__(self, kind="trip"):
+        self.kind = kind
+
+    async def classify(self, events, tz, around=None):
+        from assistant.big_events import event_key
+        return {event_key(e): self.kind for e in events}
+
+
+class FakeSkimMail(FakeMail):
+    """The junk folder holds one mail on the first look of the day (the promotions folder is empty)."""
+
+    def __init__(self, items, junk):
+        super().__init__(items)
+        self.junk = junk
+
+    async def arrivals(self, account, cursor, kind="inbox"):
+        if kind == "junk":
+            return {"rows": [dict(m) for m in self.junk], "cursor": {"t": 1}}
+        return await super().arrivals(account, cursor, kind)
+
+
+async def test_a_big_event_at_a_lead_time_wakes_the_send_pass_once(tmp_path):
+    r = rig(tmp_path, events=[dict(FLIGHT)])
+    r.p.kinds = FakeKinds("flight")
+    r.agent.on("situation", lambda tools, user: "")
+    await r.p.run()                                                          # the flight is 7 days away: its lead time 7 is in the pack
+    assert r.agent.count("situation") == 1
+    assert "coming up: a flight, in 7 days" in r.agent.calls[-1]["user"]
+    ids = await lead_ids(r)
+    assert ids is not None and len(ids) == 1 and ids[0].endswith(":7")
+
+    await r.p.run()                                                          # the same pack again: no model call
+    assert r.agent.count("situation") == 1
+
+    r.clock.t = ts(2026, 11, 23, 9, 9)                                       # the day before: lead time 1 is new, so the pass wakes
+    await r.p.run()
+    assert r.agent.count("situation") == 2
+    ids = await lead_ids(r)
+    assert ids is not None and len(ids) == 1 and ids[0].endswith(":1")
+
+
+async def test_ahead_days_off_adds_no_lead_section(tmp_path):
+    r = rig(tmp_path, events=[dict(FLIGHT)])
+    r.p.kinds = FakeKinds("flight")
+    r.p.update(ahead_days=[])
+    assert await lead_ids(r) is None
+
+
+async def test_research_refreshes_the_kinds_of_events(tmp_path):
+    r = rig(tmp_path, events=[dict(WORDS_TRIP)])
+    assert await lead_ids(r) is None                                         # structure alone does not call it big
+    r.p.kinds = FakeKinds()
+    r.agent.on("situation", lambda tools, user: "")
+    await r.p.run()
+    assert r.p.kind_map                                                      # the model's kinds are kept for the next look too
+    assert "서울 방문" in r.agent.calls[-1]["user"] and "coming up: a trip, in 4 days" in r.agent.calls[-1]["user"]
+
+
+async def test_mail_found_in_spam_is_shown_with_where_it_was_found(tmp_path):
+    junk = [mail("77", "Your flight receipt", "Airline <noreply@air.example>")]
+    r = rig(tmp_path, mail_box=FakeSkimMail([], junk))
+    r.agent.on("situation", lambda tools, user: "")
+    await r.p.run()
+    user = r.agent.calls[-1]["user"]
+    assert "found in spam" in user and "Your flight receipt" in user
+
+
+async def test_the_watch_pack_shows_the_skimmed_mail_with_where_it_was_found(tmp_path):
+    junk = [mail("78", "Order update", "Shop <news@shop.example>")]
+    r = rig(tmp_path, mail_box=FakeSkimMail([], junk))
+    pack = await r.sit.build_watch_pack(r.clock.t, r.clock.t - 3600)
+    assert "mailbox" in pack.render() and "found in spam" in pack.render() and "Order update" in pack.render()
+
+
+# ---------------------------------------------------------------------------------------------------------------- one notice per lead
+FLIGHT_TONIGHT = {"id": "f3", "title": "KE 901", "start": ts(2026, 11, 17, 23, 40), "end": ts(2026, 11, 18, 2, 20)}   # the owner's case
+FLIGHT_TOMORROW = {"id": "f2", "title": "KE 123", "start": ts(2026, 11, 18, 10, 0), "end": ts(2026, 11, 18, 12, 0)}
+
+
+def lead_items(r: Rig) -> list[dict]:
+    return [i for i in r.items() if i["key"].startswith("ahead:")]
+
+
+def script_select_and_write(r: Rig, text: str) -> None:
+    """The selection picks the one open lead item as a regular message; the writer words it."""
+    async def select(tools, user):
+        keys = [i["key"] for i in r.sit.open_items()]
+        return await tools["select_help"].handler({"items": keys, "priority": "regular", "handoff": "The flight is tonight. Say what to prepare."})
+    r.agent.on("situation_select", select)
+    r.agent.on("situation_write", lambda tools, user: text)
+
+
+async def test_a_lead_whose_mark_passed_unsent_is_proposed_once_on_the_day(tmp_path):
+    r = rig(tmp_path, ts(2026, 11, 17, 13, 0), events=[dict(FLIGHT_TONIGHT)])
+    r.p.kinds = FakeKinds("flight")
+    r.agent.on("situation", lambda tools, user: "")
+    script_select_and_write(r, "오늘 밤 11시 40분 비행기예요. 준비할 것을 알려 드릴까요?")
+    await r.p.run()                                          # the 7-day and 1-day marks are gone; today's lead is proposed in code
+    assert len(lead_items(r)) == 1 and lead_items(r)[0]["key"].endswith(":1")
+    assert len(r.sent) == 1                                  # the item was selected and told
+    key = lead_items(r)[0]["key"]
+
+    r.clock.t = ts(2026, 11, 17, 16, 0)                      # an hour later, the same notice: not proposed again
+    await r.p.run()
+    assert [i["key"] for i in lead_items(r)] == [key] and lead_items(r)[0]["status"] == "told"
+    assert len(r.sent) == 1
+
+
+async def test_a_lead_told_the_day_before_is_not_told_again_on_the_day(tmp_path):
+    r = rig(tmp_path, ts(2026, 11, 16, 9, 0), events=[dict(FLIGHT_TONIGHT)])
+    r.p.kinds = FakeKinds("flight")
+    r.agent.on("situation", lambda tools, user: "")
+    await r.p.run()                                          # the day before: lead 1 is proposed
+    (item,) = lead_items(r)
+    r.sit._set(item["id"], "told", "told the day before")    # as delivery leaves it
+    r.clock.t = ts(2026, 11, 17, 13, 0)
+    await r.p.run()
+    assert [(i["key"], i["status"]) for i in lead_items(r)] == [(item["key"], "told")]
+
+
+async def test_a_started_event_gets_no_lead_item(tmp_path):
+    r = rig(tmp_path, ts(2026, 11, 17, 23, 50), events=[dict(FLIGHT_TONIGHT)])   # the flight left at 23:40
+    r.p.kinds = FakeKinds("flight")
+    r.agent.on("situation", lambda tools, user: "")
+    await r.p.run()
+    assert lead_items(r) == []
+
+
+async def test_a_lead_told_by_the_old_pass_is_not_repeated(tmp_path):
+    from assistant.big_events import first_day
+    from assistant.proactive import SENT_KEEP, Candidate
+    from assistant.situation import lead_key
+    r = rig(tmp_path, ts(2026, 11, 17, 13, 0), events=[dict(FLIGHT_TONIGHT)])
+    r.p.kinds = FakeKinds("flight")
+    key = lead_key("KE 901", date(2026, 11, 17), ts(2026, 11, 16, 12, 0), [7, 1], SEOUL)
+    assert key is not None and key.endswith(":1")
+    r.p._record(Candidate(key=key, source="calendar", title="KE 901"), "sent", "told by the old pass", keep=SENT_KEEP)
+    r.agent.on("situation", lambda tools, user: "")
+    await r.p.run()
+    assert lead_items(r) == []
+
+
+async def test_a_lead_covered_by_a_follow_plan_is_left_to_follow_through(tmp_path):
+    r = rig(tmp_path, ts(2026, 11, 17, 13, 0), events=[dict(FLIGHT_TOMORROW)])
+    r.p.kinds = FakeKinds("flight")
+    r.sit.follow_items = lambda: [{"key": "cal:f2", "aliases": [], "state": "planned", "title": "KE 123", "starts_at": ts(2026, 11, 18, 10, 0),
+                                   "plan": {"tell": {"lead": ["-1d"], "reminded": []}}, "updated_at": ts(2026, 11, 17, 9, 0)}]
+    r.agent.on("situation", lambda tools, user: "")
+    await r.p.run()
+    assert lead_items(r) == []                               # follow-through sends the -1d reminder instead
+
+
+async def test_the_same_lead_without_a_follow_plan_is_one_item(tmp_path):
+    r = rig(tmp_path, ts(2026, 11, 17, 13, 0), events=[dict(FLIGHT_TOMORROW)])
+    r.p.kinds = FakeKinds("flight")
+    r.agent.on("situation", lambda tools, user: "")
+    await r.p.run()
+    assert len(lead_items(r)) == 1 and lead_items(r)[0]["key"].endswith(":1")
+
+
+async def test_a_lead_item_asks_to_work_out_what_helps_not_what_to_prepare(tmp_path):
+    r = rig(tmp_path, ts(2026, 11, 17, 13, 0), events=[dict(FLIGHT_TOMORROW)])
+    r.p.kinds = FakeKinds("flight")
+    r.agent.on("situation", lambda tools, user: "")
+    await r.p.run()
+    (item,) = lead_items(r)
+    assert "work out" in item["prepared"] and "what to prepare" not in item["prepared"].lower()
+
+
+# ---- revision 2, point 4: a follow lead covers the look's lead only when it is at that lead
+async def test_a_later_follow_lead_on_the_day_does_not_cover_the_day_before(tmp_path):
+    r = rig(tmp_path, ts(2026, 11, 16, 9, 0), events=[dict(FLIGHT_TONIGHT)])
+    r.p.kinds = FakeKinds("flight")
+    r.sit.follow_items = lambda: [{"key": "cal:f3", "aliases": [], "state": "planned", "title": "KE 901", "starts_at": ts(2026, 11, 17, 23, 40),
+                                   "plan": {"tell": {"lead": ["-3h"], "reminded": []}}, "updated_at": ts(2026, 11, 16, 9, 0)}]
+    r.agent.on("situation", lambda tools, user: "")
+    await r.p.run()
+    assert len(lead_items(r)) == 1 and lead_items(r)[0]["key"].endswith(":1")
+
+
+async def test_a_follow_lead_due_after_the_look_does_not_cover_it(tmp_path):
+    r = rig(tmp_path, ts(2026, 11, 16, 9, 0), events=[dict(FLIGHT_TONIGHT)])
+    r.p.kinds = FakeKinds("flight")
+    r.sit.follow_items = lambda: [{"key": "cal:f3", "aliases": [], "state": "planned", "title": "KE 901", "starts_at": ts(2026, 11, 17, 23, 40),
+                                   "plan": {"tell": {"lead": ["-1d"], "reminded": []}}, "updated_at": ts(2026, 11, 16, 9, 0)}]
+    r.agent.on("situation", lambda tools, user: "")
+    await r.p.run()
+    assert len(lead_items(r)) == 1 and lead_items(r)[0]["key"].endswith(":1")
+
+
+async def test_a_follow_lead_marked_without_a_notice_covers_nothing(tmp_path):
+    r = rig(tmp_path, ts(2026, 11, 17, 13, 0), events=[dict(FLIGHT_TOMORROW)])
+    r.p.kinds = FakeKinds("flight")
+    r.sit.follow_items = lambda: [{"key": "cal:f2", "aliases": [], "state": "planned", "title": "KE 123", "starts_at": ts(2026, 11, 18, 10, 0),
+                                   "plan": {"tell": {"lead": ["-1d"], "reminded": ["-1d"]}}, "updated_at": ts(2026, 11, 17, 9, 0)}]
+    r.agent.on("situation", lambda tools, user: "")
+    await r.p.run()
+    assert len(lead_items(r)) == 1 and lead_items(r)[0]["key"].endswith(":1")
+
+
+async def test_a_preference_is_added_to_a_notify_prefs_file_of_any_length(tmp_path, monkeypatch):
+    from assistant import situation
+    from assistant.home import NOTIFY_PREFS
+
+    class OwnerSays:
+        def __init__(self, store):
+            pass
+
+        def since(self, _t):
+            return [{"id": 7, "text": "no sales mail, ever"}]
+
+    monkeypatch.setattr(situation, "OwnerMessages", OwnerSays)
+    r = rig(tmp_path)
+    old = "# NOTIFY_PREFS.md\n\n## Do not tell me\n" + "- an old rule that stays\n" * 12_000   # past the agent's read cut
+    r.home.write(NOTIFY_PREFS, old, by="user")
+    out = await r.sit.preference_tool().handler({"line": "no sales mail", "owner_words": "no sales mail, ever"})
+    assert out == "noted"
+    saved = r.home.read(NOTIFY_PREFS, whole=True)
+    assert saved.startswith(old) and "no sales mail" in saved and "[truncated" not in saved

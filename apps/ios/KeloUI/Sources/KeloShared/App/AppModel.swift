@@ -129,7 +129,7 @@ public final class AppModel {
     }
 
     /// What this phone is called in 마이 → 내 기기 ("iPhone · Kelo", at most 40 characters).
-    public var deviceName: String { String(L(R.string.device_name_format, DeviceInfo.model).prefix(40)) }
+    public var deviceName: String { L(R.string.device_name_format, DeviceInfo.model) }
 
     // ---- language ---------------------------------------------------------------------------------------------------------------
 
@@ -181,7 +181,7 @@ public final class AppModel {
     public var onSignOut: ((KeloApi) -> Void)?
 
     public func signOut() {
-        if let api { onSignOut?(api) }
+        if let api { onSignOut?(api); ApprovalKeyStatus.shared.clear(api.baseUrl) }   // what was said about this server's approval key goes with the session
         loading?.cancel()
         store.save(nil)
         cache.clear()   // each screen's kept data (the chat, the model lists, ...) goes with the session (Android Sessions.signOut)

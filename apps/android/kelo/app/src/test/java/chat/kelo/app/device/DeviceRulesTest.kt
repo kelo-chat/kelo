@@ -55,6 +55,11 @@ class DeviceRulesTest {
         assertEquals("1.0", (body["items"] as JsonArray)[0].let { (it as JsonObject)["at"]!!.jsonPrimitive.content })
     }
 
+    @Test fun `the device name is sent whole, not cut at 40 characters`() {
+        val name = "Galaxy S24 Ultra Kelo Work Phone Owner Namho Kang Office 2026 · Kelo"   // 79 characters
+        assertEquals(name, DeviceRules.notesBody(emptyList(), name)["device_name"]!!.jsonPrimitive.content)
+    }
+
     @Test fun `contacts, messages and calls become the server's shapes`() {
         val c = DeviceRules.contactsBody(listOf(ContactRow("엄마", listOf("010-1234-5678" to "mobile", "01012345678" to "home"), listOf("m@x.kr"), birthday = "19600508"),
             ContactRow("", emptyList(), emptyList())), "Pixel")
@@ -68,7 +73,7 @@ class DeviceRulesTest {
         val ms = m["items"] as JsonArray
         assertEquals("011", (ms[0] as JsonObject)["address"]!!.jsonPrimitive.content)   // newest first
         assertEquals("mms", (ms[0] as JsonObject)["kind"]!!.jsonPrimitive.content)
-        assertEquals(DeviceRules.MAX_BODY, (ms[1] as JsonObject)["body"]!!.jsonPrimitive.content.length)
+        assertEquals(3_000, (ms[1] as JsonObject)["body"]!!.jsonPrimitive.content.length)   // the body is sent whole
         assertEquals("true", m["can_send"]!!.jsonPrimitive.content)
         assertEquals(listOf("incoming", "outgoing", "missed", "voicemail", "rejected", "blocked"), (1..6).map(DeviceRules::callType))
     }
@@ -110,6 +115,23 @@ class DeviceRulesTest {
         assertEquals(DeviceRules.DialWay.OPEN, DeviceRules.dialWay(visible = true))
         assertEquals(DeviceRules.DialWay.NOTIFY, DeviceRules.dialWay(visible = false))
         assertEquals(1_794_614_400_000L, DeviceRules.allDayMillis("2026-11-14"))
+    }
+
+    @Test fun `contact and message text is sent whole, not cut`() {
+        val long = "n".repeat(200)
+        val phones = (1..12).map { "0100000%04d".format(it) to "mobile" }
+        val c = DeviceRules.contactsBody(listOf(ContactRow(long, phones, (1..12).map { "m$it@x.kr" }, org = "o".repeat(200), title = "t".repeat(200))), "Pixel")
+        val mom = (c["items"] as JsonArray)[0] as JsonObject
+        assertEquals(200, mom["name"]!!.jsonPrimitive.content.length)
+        assertEquals(12, (mom["phones"] as JsonArray).size)
+        assertEquals(12, (mom["emails"] as JsonArray).size)
+        assertEquals(200, mom["org"]!!.jsonPrimitive.content.length)
+        assertEquals(200, mom["title"]!!.jsonPrimitive.content.length)
+        val m = DeviceRules.messagesBody(listOf(MessageRow("1".repeat(80), "b".repeat(2_500), 1_000, sent = false)), 30, true, "d".repeat(60))
+        val msg = (m["items"] as JsonArray)[0] as JsonObject
+        assertEquals(80, msg["address"]!!.jsonPrimitive.content.length)
+        assertEquals(2_500, msg["body"]!!.jsonPrimitive.content.length)
+        assertEquals(60, m["device_name"]!!.jsonPrimitive.content.length)
     }
 
     @Test fun `every contact, text and call goes to the server`() {

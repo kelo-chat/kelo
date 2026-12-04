@@ -104,3 +104,37 @@ async def test_hop_headers_from_the_caller_cannot_override_the_host():
     await fetch("GET", "https://api.example.com/", allowed_hosts=["api.example.com"], headers={"Host": "evil.example.net"},
                 resolver=resolver_for("93.184.216.34"), transport=mock(handler))
     assert seen["host"] == "api.example.com"
+
+
+async def test_resolve_public_tells_a_name_that_does_not_resolve_from_a_refused_address():
+    from assistant.netguard import NotReached, NameUnresolved, not_reached, resolve_public
+
+    def gone(host, port, *a):
+        raise OSError("nodename nor servname provided")
+
+    with pytest.raises(NameUnresolved) as e:
+        await resolve_public("api.example.com", gone)
+    assert isinstance(e.value, NotReached) and isinstance(e.value, NetGuardError) and str(e.value) == "could not resolve 'api.example.com'"
+    with pytest.raises(NameUnresolved) as e:
+        await resolve_public("api.example.com", resolver_for())
+    assert str(e.value) == "'api.example.com' has no address"
+    with pytest.raises(NetGuardError) as e:
+        await resolve_public("api.example.com", resolver_for("10.0.0.5"))
+    assert not isinstance(e.value, NotReached) and "refused" in str(e.value)
+
+    # a connection that fails or times out is "not reached" too, with the same words as before
+    def dropped(request):
+        raise httpx.ConnectError("connection reset")
+    with pytest.raises(NotReached) as e:
+        await fetch("GET", "https://api.example.com/x", allowed_hosts=["api.example.com"], resolver=resolver_for("93.184.216.34"),
+                    transport=httpx.MockTransport(dropped))
+    assert str(e.value) == "the request did not complete (ConnectError); if it was a write, check the state before retrying"
+
+    # a wrapper that raises from None still keeps the cause in __context__
+    try:
+        try:
+            raise NotReached("the request timed out")
+        except NotReached:
+            raise NetGuardError("wrapped") from None
+    except NetGuardError as wrapped:
+        assert not_reached(wrapped) and not not_reached(NetGuardError("plain")) and not_reached(None) is False

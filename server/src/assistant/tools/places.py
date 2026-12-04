@@ -13,7 +13,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from ..agent import Ours, Tool, ToolOutput
+from ..agent import Ours, OursError, Tool, ToolOutput
 from ..agent.fence import data
 from ..location import ATTRIBUTION, distance_m, location_ask
 
@@ -62,14 +62,14 @@ def places_tool(weather: Any, *, clock: Any = time.time) -> Tool:
         return g.lat, g.lon, g.label()
 
     async def run(args: dict[str, Any]) -> Any:
-        query = " ".join(str(args.get("query") or "").split())[:100]
-        near = " ".join(str(args.get("near") or "").split())[:100]
+        query = " ".join(str(args.get("query") or "").split())
+        near = " ".join(str(args.get("near") or "").split())
         try:
             limit = max(1, min(int(args.get("limit") or 8), MAX_LIMIT))
         except (TypeError, ValueError):
             limit = 8
         if len(query) < 2:
-            return Ours("Error: say what to look for in `query` (a kind of place or a name, in the user's words).")
+            return OursError("Error: say what to look for in `query` (a kind of place or a name, in the user's words).")
         raw = here()
         if near:
             got = await anchor(near, raw)

@@ -5,12 +5,13 @@ from .checks import Check, Reading, Source
 from .items import ItemFinder, UpcomingItem
 from .plan import FollowPlan, Planner
 from .runner import FollowRunner
-from .sources import AeroApiFlights, IncheonFlights, PageSource, ParcelSource, WeatherSource
+from .sources import AeroApiFlights, FlightStatusPage, IncheonFlights, PageSource, ParcelSource, WeatherSource
 from .store import FollowStore
 
 __all__ = [
     "AeroApiFlights",
     "Check",
+    "FlightStatusPage",
     "FollowPlan",
     "FollowRunner",
     "FollowStore",

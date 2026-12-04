@@ -21,18 +21,23 @@ changes and sends; "Read only" (Mail.Read) only reads, and a change or a send sa
 
 from __future__ import annotations
 
+import logging
+import asyncio
+import base64
 import email
 import email.policy
 import json
+import mimetypes
 import re
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from html import unescape
+from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urlencode as _urlencode
+from urllib.parse import quote, urlencode as _urlencode, urlsplit
 
 from . import mail_html
-from .mail import BODY_CAP, MailError, Selection, _sender_headers, is_bulk
+from .mail import MailError, Selection, _sender_headers, is_bulk
 from .mcp_oauth import open_token
 from .microsoft_accounts import FIRST_ITEM, FIRST_NAME, HOST, MicrosoftAccounts, MsAccount, fill_identity, is_name
 from .netguard import NetGuardError, fetch
@@ -46,6 +51,13 @@ def urlencode(q: dict[str, str]) -> str:
 ITEM = FIRST_ITEM      # the first account's vault item (the others: microsoft_accounts.item_of)
 ACCOUNT = FIRST_NAME   # the first account's mailbox name
 API = f"https://{HOST}/v1.0"
+# Graph's own documented numbers for a file on a draft: below 3 MB it goes inline in the attachment call; a larger one through an upload
+# session, in pieces that are a multiple of 320 KiB (the documented chunk step: 10 x 320 KiB). The session's address must be a Microsoft host.
+log = logging.getLogger(__name__)
+INLINE_ATTACHMENT_LIMIT = 3 * 1024 * 1024
+ATTACHMENT_LIMIT = 150 * 1024 * 1024   # one file on a message through an upload session (documented by Microsoft)
+UPLOAD_CHUNK = 10 * 320 * 1024
+UPLOAD_HOSTS = (".microsoft.com", ".office.com", ".office365.com", ".outlook.com", ".live.com", ".sharepoint.com")
 MAX_UIDS = 3000
 MAX_MATCHES = 5000          # messages one change may cover (a search over a whole folder)
 BATCH = 20                  # Graph's limit of requests in one $batch
@@ -276,8 +288,11 @@ class GraphMail:
             return None, fname
         return int(data["totalItemCount"]), str(data.get("displayName") or fname)
 
-    async def look(self, account: str = "", folder: str = "INBOX", query: str = "", limit: int = 10, unread: bool = False) -> dict[str, Any]:
+    async def look(self, account: str = "", folder: str = "INBOX", query: str = "", limit: int = 10, unread: bool = False,
+                   offset: int = 0) -> dict[str, Any]:
         """list() and where it looked. The folder's count is asked only when nothing came back (a list with mail costs no extra request)."""
+        if offset:
+            raise MailError("paging by offset is not supported for Outlook mailboxes yet: narrow the search instead")
         a = self._account(account)
         rows, fid, fname = await self._list_rows(a, folder, query, limit, unread, False)
         total = None
@@ -303,7 +318,7 @@ class GraphMail:
             return {"rows": [], "cursor": fresh}
         folder = "junkemail" if kind == "junk" else "inbox"
         cond = [f"receivedDateTime gt {cursor['t']}"]
-        if kind != "junk":
+        if kind not in ("junk", "all"):
             cond.append("isRead eq false")
             cond.append("inferenceClassification eq '%s'" % ("other" if kind == "promo" else "focused"))
         rows: list[dict[str, Any]] = []
@@ -349,7 +364,7 @@ class GraphMail:
         return {"uid": uid, "from": _who(r.get("from")), "to": ", ".join(_who(x) for x in r.get("toRecipients") or []),
                 "cc": ", ".join(_who(x) for x in r.get("ccRecipients") or []), "subject": str(r.get("subject") or ""),
                 "date": str(r.get("receivedDateTime") or ""), "message_id": str(r.get("internetMessageId") or ""), "references": "",
-                "text": re.sub(r"\n{3,}", "\n\n", text).strip()[:BODY_CAP * 4], "attachments": files}
+                "text": re.sub(r"\n{3,}", "\n\n", text).strip(), "attachments": files}
 
     async def recent(self, minutes: float = 15, limit: int = 12, tool: str = "find_login_code") -> list[dict[str, Any]]:
         """The newest inbox messages of the last minutes, of every connected Outlook account (each message names its own account). An
@@ -377,7 +392,7 @@ class GraphMail:
             except ValueError:
                 at = 0.0
             out.append({"from": _who(r.get("from")), "subject": str(r.get("subject") or ""), "at": at, "arrived": at,
-                        "text": str((r.get("body") or {}).get("content") or "")[:6000], **_sender_headers(_headers(r)), "account": a.name})
+                        "text": str((r.get("body") or {}).get("content") or ""), **_sender_headers(_headers(r)), "account": a.name})
         return out
 
     # ---- changing messages
@@ -458,8 +473,11 @@ class GraphMail:
 
     # ---- sending
     async def send(self, account: str, to: list[str], subject: str, body: str, cc: list[str] | None = None, reply_to_uid: str = "",
-                   folder: str = "INBOX", reply_to: str = "", bcc: list[str] | None = None, html: str = "") -> str:
-        """`html`: the designed version (mail_html.clean). Graph holds one body per message, so the HTML replaces the plain text
+                   folder: str = "INBOX", reply_to: str = "", bcc: list[str] | None = None, html: str = "",
+                   attachments: list[Any] | None = None) -> str:
+        """`attachments`: paths of files to attach; the bytes are read here, at send time. With files the mail is a draft that gets each
+        file (a small one inline, a larger one through an upload session: Graph's own documented limits) and is then sent.
+        `html`: the designed version (mail_html.clean). Graph holds one body per message, so the HTML replaces the plain text
         (contentType HTML); a reply with HTML is a draft reply that is given that body and then sent."""
         a = self._account(account)
         if self.read_only(a):
@@ -467,17 +485,17 @@ class GraphMail:
         people = [x.strip() for x in [*to, *(cc or []), *(bcc or [])] if x.strip()]
         if not to or not all(re.fullmatch(r"[^@\s,<>]+@[^@\s,<>]+\.[^@\s,<>]+", x) for x in people):
             raise MailError("every recipient must be a plain email address")
-        if len(people) > 20:
-            raise MailError("at most 20 recipients")
         designed = mail_html.clean(html) if html.strip() else ""
         if html.strip() and not designed:
             raise MailError("the designed (HTML) version has nothing left to send once its unsafe parts are removed")
-        content = {"contentType": "HTML", "content": designed} if designed else {"contentType": "Text", "content": body[:50_000]}
+        content = {"contentType": "HTML", "content": designed} if designed else {"contentType": "Text", "content": body}
         msg: dict[str, Any] = {"toRecipients": [{"emailAddress": {"address": x}} for x in to],
                                "ccRecipients": [{"emailAddress": {"address": x}} for x in cc or []],
                                "bccRecipients": [{"emailAddress": {"address": x}} for x in bcc or []]}
         if reply_to and re.fullmatch(r"[^@\s,<>]+@[^@\s,<>]+\.[^@\s,<>]+", reply_to):
             msg["replyTo"] = [{"emailAddress": {"address": reply_to}}]
+        if attachments:   # a draft, its files, then the send
+            return await self._send_with_files(a, msg, content, subject, body, list(attachments), reply_to_uid, people)
         if reply_to_uid:
             mid = quote(self._uids(a).ids([reply_to_uid])[0])
             if designed:
@@ -490,7 +508,7 @@ class GraphMail:
                 st, _ = await self._call(a, "POST", f"/me/messages/{did}/send", "email_send", f"reply to {len(people)} recipient(s)")
             else:
                 st, _ = await self._call(a, "POST", f"/me/messages/{mid}/reply", "email_send", f"reply to {len(people)} recipient(s)",
-                                         body={"message": msg, "comment": body[:50_000]})
+                                         body={"message": msg, "comment": body})
         else:
             msg.update({"subject": subject[:300], "body": content})
             st, _ = await self._call(a, "POST", "/me/sendMail", "email_send", f"to {len(people)} recipient(s)",
@@ -499,6 +517,75 @@ class GraphMail:
             raise MailError(f"Outlook did not send it (HTTP {st}); nothing was repeated")
         self.store.add_vault_log(a.item, "used", f"email sent to {len(people)} recipient(s)")
         return f"sent to {', '.join(people)}"
+
+    async def file_limit(self, account: str) -> int | None:
+        """The most ONE file on a message may be: Microsoft's documented limit for a file attachment (150 MB, through an upload session;
+        learn.microsoft.com, "Attach large files to Outlook messages by using the Microsoft Graph API"). Larger is refused before any card."""
+        return ATTACHMENT_LIMIT
+
+    async def attachment_limit(self, account: str) -> int | None:
+        """The most one MESSAGE may hold: Microsoft does not state a figure we could read from the service, so none is checked here; a
+        message the mailbox refuses is told as its refusal."""
+        return None
+
+    async def _send_with_files(self, a: MsAccount, msg: dict[str, Any], content: dict[str, Any], subject: str, body: str, blobs: list[Any],
+                               reply_to_uid: str, people: list[str]) -> str:
+        detail = f"to {len(people)} recipient(s), {len(blobs)} file(s)"
+        if reply_to_uid:
+            mid = quote(self._uids(a).ids([reply_to_uid])[0])
+            st, draft = await self._call(a, "POST", f"/me/messages/{mid}/createReply", "email_send", detail)
+            did = quote(str((draft or {}).get("id") or "")) if isinstance(draft, dict) else ""
+            if st not in (200, 201) or not did:
+                raise MailError(f"Outlook did not start the reply (HTTP {st}); nothing was sent")
+            await self._call(a, "PATCH", f"/me/messages/{did}", "email_send", detail, body={**msg, "body": content})
+        else:
+            st, draft = await self._call(a, "POST", "/me/messages", "email_send", detail, body={**msg, "subject": subject[:300], "body": content})
+            did = quote(str((draft or {}).get("id") or "")) if isinstance(draft, dict) else ""
+            if st not in (200, 201) or not did:
+                raise MailError(f"Outlook did not make the draft (HTTP {st}); nothing was sent")
+        try:
+            for blob in blobs:
+                await self._attach(a, did, blob, detail)
+            st, _ = await self._call(a, "POST", f"/me/messages/{did}/send", "email_send", detail)
+            if st not in (200, 202):
+                raise MailError(f"Outlook did not send it (HTTP {st}); nothing was repeated")
+        except BaseException:   # a failed send leaves no draft with the owner's files in their Drafts
+            try:
+                await asyncio.shield(self._call(a, "DELETE", f"/me/messages/{did}", "email_send", detail))
+            except Exception:  # noqa: BLE001 - best effort: the original failure is what is told
+                log.warning("the draft of a failed Outlook send could not be deleted")
+            raise
+        self.store.add_vault_log(a.item, "used", f"email sent to {len(people)} recipient(s)")
+        return f"sent to {', '.join(people)}"
+
+    async def _attach(self, a: MsAccount, did: str, blob: Any, detail: str) -> None:
+        """One approved file onto the draft: inline when it is below Graph's documented limit for that (3 MB), else through an upload session."""
+        data, ctype = blob.data, blob.content_type
+        path = Path(blob.name)
+        if len(data) < INLINE_ATTACHMENT_LIMIT:
+            encoded = await asyncio.to_thread(lambda: base64.b64encode(data).decode())   # off the event loop
+            st, _ = await self._call(a, "POST", f"/me/messages/{did}/attachments", "email_send", detail,
+                                     body={"@odata.type": "#microsoft.graph.fileAttachment", "name": path.name, "contentType": ctype,
+                                           "contentBytes": encoded})
+            if st not in (200, 201):
+                raise MailError(f"Outlook did not take the file {path.name} (HTTP {st}); nothing was sent")
+            return
+        st, session = await self._call(a, "POST", f"/me/messages/{did}/attachments/createUploadSession", "email_send", detail,
+                                       body={"AttachmentItem": {"attachmentType": "file", "name": path.name, "size": len(data), "contentType": ctype}})
+        url = str((session or {}).get("uploadUrl") or "") if isinstance(session, dict) else ""
+        host = (urlsplit(url).hostname or "").lower()
+        if st not in (200, 201) or urlsplit(url).scheme != "https" or not host.endswith(UPLOAD_HOSTS):
+            raise MailError(f"Outlook did not open an upload for {path.name} (HTTP {st}); nothing was sent")
+        for start in range(0, len(data), UPLOAD_CHUNK):
+            chunk = data[start:start + UPLOAD_CHUNK]
+            try:
+                reply = await self.fetcher("PUT", url, allowed_hosts=[host], headers={"Content-Length": str(len(chunk)), "Content-Type": "application/octet-stream",
+                                                                                      "Content-Range": f"bytes {start}-{start + len(chunk) - 1}/{len(data)}"},
+                                           content=chunk)
+            except NetGuardError as e:
+                raise MailError(f"the upload of {path.name} could not be reached ({str(e)[:120]}); nothing was sent") from None
+            if reply.status not in (200, 201, 202):
+                raise MailError(f"Outlook refused the upload of {path.name} (HTTP {reply.status}); nothing was sent")
 
 
 __all__ = ["ACCOUNT", "ITEM", "GraphMail", "READ_ONLY", "UidMap"]

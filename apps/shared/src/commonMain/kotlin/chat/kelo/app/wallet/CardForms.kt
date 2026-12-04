@@ -237,18 +237,18 @@ internal fun ColumnScope.AddCardForm(
             AddStep.OWNER -> {
                 // the owner's name for the card: its title in the wallet, the approval cards and what Kelo calls it
                 WalletField(
-                    string(Res.string.wallet_nickname_field), draft.nickname, { set(draft.copy(nickname = it.take(60))) },
+                    string(Res.string.wallet_nickname_field), draft.nickname, { set(draft.copy(nickname = it)) },
                     placeholder = string(Res.string.wallet_rename_hint),
                     keyboard = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
                     error = if (Regex("(?:\\d[ -]?){12,}").containsMatchIn(draft.nickname)) string(Res.string.wallet_rename_no_digits) else null,
                 )
                 WalletField(
-                    string(Res.string.wallet_field_holder), holder, { set(draft.copy(holder = it.take(80))) },
+                    string(Res.string.wallet_field_holder), holder, { set(draft.copy(holder = it)) },
                     placeholder = string(Res.string.wallet_field_holder_hint),
                     keyboard = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false, imeAction = ImeAction.Next),
                 )
                 WalletField(
-                    string(Res.string.wallet_field_postal), postal, { set(draft.copy(postal = it.take(16))) },
+                    string(Res.string.wallet_field_postal), postal, { set(draft.copy(postal = it)) },
                     placeholder = string(Res.string.wallet_field_postal_hint),
                     keyboard = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done),
                 )

@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .custom_skills import run_outline, scrub, step_lines
-from .providers import ChatRequest, TextDelta
+from .providers import ChatRequest, whole_text
 from .reflection import parse_output
 
 log = logging.getLogger(__name__)
@@ -202,11 +202,7 @@ class SkillWorth:
         provider, name = chosen
         req = ChatRequest(model=name, messages=[{"role": "system", "content": WORTH_PROMPT}, {"role": "user", "content": outline}],
                           tools=[], extra={})
-        parts: list[str] = []
-        async for ev in self.stream_fn(provider, req, **dict(self.key_args(provider))):
-            if isinstance(ev, TextDelta):
-                parts.append(ev.text)
-        out = parse_output("".join(parts))
+        out = parse_output(await whole_text(self.stream_fn(provider, req, **dict(self.key_args(provider)))))   # a cut reply raises: no verdict
         v = out.get("reusable") if out else None
         return v if isinstance(v, bool) else None
 

@@ -333,10 +333,7 @@ def test_remembering_an_install_covers_that_one_package_only():
     assert act.matching_rule("workroom_install", "evil-pandas-ta.pypi.install") is None
 
 
-async def test_results_are_copied_into_the_library_within_the_caps(tmp_path, monkeypatch):
-    monkeypatch.setattr(wr, "MAX_OUT_FILES", 3)
-    monkeypatch.setattr(wr, "MAX_OUT_FILE", 100)
-    monkeypatch.setattr(wr, "MAX_OUT_TOTAL", 250)
+async def test_results_are_copied_into_the_library_with_no_count_or_size_cap(tmp_path):
     files = [{"name": "a.png", "bytes": 90, "b64": B64(b"a" * 90)}, {"name": "big.mp4", "bytes": 101, "b64": B64(b"b" * 101)},
              {"name": "b.xlsx", "bytes": 90, "b64": B64(b"c" * 90)}, {"name": "c.csv", "bytes": 90, "b64": B64(b"d" * 90)},
              {"name": "d.txt", "bytes": 10, "b64": B64(b"e" * 10)}, {"name": "e.txt", "bytes": 1, "b64": B64(b"f")},
@@ -344,15 +341,14 @@ async def test_results_are_copied_into_the_library_within_the_caps(tmp_path, mon
     run = {"exit_code": 0, "stdout": "", "stderr": "", "duration_s": 1, "files": files, "skipped": [{"name": "f.bin", "bytes": 9, "reason": "more than 20 files"}]}
     w, home = room(tmp_path, FakeRunner(run=run))
     res = await w.run("python", "x")
-    assert [f["name"] for f in res["saved"]] == ["a.png", "b.xlsx", "d.txt"]
+    assert [f["name"] for f in res["saved"]] == ["a.png", "big.mp4", "b.xlsx", "c.csv", "d.txt", "e.txt"]   # every output arrives
     reasons = {f["name"]: f["reason"] for f in res["not_saved"]}
-    assert reasons["big.mp4"].startswith("larger than") and reasons["c.csv"].startswith("all outputs together")
-    assert reasons["e.txt"].startswith("more than 3") and reasons["f.bin"] == "more than 20 files" and reasons["../../x.sh"] == "unreadable"
-    assert sorted(p.name for p in (home.root / "files").iterdir()) == ["a.png", "b.xlsx", "d.txt"]
+    assert reasons["../../x.sh"] == "unreadable" and reasons["f.bin"] == "more than 20 files"   # only what the program itself refused
+    assert sorted(p.name for p in (home.root / "files").iterdir()) == ["a.png", "b.xlsx", "big.mp4", "c.csv", "d.txt", "e.txt"]
     res = await w.run("python", "x")                                                         # never overwritten
     assert res["saved"][0]["name"] == "a-1.png"
     text = wr.run_text(res)
-    assert "Saved in the user's library (files/): a-1.png" in text and "Not saved: f.bin" in text and "big.mp4 (101B): larger than" in text
+    assert "Saved in the user's library (files/): a-1.png" in text and "Not saved: f.bin" in text
 
 
 def picture_png(size=(40, 30)):
@@ -495,7 +491,7 @@ async def test_the_proxy_lets_only_an_armed_install_reach_only_the_registries_on
 
 
 # ------------------------------------------------------------------------------------------------ the agent program (safe parts)
-def test_agent_checks_names_collects_outputs_within_caps_and_clips_output(tmp_path, monkeypatch):
+def test_agent_checks_names_collects_all_outputs_and_clips_the_shown_output(tmp_path):
     assert agent.check_specs("pip", ["numpy==2.0", "pandas"]) == ["numpy==2.0", "pandas"]
     assert "not a package name" in agent.check_specs("pip", ["--index-url=http://x"])
     assert "not a package name" in agent.check_specs("npm", ["../x"])
@@ -506,15 +502,14 @@ def test_agent_checks_names_collects_outputs_within_caps_and_clips_output(tmp_pa
     (out / "sub" / "b.csv").write_text("1,2")
     (out / "empty.txt").write_text("")
     (out / "link").symlink_to("/etc/passwd")
-    monkeypatch.setattr(agent, "MAX_OUT_FILES", 1)
     files, skipped = agent.collect_outputs(out)
-    assert [f["name"] for f in files] == ["a.txt"] and base64.b64decode(files[0]["b64"]) == b"hi"
-    assert {s["name"]: s["reason"] for s in skipped} == {"empty.txt": "empty", "sub_b.csv": "more than 1 files"}
+    assert [f["name"] for f in files] == ["a.txt", "sub_b.csv"] and base64.b64decode(files[0]["b64"]) == b"hi"
+    assert {s["name"]: s["reason"] for s in skipped} == {"empty.txt": "empty"}
     long = "x" * 100_000
-    assert len(agent.clip(long)) < 70_000 and "characters cut" in agent.clip(long)
+    assert agent.stream_text(long.encode()) == long                     # a run's output comes back whole (no clip in the container)
 
 
-def test_agent_collects_pictures_for_the_model_within_caps_and_ignores_links_folders_and_other_files(tmp_path, monkeypatch):
+def test_agent_collects_every_picture_for_the_model_and_ignores_links_folders_and_other_files(tmp_path):
     view = tmp_path / "view"
     (view / "sub").mkdir(parents=True)
     (view / "a.png").write_bytes(b"a" * 10)
@@ -527,19 +522,6 @@ def test_agent_collects_pictures_for_the_model_within_caps_and_ignores_links_fol
     assert [v["name"] for v in views] == ["a.png", "b.JPG", "e.webp"]
     assert views[1]["bytes"] == 20 and base64.b64decode(views[1]["b64"]) == b"b" * 20 and skipped == []
     assert agent.collect_views(tmp_path / "missing") == ([], [])
-    monkeypatch.setattr(agent, "MAX_VIEWS", 2)
-    views, skipped = agent.collect_views(view)
-    assert [v["name"] for v in views] == ["a.png", "b.JPG"]
-    assert skipped == [{"name": "e.webp", "bytes": 30, "reason": "more than 2 pictures"}]
-    monkeypatch.setattr(agent, "MAX_VIEWS", 8)
-    monkeypatch.setattr(agent, "MAX_VIEW_BYTES", 25)
-    views, skipped = agent.collect_views(view)
-    assert [v["name"] for v in views] == ["a.png", "b.JPG"] and skipped[0]["name"] == "e.webp"
-    assert skipped[0]["reason"].startswith("larger than")
-    monkeypatch.setattr(agent, "MAX_VIEW_BYTES", 100)
-    monkeypatch.setattr(agent, "MAX_VIEW_TOTAL", 35)
-    views, skipped = agent.collect_views(view)
-    assert [v["name"] for v in views] == ["a.png", "b.JPG"] and skipped[0]["reason"].startswith("all pictures together")
 
 
 def test_agent_gives_each_job_a_view_folder_and_returns_its_pictures_next_to_the_files(tmp_path, monkeypatch):

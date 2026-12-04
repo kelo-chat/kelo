@@ -10,6 +10,9 @@
     <string name="report_reason_privacy">Expose des infos personnelles</string>
     <string name="report_reason_other">Autre chose</string>
     <string name="report_comment_hint">Autre chose à ajouter ? (facultatif)</string>
+    <string name="report_reply_cut">Seuls les %1$d premiers caractères de la réponse sont envoyés avec le signalement.</string>
+    <string name="report_asked_cut">Seuls les %1$d premiers caractères de ta question sont envoyés avec le signalement.</string>
+    <string name="report_comment_cut">Seuls les %1$d premiers caractères du commentaire sont envoyés avec le signalement.</string>
     <string name="report_include_asked">Envoyer aussi le message que j’ai envoyé juste avant</string>
     <string name="report_sent_title">Ce qui est envoyé au développeur de Kelo</string>
     <string name="report_sent_reply">La réponse que vous signalez</string>

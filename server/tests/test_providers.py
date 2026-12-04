@@ -4,7 +4,7 @@ import httpx
 import pytest
 
 from assistant.providers import (
-    ChatRequest, Done, ProviderError, TextDelta, ToolCall, UnsupportedProvider, Usage,
+    ChatRequest, Done, ProviderError, Reasoning, TextDelta, ToolCall, UnsupportedProvider, Usage,
     Provider, custom_provider, get_provider, list_families, list_providers, stream_chat,
 )
 from assistant.providers.transports import anthropic_messages as am
@@ -359,7 +359,7 @@ async def test_variant_selects_the_right_endpoint():
 # ---------- "thinking" status signal (never the reasoning text itself) ----------
 
 async def test_thinking_signal_from_every_wire_format():
-    from assistant.providers import Thinking
+    from assistant.providers import Reasoning, Thinking
 
     def oa(request):  # OpenAI-compatible: DeepSeek `reasoning_content`, OpenRouter `reasoning`
         return httpx.Response(200, content=sse(
@@ -370,8 +370,8 @@ async def test_thinking_signal_from_every_wire_format():
             (None, {"choices": [{"delta": {}, "finish_reason": "stop"}]}), (None, "[DONE]")))
 
     ev = await collect("deepseek", REQ, api_key="k", client=client_for(oa))
-    assert [type(e).__name__ for e in ev if not isinstance(e, (Usage, Done))] == ["Thinking", "TextDelta", "Thinking"]
-    assert all("hmm" not in repr(e) for e in ev)  # status only: no reasoning text leaks into events
+    assert [type(e).__name__ for e in ev if not isinstance(e, (Usage, Done, Reasoning))] == ["Thinking", "TextDelta", "Thinking"]
+    assert not any("hmm" in repr(e) for e in ev if not isinstance(e, Reasoning))  # the status carries no text; the text is its own record event (p-step-reason-record)
 
     def anth(request):
         return httpx.Response(200, content=sse(
@@ -394,7 +394,7 @@ async def test_thinking_signal_from_every_wire_format():
 
     from assistant.providers.transports import responses  # codex needs an OAuth login: use the transport directly
     out = [e async for e in responses.stream(client_for(resp), "https://x.test", {}, REQ)]
-    assert out[:2] == [Thinking(), TextDelta("ok")]
+    assert [e for e in out[:3] if not isinstance(e, Reasoning)] == [Thinking(), TextDelta("ok")]   # (a summary part with no end is flushed before the text)
 
 
 # ---------- catalog: pruned and extended ----------
@@ -445,8 +445,8 @@ async def test_new_openai_compatible_providers(name, base, env, monkeypatch):
 
 async def test_openrouter_gets_a_sensible_output_cap_and_a_402_naming_what_it_can_afford_is_tried_once_under_it():
     """Without max_tokens OpenRouter holds credit for the model's whole output limit (131072 for some) and turns a small balance down.
-    Kelo asks for the provider's default (16384) or the model's own lower limit; a 402 that names an affordable number is tried once
-    more a little under it, and a second refusal is not tried again."""
+    Kelo asks for the model's own lower limit, or for the room left when no limit is known (no fixed default, owner decision Q-C2); a 402
+    that names an affordable number is tried once more at exactly that number, and a second refusal is not tried again."""
     from assistant import windows
     from assistant.providers.client import affordable
     seen: list[int | None] = []
@@ -463,7 +463,7 @@ async def test_openrouter_gets_a_sensible_output_cap_and_a_402_naming_what_it_ca
     events = await collect("openrouter", ChatRequest(model="some/model", messages=[{"role": "user", "content": "hi"}]), api_key="k",
                            client=client_for(handler))
     assert "".join(e.text for e in events if isinstance(e, TextDelta)) == "ok"
-    assert seen == [16384, 8893]                        # the default cap, then 90% of what it can afford
+    assert len(seen) == 2 and seen[0] > 16384 and seen[1] == 9882   # the room left, then exactly what the balance can afford
 
     windows.remember_provider_windows("openrouter", {"small/model": (32000, 4096)})
     seen.clear()
@@ -477,12 +477,12 @@ async def test_openrouter_gets_a_sensible_output_cap_and_a_402_naming_what_it_ca
     def broke(request: httpx.Request) -> httpx.Response:
         calls.append(1)
         return httpx.Response(402, json={"error": {"message": "requires more credits, or fewer max_tokens. You requested up to 16384 tokens, "
-                                                              "but can only afford 300."}})
+                                                              "but can only afford 0."}})
     with pytest.raises(ProviderError) as e:
         await collect("openrouter", ChatRequest(model="some/model", messages=[{"role": "user", "content": "hi"}]), api_key="k",
                       client=client_for(broke))
     assert e.value.status == 402 and len(calls) == 1    # too little to answer with: no second try, the balance ran out
-    assert affordable("can only afford 9882") == 8893 and affordable("can only afford 500") is None and affordable("nothing") is None
+    assert affordable("can only afford 9882") == 9882 and affordable("can only afford 0") is None and affordable("nothing") is None
     seen.clear()
     await collect("openai", ChatRequest(model="gpt-x", messages=[{"role": "user", "content": "hi"}]), api_key="k",
                   client=client_for(lambda r: (seen.append(json.loads(r.content).get("max_tokens")),
@@ -495,3 +495,21 @@ def test_opengateway_is_an_openai_compatible_key_provider():
     assert p.display_name == "OpenGateway" and p.transport == "chat_completions" and p.auth_type == "api_key"
     assert p.resolve_base_url() == "https://apis.opengateway.ai/v1" and p.api_key_envs[0] == "OPENGATEWAY_API_KEY"
     assert get_provider("open-gateway").name == "opengateway" and p.supported
+
+
+def test_an_anthropic_request_never_ends_with_an_assistant_message():
+    """A model without assistant prefill (claude-fable-5-2) answers HTTP 400 to a conversation that ends with an assistant message (the
+    2026-11-30 incident: a job's stretch boundary left its transcript ending with assistant text). The adapter closes it with a user note."""
+    system, msgs = am.convert_messages([
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "go"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "t1", "type": "function", "function": {"name": "browse", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "t1", "content": "page"},
+        {"role": "assistant", "content": "I could not put the steps into words."},
+    ])
+    assert msgs[-1]["role"] == "user" and msgs[-1]["content"][-1]["type"] == "text" and "go on" in msgs[-1]["content"][-1]["text"]
+    assert [m["role"] for m in msgs] == ["user", "assistant", "user", "assistant", "user"]        # still strictly alternating
+    assert msgs[3]["content"] == [{"type": "text", "text": "I could not put the steps into words."}]   # the assistant text itself is kept
+    # a conversation that already ends with a user message is unchanged
+    _, plain = am.convert_messages([{"role": "user", "content": "hi"}])
+    assert plain == [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]

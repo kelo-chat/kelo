@@ -78,7 +78,7 @@ class OwnerCopies:
             if self.store.meta(KEY + rel):
                 continue
             try:
-                self.record(rel, home.read(rel))
+                self.record(rel, home.read(rel, whole=True))   # the copy is the whole file
             except Exception:  # noqa: BLE001 - a file that is not there has nothing to copy yet
                 continue
         self.store.set_meta(SEEDED, "1")

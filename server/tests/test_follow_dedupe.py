@@ -8,13 +8,21 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from assistant.event_kinds import EventKinds
 from assistant.follow.items import ItemFinder, UpcomingItem
 from assistant.follow.plan import FollowPlan, Planner
 from assistant.follow.runner import FollowRunner
 from assistant.follow.store import FollowStore
 
+from care_judge import FactsJudge
+
 NOW = 1763500000.0
 UTC = ZoneInfo("UTC")
+
+
+def judge() -> EventKinds:
+    """The main model's judgement, scripted: every calendar event here is a flight that needs care."""
+    return EventKinds(FactsJudge(always=True, default_kind="flight"))
 
 
 def flight_event(eid: str, title: str, start: float) -> dict:
@@ -37,7 +45,7 @@ def runner_for(cal, mail=None, bookings=None):
     store = FollowStore(sqlite3.connect(":memory:", check_same_thread=False), clock=lambda: NOW)
     planner = Planner(sources=[], clock=lambda: NOW)
     planner.plan = no_plan   # type: ignore[method-assign]
-    finder = ItemFinder(calendar=cal, mail=mail, bookings=bookings, tz=UTC)
+    finder = ItemFinder(calendar=cal, mail=mail, bookings=bookings, tz=UTC, kinds=judge())
     runner = FollowRunner(store=store, finder=finder, planner=planner, sources=[], jitter=False, clock=lambda: NOW)
     return runner, store, finder
 
@@ -53,7 +61,7 @@ async def test_same_flight_from_phone_and_google_is_one_item_across_passes():
     assert [i["key"] for i in store.list_items()] == ["cal:" + phone["id"]]
 
     cal.events = [gcal, phone]   # Google starts syncing the same trip; a later pass, a fresh finder (restart) too
-    runner.finder = ItemFinder(calendar=cal, tz=UTC)
+    runner.finder = ItemFinder(calendar=cal, tz=UTC, kinds=judge())
     runner._found_at = None
     await runner.tick(NOW + 1000)
     items = store.list_items()
@@ -61,7 +69,7 @@ async def test_same_flight_from_phone_and_google_is_one_item_across_passes():
     assert items[0]["key"] == "cal:" + phone["id"] and "cal:gcal:0teno077" in items[0]["aliases"]
 
     cal.events = [gcal]   # only Google answers now: still the same item
-    runner.finder = ItemFinder(calendar=cal, tz=UTC)
+    runner.finder = ItemFinder(calendar=cal, tz=UTC, kinds=judge())
     runner._found_at = None
     await runner.tick(NOW + 2000)
     assert [i["key"] for i in store.list_items()] == ["cal:" + phone["id"]]
@@ -136,13 +144,13 @@ async def test_removed_from_one_source_keeps_the_item_removed_from_both_ends_it(
 
     for who, left in (("phone", [gcal]), ("gcal", [phone])):   # either one alone keeps it
         cal.events = left
-        runner.finder = ItemFinder(calendar=cal, tz=UTC)
+        runner.finder = ItemFinder(calendar=cal, tz=UTC, kinds=judge())
         runner._found_at = None
         await runner.tick(NOW + 100)
         assert len(store.list_items()) == 1, who
 
     cal.events = []
-    runner.finder = ItemFinder(calendar=cal, tz=UTC)
+    runner.finder = ItemFinder(calendar=cal, tz=UTC, kinds=judge())
     runner._found_at = None
     await runner.tick(NOW + 200)
     assert store.list_items() == []

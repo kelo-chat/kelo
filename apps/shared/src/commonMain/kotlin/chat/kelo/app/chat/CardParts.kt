@@ -26,6 +26,6 @@ fun ResultLine(icon: ImageVector, text: String, muted: Boolean = false) {
     val c = Kelo.colors
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Icon(icon, contentDescription = null, tint = if (muted) c.muted else c.ink, modifier = Modifier.size(16.dp))
-        Text(text, style = MaterialTheme.typography.bodySmall, color = if (muted) c.muted else c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        ApprovalValueText(text, style = MaterialTheme.typography.bodySmall, color = if (muted) c.muted else c.ink)
     }
 }

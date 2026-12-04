@@ -294,9 +294,9 @@ struct FactRow: View {
     var body: some View {
         let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
         layout {
-            Text(label).font(KeloFont.small).foregroundStyle(c.muted).fixedSize(horizontal: false, vertical: true)
+            ApprovalValueText(label).font(KeloFont.small).foregroundStyle(c.muted)
                 .frame(maxWidth: size.isAccessibilitySize ? .infinity : 120, alignment: .leading)
-            Text(value).font(KeloFont.small).foregroundStyle(skipped ? c.muted : c.ink).italic(skipped)
+            ApprovalValueText(value).font(KeloFont.small).foregroundStyle(skipped ? c.muted : c.ink).italic(skipped)
                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, 2)

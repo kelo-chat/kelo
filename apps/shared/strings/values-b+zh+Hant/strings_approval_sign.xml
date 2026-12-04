@@ -5,5 +5,7 @@
     <string name="approval_sign_subtitle">使用指紋或臉部辨識確認</string>
     <string name="approval_sign_failed">無法在這支手機上批准這筆付款，請再試一次。</string>
     <string name="approval_sign_key_lost">找不到這支手機的付款核准金鑰。請重新將這支手機與伺服器配對。</string>
+    <string name="approval_key_pair_again">無法在這支手機上核准付款：伺服器上保存的是這支手機的另一把核准金鑰。請在「裝置」中移除這支手機，然後重新配對。</string>
+    <string name="approval_key_not_registered">無法把這支手機的付款核准金鑰登記到伺服器。Kelo 稍後會再試。</string>
     <string name="approval_pay_on_phone">付款請在 Kelo 手機 App 中核准。</string>
 </resources>

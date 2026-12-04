@@ -70,3 +70,40 @@ import KeloShared
         #expect(st.isOperator && st.owner)
     }
 }
+
+@Suite struct PhoneTextWholeTests {
+    // round 5: the phone sends its calendar and contact text whole (the server keeps it whole too)
+    @Test func calendarTextIsSentWhole() {
+        let zone = TimeZone(identifier: "Asia/Seoul")!
+        var m = PhoneIdMap()
+        var e = PhoneEvent(id: "EV-2", title: String(repeating: "t", count: 400), start: 100, end: 200, allDay: false)
+        e.location = String(repeating: "l", count: 400)
+        e.calendar = String(repeating: "c", count: 200)
+        e.notes = String(repeating: "n", count: 900)
+        e.account = String(repeating: "a", count: 200)
+        e.accountType = String(repeating: "x", count: 100)
+        let o = PhoneCalendarRules.clean([e], zone: zone) { m.number($0) }[0]
+        #expect(o["title"]?.stringValue?.count == 400)
+        #expect(o["location"]?.stringValue?.count == 400)
+        #expect(o["calendar"]?.stringValue?.count == 200)
+        #expect(o["notes"]?.stringValue?.count == 900)
+        #expect(o["account"]?.stringValue?.count == 200)
+        #expect(o["account_type"]?.stringValue?.count == 100)
+        let snap = PhoneCalendarRules.snapshot([o], window: (0, 1), zone: zone, deviceName: "iPhone", write: (7, String(repeating: "w", count: 200)))
+        #expect(snap["write_calendar"]?["name"]?.stringValue?.count == 200)
+    }
+
+    @Test func contactTextIsSentWhole() {
+        let row = ContactRow(name: String(repeating: "n", count: 200), phones: (1...12).map { ("0100000\(String(format: "%04d", $0))", "mobile") },
+                             emails: (1...12).map { "p\($0)@example.com" }, org: String(repeating: "o", count: 200),
+                             title: String(repeating: "t", count: 200))
+        let items = ContactRules.body([row], device: "iPhone")["items"]?.arrayValue ?? []
+        let c = items.first ?? .null
+        #expect(c["name"]?.stringValue?.count == 200)
+        #expect(c["phones"]?.arrayValue?.count == 12)
+        #expect(c["emails"]?.arrayValue?.count == 12)
+        #expect(c["org"]?.stringValue?.count == 200)
+        #expect(c["title"]?.stringValue?.count == 200)
+    }
+}
+

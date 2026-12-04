@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from datetime import datetime
 
 from assistant import connect, manage
 from assistant.store import Store
@@ -91,11 +92,11 @@ async def test_a_review_copy_keeps_keyguard_and_operator_settings_from_the_revie
 async def test_a_review_copy_lets_reviewers_add_cards_but_auto_pay_stays_off_because_it_needs_keyguard(tmp_path):
     async with Running(app_for(tmp_path, review_mode=True)) as srv, httpx.AsyncClient(base_url=srv.url) as c:
         _, rtok = await reviewer(c, tmp_path / "s.db")
-        card = {"auto_pay": False, "last4": "4242", "brand": "visa", "exp_month": 1, "exp_year": 2040,
+        card = {"auto_pay": False, "last4": "4242", "brand": "visa", "exp_month": 1, "exp_year": datetime.now().year + 3,
                 "e2e": {"blob": "QUJD", "alg": "x", "key_id": "k"}}
         r = await c.post("/api/wallet/cards", headers=bearer(rtok), json=card)
         assert r.status_code == 201, r.text
-        body = {"auto_pay": True, "number": "4242424242424242", "cvc": "123", "exp_month": 1, "exp_year": 2040}
+        body = {"auto_pay": True, "number": "4242424242424242", "cvc": "123", "exp_month": 1, "exp_year": datetime.now().year + 3}
         r2 = await c.post("/api/wallet/cards", headers=bearer(rtok), json=body)
         assert r2.status_code == 409 and r2.json()["detail"]["code"] == "keyguard_required"
 

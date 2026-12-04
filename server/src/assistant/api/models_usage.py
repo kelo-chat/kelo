@@ -258,7 +258,7 @@ def router(ctx: AppContext) -> APIRouter:
         return {**store.usage(), "subscription": sub,
                 "subscriptions": subs,
                 "accounts": await provider_accounts(refresh),
-                "jobs": {"today": usage_part(time.strftime("%Y-%m-%d")), "month": usage_part(time.strftime("%Y-%m-01"))},
+                "jobs": {"today": usage_part(store.day()), "month": usage_part(store.day()[:8] + "01")},
                 "background": background_state()}
 
     def usage_row(r: dict[str, Any]) -> dict[str, Any]:
@@ -282,10 +282,11 @@ def router(ctx: AppContext) -> APIRouter:
     @router.get("/api/usage/summary", dependencies=[Depends(require_auth)])
     async def get_usage_summary(days: int = 30) -> dict[str, Any]:
         """The last `days` days (1-400, today included): {"since", "days": [{day, input_tokens, output_tokens, cache_read_tokens,
-        cache_write_tokens, cache_share}] (the daily totals, oldest first), "kinds" / "models": the records summed by kind of job /
-        by provider and model (with calls and cache_share), the largest first, "total": their sums, "background"}."""
+        cache_write_tokens, reasoning_tokens, cache_share}] (the daily totals, oldest first), "kinds" / "models": the records summed by
+        kind of job / by provider and model (with calls and cache_share), the largest first, "total": their sums, "background".
+        reasoning_tokens: of output_tokens, 0 where the provider does not report it."""
         n = max(1, min(int(days), store.USAGE_KEEP_DAYS))
-        since = time.strftime("%Y-%m-%d", time.localtime(time.time() - (n - 1) * 86400))
+        since = store.day(time.time() - (n - 1) * 86400)
         return {"since": since, "days": [usage_row(r) for r in store.usage_daily(since)],
                 "kinds": [usage_row(r) for r in store.usage_by("kind", since)],
                 "models": [usage_row(r) for r in store.usage_by("model", since)],

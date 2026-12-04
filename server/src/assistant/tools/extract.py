@@ -12,7 +12,7 @@ import sys
 import tempfile
 from typing import Any
 
-from ..agent import Ours, Tool
+from ..agent import Ours, OursError, Tool
 from ..agent.fence import data, marked
 from ..data_trail import note_item
 from ..home import Home, HomeError
@@ -54,13 +54,13 @@ async def run_extraction(home: Home, name: str, *, layout: bool = False, sheets:
         raise HomeError("the document's text is too large")
     text = stdout.decode("utf-8", "replace").strip()
     rel = extracted_path(src.stem)
-    home.write(rel, f"# {src.name}\n\n{text}\n", by="system")
+    home.write(rel, f"# {src.name}\n\n{text}\n", by="system")   # the extracted text: all of it (the reader pages it)
     if not text:
         return (f"{src.name} has no text layer (a scan or pictures only). Saved an empty {rel}. To read a scan, convert its pages to "
                 "images in the work room and look at them.")
     # the document's words are marked as external data (the agent loop fences them); the lines around them are ours
     return (f"Read {src.name} -> {rel} ({len(text):,} characters). The whole text: read_file {rel}.\nPreview:\n" + data(text[:PREVIEW])
-            + ("\n[preview cut]" if len(text) > PREVIEW else ""))
+            + (f"\n[preview cut: read_file {rel} reads the rest, by offset]" if len(text) > PREVIEW else ""))
 
 
 def extractor_for(home: Home):
@@ -78,7 +78,7 @@ def extract_tool(home: Home) -> Tool:
         try:
             got = await run(str(args.get("path", "")), bool(args.get("layout")), str(args.get("sheets") or ""))
         except HomeError as e:
-            return Ours(f"error: {e}")
+            return OursError(f"error: {e}")
         note_item(str(args.get("path", "")), title=str(args.get("path", "")).rsplit("/", 1)[-1])
         return got if marked(got) else Ours(got)
 

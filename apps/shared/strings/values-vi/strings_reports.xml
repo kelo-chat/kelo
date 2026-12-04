@@ -10,6 +10,9 @@
     <string name="report_reason_privacy">Lộ thông tin cá nhân</string>
     <string name="report_reason_other">Lý do khác</string>
     <string name="report_comment_hint">Bạn muốn nói thêm gì không? (không bắt buộc)</string>
+    <string name="report_reply_cut">Chỉ %1$d ký tự đầu của câu trả lời được gửi cùng báo cáo.</string>
+    <string name="report_asked_cut">Chỉ %1$d ký tự đầu của câu hỏi được gửi kèm báo cáo.</string>
+    <string name="report_comment_cut">Chỉ %1$d ký tự đầu của bình luận được gửi kèm báo cáo.</string>
     <string name="report_include_asked">Gửi kèm tin nhắn tôi đã gửi ngay trước đó</string>
     <string name="report_sent_title">Những gì được gửi đến nhà phát triển Kelo</string>
     <string name="report_sent_reply">Câu trả lời bạn đang báo cáo</string>

@@ -14,9 +14,10 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import urlsplit
 
-from ..agent import Ours, Tool
+from ..agent import Ours, OursError, Tool
 from ..agent.loop import outside_seen
-from ..agent.fence import data
+from ..agent.fence import MAX_TOOL_OUTPUT_CHARS, data, text_window
+from ..tool_output import ToolOutputStore
 from ..agent import facts, found_secrets
 from ..cred_keyring import spawn_sync, via
 from ..credentials import (
@@ -46,8 +47,9 @@ from ..store import Store
 from ..workers import current_turn
 from ..vault import VaultError, record_http, use_credential
 from .downloads import blocked_name, looks_executable
+from ..tool_error import ToolError
+from ..tool_error import ToolError
 
-OUT_CAP = 12_000
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26")
 Fetcher = Callable[..., Awaitable[Reply]]
 
@@ -56,11 +58,34 @@ class McpError(Exception):
     pass
 
 
-def _text(body: bytes, secret: str | None, cap: int = OUT_CAP) -> str:
+def mcp_answer(body: str, *, error: bool, secret: str | None, home: Home | None) -> str:
+    """An MCP answer for the model, fenced in parts up to the one size. A longer answer is kept whole in the server's store for long
+    tool output (tool_output.py, outside the owner's files) and the cut note names read_file with its path (offset paging). The tool
+    is not called again to read on: it may have changed something. Without a home, the cut note says the rest is not kept."""
+    text = redact(body, secret) if secret else body
+    prefix = "(the tool reported an error)\n" if error else ""
+    rel = ""
+    if home is not None and len(text) > MAX_TOOL_OUTPUT_CHARS:
+        rel = ToolOutputStore(home.tool_output_dir).keep(text)
+    how = ((lambda at: f"The whole answer is kept in {rel}: read_file {rel} reads on by offset.") if rel
+           else (lambda at: "The rest of this answer is not kept; ask the service again for a smaller part."))
+    result, _ = text_window(text, 0, lambda piece, note: prefix + data(piece) + note, how=how, label="The answer", source="mcp")
+    return result
+
+
+def _start_of(args: dict[str, Any]) -> int:
+    try:
+        return max(0, int(args.get("start") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _text(body: bytes, secret: str | None) -> str:
+    """The answer's text, whole (the loop keeps a result to one size and says how to read on: connector_get reads on by start)."""
     text = body.decode("utf-8", "replace")
     if secret:
         text = redact(text, secret)
-    return text if len(text) <= cap else text[:cap] + f"\n[cut at {cap} characters of {len(text)}]"
+    return text
 
 
 def _jsonrpc(reply: Reply, request_id: int) -> dict[str, Any]:
@@ -146,7 +171,7 @@ def asked_in_chat() -> bool:
     the chat. A step Kelo takes by itself (a background job, a watcher) or after outside text still asks."""
     turn = current_turn.get() or {}
     seen = outside_seen.get()
-    asked = (turn.get("source") == "chat" and not turn.get("unattended")) or bool(turn.get("owner_asked"))
+    asked = (turn.get("source") == "chat" and not turn.get("unattended") and not turn.get("kelo_words")) or bool(turn.get("owner_asked"))
     return asked and not (seen and seen[0])
 
 
@@ -251,14 +276,14 @@ def connect_tools(store: Store, home: Home | None = None, fetcher: Fetcher = fet
         try:
             name, hosts, placement, endpoint, check = registration(args)
         except NetGuardError as e:
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
         label = str(args.get("label") or name).strip()[:80] or name
         reason = str(args.get("reason") or "").strip()[:300]
         old = store.credential(name)
         try:
             store.save_credential(name, label, hosts, placement, endpoint)
         except VaultError as e:
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
         store.add_vault_log(name, "requested", f"service key for {', '.join(hosts)}")
         if old and old["secret"] and store.credential(name)["secret"]:
             return f"{name} is already connected with these hosts and placement. Use it directly."
@@ -325,26 +350,26 @@ def connect_tools(store: Store, home: Home | None = None, fetcher: Fetcher = fet
         ref = str(args.get("ref", "")).strip()
         item = found.get(ref) if found else None
         if item is None:
-            return Ours(f"error: no hidden secret {ref or '(no ref)'} in this conversation turn (it may have expired, one hour at most); "
+            return OursError(f"error: no hidden secret {ref or '(no ref)'} in this conversation turn (it may have expired, one hour at most); "
                         "nothing was saved. Read the page again, or ask the user to add the key with add_service_key.")
         if item.kind not in found_secrets.SAVEABLE:
-            return Ours(f"error: {ref} is a {item.kind}; it cannot be saved as a service key. Nothing was saved.")
+            return OursError(f"error: {ref} is a {item.kind}; it cannot be saved as a service key. Nothing was saved.")
         args = found_args(args)
         try:
             name, hosts, placement, endpoint, _ = registration(args)
             secret = clean_secret(item.value)
         except (NetGuardError, ValueError) as e:
-            return Ours(f"error: {e}")
+            return OursError(f"error: {e}")
         if store.vault_locked():
-            return Ours("error: the user has locked the keychain; nothing was saved. Tell them they can unlock it in the app.")
+            return OursError("error: the user has locked the keychain; nothing was saved. Tell them they can unlock it in the app.")
         label = str(args.get("label") or name).strip()[:80] or name
         old = store.credential(name)
         try:
             store.save_credential(name, label, hosts, placement, endpoint)
             if not store.set_credential_secret(name, secret):
-                return Ours("error: the key could not be saved.")
+                return OursError("error: the key could not be saved.")
         except (VaultError, Locked) as e:
-            return Ours(f"error: {e}" if isinstance(e, VaultError) else "error: the keychain is locked until a phone unlocks it; nothing was saved.")
+            return OursError(f"error: {e}" if isinstance(e, VaultError) else "error: the keychain is locked until a phone unlocks it; nothing was saved.")
         store.add_vault_log(name, "replaced" if old and old["secret"] else "saved", f"service key found on a page, for {', '.join(hosts)}")
         spawn_sync(store, keyring)
         found.forget(ref)
@@ -390,19 +415,20 @@ def connect_tools(store: Store, home: Home | None = None, fetcher: Fetcher = fet
                 content = json.dumps(body, ensure_ascii=False).encode()
             reply = await request(cred, method, str(args.get("url", "")), args.get("headers"), content, name=str(args.get("name", "")), tool=tool)
         except NetGuardError as e:
-            return Ours(f"error: {e}")
+            return OursError(f"error: {e}")
         ctype = reply.headers.get("content-type", "")
         hint = record_http(store, cred["name"], reply.status, "connector_get" if method == "GET" else "connector_send",
                            write=method not in ("GET", "HEAD"))
         # the service's answer is fenced as external data; the status line, the cut note and the hint are ours
-        return (f"HTTP {reply.status}{f' · {ctype}' if ctype else ''}\n" + data(_text(reply.body, cred['secret']))
+        start = _start_of(args) if method == "GET" else 0
+        return (f"HTTP {reply.status}{f' · {ctype}' if ctype else ''}\n" + data(_text(reply.body, cred['secret'])[start:])
                 + ("\n[response was cut at the size limit]" if reply.truncated else "") + hint)
 
     async def connector_download(args: dict[str, Any]) -> str:
         if refused := never("GET", args):
             return refused
         if library is None:
-            return Ours("error: this server has no library to save into")
+            return OursError("error: this server has no library to save into")
         try:
             where = urlsplit(str(args.get("url", "")))
             cred = await ready(str(args.get("name", "")), "connector_download", f"GET {where.hostname or ''}{where.path}")
@@ -410,18 +436,18 @@ def connect_tools(store: Store, home: Home | None = None, fetcher: Fetcher = fet
                                   tool="connector_download", max_body=MAX_DOWNLOAD)
             hint = record_http(store, cred["name"], reply.status, "connector_download")
             if reply.status != 200:
-                return Ours(f"error: the service answered HTTP {reply.status}; nothing was saved.{hint}")
+                return OursError(f"error: the service answered HTTP {reply.status}; nothing was saved.{hint}")
             if reply.truncated:
-                return Ours(f"error: the file is larger than {MAX_DOWNLOAD // 1024**2} MB; nothing was saved.")
+                return OursError(f"error: the file is larger than {MAX_DOWNLOAD // 1024**2} MB; nothing was saved.")
             ctype = reply.headers.get("content-type", "").split(";")[0].strip().lower()
             name = str(args.get("save_as") or "").strip() or Path(urlsplit(str(args.get("url", ""))).path).name or "download"
             if "." not in name and (ext := mimetypes.guess_extension(ctype or "")):
                 name += ext
             if blocked_name(name) or looks_executable(reply.body[:16]):
-                return Ours("error: programs and scripts are not kept in the library; nothing was saved.")
+                return OursError("error: programs and scripts are not kept in the library; nothing was saved.")
             saved = library.save(name, reply.body, origin=cred["name"])   # the connector it came from (connector_data.py)
         except (NetGuardError, VaultError, LibraryFileError, HomeError) as e:
-            return Ours(f"error: {e}")
+            return OursError(f"error: {e}")
         return Ours(f"Saved to the user's library as files/{saved} ({len(reply.body)} bytes{f', {ctype}' if ctype else ''}). Show or share it "
                     "with the library's file tools; do not paste its content.")
 
@@ -431,7 +457,7 @@ def connect_tools(store: Store, home: Home | None = None, fetcher: Fetcher = fet
     async def connector_send(args: dict[str, Any]) -> str:
         method = str(args.get("method", "POST")).upper()
         if method not in ("POST", "PUT", "PATCH", "DELETE"):
-            return Ours("error: method must be POST, PUT, PATCH or DELETE (use connector_get to read)")
+            return OursError("error: method must be POST, PUT, PATCH or DELETE (use connector_get to read)")
         return await send(method, args)
 
     async def mcp(args: dict[str, Any], method: str, params: dict[str, Any]) -> str:
@@ -444,13 +470,12 @@ def connect_tools(store: Store, home: Home | None = None, fetcher: Fetcher = fet
         except (NetGuardError, McpError) as e:
             code = re.search(r"HTTP (\d{3})", str(e))
             hint = record_http(store, cred["name"], int(code.group(1)), "mcp") if code else ""
-            return "error: " + data(e) + hint   # the server's error text may quote its own words: fenced
+            return ToolError("error: " + data(e) + hint)   # the server's error text may quote its own words: fenced
         store.set_credential_result(cred["name"], "ok", "MCP answered")
         if method == "tools/list":   # the server's own words on each tool (read-only, destructive) decide what a call of it counts as
             from .. import effects
             effects.remember_mcp_tools(cred["name"], result.get("tools"))
-        out = _text(json.dumps(result, ensure_ascii=False).encode(), cred["secret"])
-        return ("(the tool reported an error)\n" if result.get("isError") else "") + data(out)
+        return mcp_answer(json.dumps(result, ensure_ascii=False), error=bool(result.get("isError")), secret=cred["secret"], home=home)
 
     async def mcp_list_tools(args: dict[str, Any]) -> str:
         cursor = args.get("cursor")
@@ -459,7 +484,7 @@ def connect_tools(store: Store, home: Home | None = None, fetcher: Fetcher = fet
     async def mcp_call_tool(args: dict[str, Any]) -> str:
         tool, arguments = str(args.get("tool", "")), args.get("arguments") or {}
         if not tool or not isinstance(arguments, dict):
-            return Ours("error: tool (name) and arguments (object) are required; inspect the schema with mcp_list_tools first")
+            return OursError("error: tool (name) and arguments (object) are required; inspect the schema with mcp_list_tools first")
         return await mcp(args, "tools/call", {"name": tool, "arguments": arguments})
 
     name_prop = {"type": "string", "description": "the connection name"}
@@ -514,8 +539,11 @@ def connect_tools(store: Store, home: Home | None = None, fetcher: Fetcher = fet
         Tool("connector_get", "Read from a connected service (GET; the server adds the key). For an app on the user's own network "
              "give url as a path such as /api/states.",
              {"type": "object", "properties": {"name": name_prop, "url": url_prop,
-                                                           "headers": {"type": "object"}}, "required": ["name", "url"]},
-             connector_get, untrusted=True, source="connector", read_only=True, own_data=own_device, trail="connector", fetches=True),
+                                                           "headers": {"type": "object"},
+                                                           "start": {"type": "integer", "description": "read on from this character"}},
+                                                           "required": ["name", "url"]},
+             connector_get, untrusted=True, source="connector", read_only=True, own_data=own_device, trail="connector", fetches=True,
+             more_hint=lambda args, shown: f"call connector_get again with start={_start_of(args) + shown} for more"),
         Tool("connector_download", "Save a picture or file from a connected service (GET) into the user's library, for example a camera "
              "snapshot, a photo or a PDF. Then show or share it with the library's file tools.",
              {"type": "object", "properties": {"name": name_prop, "url": url_prop, "save_as": {"type": "string", "description": "file name"},

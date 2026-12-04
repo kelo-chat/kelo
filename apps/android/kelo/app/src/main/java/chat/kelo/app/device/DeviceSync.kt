@@ -27,9 +27,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.time.ZoneId
 
@@ -140,18 +147,21 @@ object DeviceSync {
                 days.size
             }
             DeviceFeature.DIALER -> {
-                api.put<JsonElement>(f.path!!, buildJsonObject { put("device_name", device.take(40)) })
+                api.put<JsonElement>(f.path!!, buildJsonObject { put("device_name", device) })
                 0
             }
             DeviceFeature.NOTIFICATIONS -> {
-                val batch = NoteBuffer.take()
-                try {
+                NoteBuffer.init(app)
+                var count = prefs.lastCount(f)
+                while (true) {
+                    val batch = NoteBuffer.next()
+                    if (batch.isEmpty()) break
+                    // a batch leaves the buffer only once the server has it: a failed send keeps every note for the next run
                     val r = api.post<JsonObject>(f.path!!, DeviceRules.notesBody(batch, device))
-                    (r["count"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() ?: prefs.lastCount(f)
-                } catch (e: Exception) {
-                    NoteBuffer.putBack(batch)
-                    throw e
+                    NoteBuffer.sent(batch)
+                    count = (r["count"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() ?: count
                 }
+                count
             }
             DeviceFeature.CALENDAR -> 0
         }
@@ -238,12 +248,70 @@ object DeviceSync {
     }
 }
 
-/** Notifications waiting to be sent, in memory only (lost if the phone kills the process before the next send; at most 500). */
+/** Notifications waiting to be sent, persisted so nothing is lost if the process is killed; sent in batches of [BATCH_SIZE]. */
 object NoteBuffer {
+    interface Store {
+        fun read(): String
+        fun write(raw: String)
+    }
+
+    private const val BATCH_SIZE = 300   // OPEN: no source yet (batch size; every note is sent)
     private val items = ArrayDeque<SeenNote>()
-    @Synchronized fun add(n: SeenNote) { items.addLast(n); while (items.size > 500) items.removeFirst() }
-    @Synchronized fun take(): List<SeenNote> { val out = items.take(300); repeat(out.size) { items.removeFirst() }; return out }
-    @Synchronized fun putBack(list: List<SeenNote>) { list.asReversed().forEach { items.addFirst(it) }; while (items.size > 500) items.removeLast() }
-    @Synchronized fun clear() = items.clear()
+    private var store: Store? = null
+
+    @Synchronized fun init(context: Context) {
+        if (store != null) return
+        val prefs = context.applicationContext.getSharedPreferences("kelo.note_buffer", Context.MODE_PRIVATE)
+        useStore(object : Store {
+            override fun read(): String = prefs.getString("items", "").orEmpty()
+            override fun write(raw: String) { prefs.edit().putString("items", raw).apply() }
+        })
+    }
+
+    @Synchronized fun useStore(s: Store) {
+        store = s
+        items.clear()
+        val raw = s.read()
+        if (raw.isNotEmpty()) {
+            runCatching { Json.parseToJsonElement(raw).jsonArray }.getOrNull()?.forEach { el ->
+                val o = el.jsonObject
+                items.addLast(
+                    SeenNote(
+                        packageName = o["package"]?.jsonPrimitive?.content.orEmpty(),
+                        app = o["app"]?.jsonPrimitive?.content.orEmpty(),
+                        title = o["title"]?.jsonPrimitive?.content.orEmpty(),
+                        text = o["text"]?.jsonPrimitive?.content.orEmpty(),
+                        postedAt = o["at"]?.jsonPrimitive?.longOrNull ?: 0L,
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun save() {
+        val s = store ?: return
+        val arr = buildJsonArray {
+            items.forEach { n ->
+                add(buildJsonObject {
+                    put("package", n.packageName)
+                    put("app", n.app)
+                    put("title", n.title)
+                    put("text", n.text)
+                    put("at", n.postedAt)
+                })
+            }
+        }
+        s.write(arr.toString())
+    }
+
+    @Synchronized fun add(n: SeenNote) { items.addLast(n); save() }
+    /** The oldest notes to send next (at most [BATCH_SIZE]). Nothing is removed: [sent] drops them once the server has them. */
+    @Synchronized fun next(): List<SeenNote> = items.take(BATCH_SIZE)
+
+    /** Drops the notes of a batch [next] gave, after the server took it (by identity, so a note added meanwhile stays). */
+    @Synchronized fun sent(batch: List<SeenNote>) {
+        if (batch.isNotEmpty()) { items.removeAll { n -> batch.any { it === n } }; save() }
+    }
+    @Synchronized fun clear() { items.clear(); save() }
     @Synchronized fun size(): Int = items.size
 }

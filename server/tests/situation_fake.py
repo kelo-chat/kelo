@@ -50,6 +50,10 @@ class FakeAgent:
     def __init__(self) -> None:
         self.scripts: dict[str, Any] = {}
         self.calls: list[dict[str, Any]] = []
+        self.stops: dict[str, str] = {}   # scope -> how its turn was stopped (the server's step_limit event, told to the pass)
+
+    def stop_of(self, scope: str) -> str:
+        return self.stops.pop(scope, "")
 
     def on(self, scope: str, fn: Any) -> None:
         self.scripts[scope] = fn
@@ -129,7 +133,7 @@ class Rig:
 
         self.p = Proactive(self.store, self.home, stream_fn=judge, model=lambda: ("p", "m"), deliver=deliver, mail=mail_box, calendar=calendar,
                            clock=self.clock)
-        self.sit = SituationResearch(self.p, run_turn=self.agent.run_turn, tools=app_tools)
+        self.sit = SituationResearch(self.p, run_turn=self.agent.run_turn, tools=app_tools, stopped=self.agent.stop_of)
         self.p.update(enabled=True)
         self.say("user", "안녕", self.clock.t - 3 * 86400)   # the owner has written here once (nothing proactive runs before that)
 

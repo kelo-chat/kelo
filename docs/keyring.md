@@ -74,7 +74,9 @@ The server sends the provider or connector request to `http://keyring:9500/fwd/<
   403 `{"code": "not_allowed"}`;
 - resolves the host and refuses private, loopback, link-local, CGNAT and metadata addresses, unless the entry is `local` (a custom
   endpoint on the owner's network). It connects to the checked address. Copy the server's netguard rules; the module is in the same
-  image;
+  image. A host whose name does not resolve: 502 `{"code": "name_unresolved"}` (an outage the server waits out, not a refusal); a
+  non-public address: 403 `{"code": "address_refused"}`. Every refusal of this route is logged as one line with the entry name, the host
+  and the code (never the secret, the path, the query or a header);
 - builds the URL `upstream + "/" + path + ("?" + query if query)`;
 - copies the request headers except hop-by-hop headers, `host`, `content-length` and `x-keyring-*`;
 - replaces the literal `KELO_KEYRING_SECRET`:

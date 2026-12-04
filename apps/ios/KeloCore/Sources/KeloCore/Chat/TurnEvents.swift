@@ -144,6 +144,9 @@ public enum TurnEvent: Equatable, Sendable {
         public var issuedAt: Int64 = 0
         /// The server checks this phone's signature for an Allow (approval_sign.is_payment).
         public var signable: Bool = false
+        /// 2 when the card offers the signature over the card hash; `cardHash` is then that hash (made from the raw card; "" otherwise).
+        public var sigV: Int = 1
+        public var cardHash: String = ""
         /// The data trail's question: which kind of data would go to which recipient (titles only); empty for other cards.
         public var offers: [TrailOffer] = []
         /// `order_preapprove`: the order approved in advance (what, the all-in cap, until when); nil for any other card.
@@ -162,7 +165,9 @@ public enum TurnEvent: Equatable, Sendable {
                     grant: TaskGrantAsk? = nil, urgent: Bool = false, missed: String = "", items: [String] = [], pin: PinAsk? = nil,
                     check: CheckInfo? = nil, site: String = "", canRemember: Bool = false,
                     issuedAt: Int64 = 0, signable: Bool = false, offers: [TrailOffer] = [], preapproval: PreapprovalAsk? = nil,
-                    forgetPlan: String = "", editable: EditableMessage? = nil, mail: MailDesign? = nil) {
+                    forgetPlan: String = "", editable: EditableMessage? = nil, mail: MailDesign? = nil,
+                    sigV: Int = 1, cardHash: String = "") {
+            self.sigV = sigV; self.cardHash = cardHash
             self.issuedAt = issuedAt; self.signable = signable; self.offers = offers
             self.preapproval = preapproval; self.forgetPlan = forgetPlan; self.editable = editable; self.mail = mail
             self.approvalId = approvalId; self.name = name; self.detail = detail; self.label = label
@@ -310,7 +315,9 @@ public enum TurnEvent: Equatable, Sendable {
                 offers: TrailOffer.parseList(o["trail"]), preapproval: PreapprovalAsk.parse(o["preapproval"]),
                 forgetPlan: ApprovalRequest.forgetPlanId(name: o.str("name"), arguments: obj("arguments")),
                 // a payment never has a fixable message (the server sends none)
-                editable: o["payment"]?.objectValue == nil ? EditableMessage.parse(o["editable"]) : nil, mail: MailDesign.parse(o["mail"])))
+                editable: o["payment"]?.objectValue == nil ? EditableMessage.parse(o["editable"]) : nil, mail: MailDesign.parse(o["mail"]),
+                sigV: ApprovalSignRules.isPayment(e) ? ApprovalSignRules.sigVersion(e) : 1,
+                cardHash: ApprovalSignRules.isPayment(e) && ApprovalSignRules.sigVersion(e) == 2 ? ApprovalSignRules.cardHash(e) : ""))
         case "payment_step":
             guard let step = PaymentStep.parse(e) else { return .unknown("payment_step") }
             return .paymentStep(step)
@@ -494,9 +501,16 @@ public struct ApprovalLine: Equatable, Sendable {
 
     public init(label: String, value: String, full: Bool = false) { self.label = label; self.value = value; self.full = full }
 
-    /// Drawn as a block (label above, the whole text below, scrolling past 8 lines): a `full` value, a long one or one with line
+    /// The value as it is drawn: every character there, blank-line runs and invisible characters shown as marks (ApprovalText).
+
+    /// Drawn as a block (label above, the whole text below): a `full` value, a long one or one with line
     /// breaks. A schedule's Task line is the whole task, so it must not be clipped (server schedules.py, audit F6).
-    public var block: Bool { full || value.count > ApprovalLine.blockChars || value.contains("\n") }
+    public var block: Bool { full || value.count > ApprovalLine.blockChars || value.contains("\n") || ApprovalLine.longestToken(value) > ApprovalLine.rowMax }
+
+    /// The length of the longest run of non-space characters. A value with a token longer than a row fits is drawn in the block, whole.
+    public static func longestToken(_ text: String) -> Int { text.split(whereSeparator: { $0.isWhitespace }).map(\.count).max() ?? 0 }
+    /// A layout threshold only (bookkeeping: nothing is cut, a longer token is drawn as a block in the card itself); the same number as Kotlin's TokenText.ROW_MAX.
+    public static let rowMax = 32
 
     /// Only string fields count; a pair without a value is left out. Every other pair the server sends is kept (no cut).
     public static func parseList(_ e: JSON?) -> [ApprovalLine] {

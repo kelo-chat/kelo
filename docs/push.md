@@ -10,8 +10,8 @@ A push carries **ids only**. It never carries a title, body or any words the ass
 {"type": "task_done", "id": "42", "task_id": "17"}
 ```
 
-`type` is one of `task_done`, `task_failed`, `approval_waiting`, `payment_auto`, `schedule_disabled`, `schedule_paused`,
-`watch_fired`, `watch_disabled` or `proactive`. The other keys are
+`type` is the notification's type: every type the server makes is in `push.NOTE_TYPES` (a few go as a type older brokers know,
+`WIRE_TYPES`); `tests/test_push_types.py` reads them from the source, so a new type that the push refuses fails the tests. The other keys are
 `approval_id` and `schedule_id`, sent only when they apply. Every value is a string. When the app wakes up, it asks its own
 server `GET /api/notifications` for the details and shows them. The broker learns only that something happened on some copy,
 never what it was.
@@ -29,6 +29,15 @@ A copy sends a push for each notification nobody saw arrive:
 - `watch_fired`: a watcher's condition held; the agent's short message follows in the chat.
 - `watch_disabled`: a watcher kept failing and switched itself off.
 - `proactive`: a message the agent sent without being asked (only when the user turned proactive messages on).
+- `purchase_mismatch`: a payment differs from what was approved (urgent). `purchase_unchecked`: a receipt could not be compared with
+  the approval (the amount was within it). `purchase_popup`: a native pop-up of a payment's press was refused (it asked for something other than the approved order) or accepted without a verdict; the text says what it said.
+- `security`: a security warning (for example a chat turn tried to send the private marker out).
+- `task_waiting`: a task waits for the AI model.
+- `hold_idle`: a held screen was left untouched.
+- `browser_check`: a site needs a person to check it.
+- `channel_conflict`, `channel_pairing`, `channel_stopped`: a messenger is blocked, waits for pairing or stopped.
+- `follow_changed`: a follow-through changed and was told without a chat.
+- `operator_report` (the operator's copy only): a report another copy sent.
 
 - `settled`: a waiting item (an approval, sign-in, location or payment card, by its approval id) was answered on any device, ran out
   or was cancelled. It is sent once per item, batched when several settle together, and carries ids only: `{"type": "settled",
@@ -38,6 +47,15 @@ A copy sends a push for each notification nobody saw arrive:
   (the item ids they still show) when they check or open, and take down the ones that answer back.
 
 Each push goes to every phone paired with that copy that registered a token. A device removed from the app gets no more pushes.
+
+## Waiting wake-ups (push_queue)
+
+A wake-up that a phone has not accepted waits in the `push_queue` table until every phone it is for has accepted it, or the platform
+asked to be tried later. Each try waits as the platform rules say (the service's `Retry-After`, else the back-off). When the last try
+reached no outside service at all (the name did not resolve, no connection, no answer), the row is marked `unreached`, and the first
+successful outbound call that Kelo makes (a 2xx from a public host, or a model's answer; not an address the owner typed for a local
+model or a custom endpoint) sends it at once, once. A `Retry-After`, a rate limit, `UNAVAILABLE` or `INTERNAL` keeps its wait: those
+are the service's own answers. Only the phones that have not accepted are tried again, so no phone gets the same wake-up twice.
 
 ## Corrections of earlier answers
 

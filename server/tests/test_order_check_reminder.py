@@ -210,3 +210,24 @@ async def test_a_due_check_reaches_the_chat_as_a_hidden_reminder():
         assert "Example Shop" in hidden()[0]
         assert any(RECHECK_MARK in str(m.get("content")) for m in fn.seen[0].messages)    # the main agent was given it
         assert RECHECK_MARK not in (await c.get("/api/messages")).text                     # never shown as the owner's words
+
+
+async def test_a_press_cut_by_a_restart_is_unknown_and_the_check_tells_exactly_once():
+    """A crash DURING the press (the row is reserved, never pressed): the next start marks it unknown (AttemptJournal.cut_open, run at boot) and
+    the later check reminds once; a second restart changes nothing. (A crash AFTER the press leaves a `pressed` row: cut_open reads only
+    `reserved` rows, so a restart check for it lives in tests/test_pay_crash_after_press.py.)"""
+    ledger, told = PayLedger(Store(":memory:"), Clock()), []
+    terms, _ = terms_from_args(ORDER, "https://shop.example.com")
+    tab, task = "task:wjob1", "7"
+    tid = ledger.add_terms(tab, task, terms, "ready", ledger.clock())
+    pid = ledger.add_approval(terms, tid, tab, task, "card", None, False, ledger.clock() + 1200)
+    aid = ledger.attempts.reserve(ledger.approval(pid), tab, task)   # the server stops here
+    boot = ledger.clock() + 5
+    ledger.clock.now = boot
+    assert ledger.attempts.cut_open(boot) == 1 and ledger.attempts.get(aid)["state"] == "unknown"
+    assert ledger.attempts.cut_open(boot + 1) == 0                   # a second restart finds nothing to cut
+    c = checks(ledger, told)
+    assert await c.tick() == 0 and told == []
+    ledger.clock.now += FIRST_CHECK_SECONDS + 1
+    assert await c.tick() == 1 and len(told) == 1
+    assert await c.tick() == 0 and len(told) == 1                    # exactly once

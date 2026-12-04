@@ -146,7 +146,7 @@ class LiveMessagesTest {
         assertNull(ClipboardRules.pasteText(null))
         assertNull(ClipboardRules.pasteText(""))
         assertEquals("  hi \n", ClipboardRules.pasteText("  hi \n"))    // typed as it is (a space or a newline may matter)
-        assertEquals(LiveMessages.MAX_TEXT, ClipboardRules.pasteText("x".repeat(LiveMessages.MAX_TEXT + 500))!!.length)
+        assertEquals(LiveMessages.MAX_TEXT + 500, ClipboardRules.pasteText("x".repeat(LiveMessages.MAX_TEXT + 500))!!.length)   // whole; typed in pieces
     }
 
     @Test fun `server messages are sorted by type`() {

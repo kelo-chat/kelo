@@ -14,17 +14,20 @@ from dataclasses import dataclass, field
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from .compaction import NEXT_TURN_MARGIN, request_tokens
 from .providers import cli_remote
 from .providers.cli_remote import SidecarUnreachable
-from . import approval_edit
+from . import approval_edit, approval_sign
 from .effects import ALWAYS_ASKS
-from .activity import host_of, is_short_reply, rule_kind, task_title
-from .run_asks import RunAsks, purpose_body, purpose_lines, said_key
+from .activity import NOTE_TITLE_CHARS, TASK_TITLE_CHARS, host_of, is_short_reply, rule_kind, task_title, told
+from .asking_runs import Carried
+from .run_asks import RunAsks, TreeAllows, purpose_body, purpose_lines, said_key
 from .chat_views import view_wanted
 from .injection_watch import current as injection_watch_var
 from .privacy_guard import URL_TOOLS
 from .tools.browser import CHAT_CONTROL_WAIT_SECONDS, hold_patience
 from .reply_paths import ReplyPaths
+from .agent.loop import Unshown
 from .job_items import step_words
 from .reply_text import BOOKKEEPING, ReplyText
 from .scheduled_runs import PROMISE_ROUND_NOTE, PROMISE_WAIT_S, RunEvidence, promise_check_needed
@@ -139,7 +142,9 @@ class Turn:
         self.goal_ids: set[int] = set()    # the goals it works on (goals.py "working": the app shows them as being worked on)
         self.goal_origin: set[int] = set() # the goals it was started for (a kickoff / resume): deleting one of them stops it
         self.reaction_msg = 0              # the owner's message it answers: 👀 now, its emoji when the work is over (reactions.py)
+        self.carried: Any = None           # a tapped turn: the outside state its question's run had (asking_runs.Carried); None = not a tap
         self.owner_message = 0             # the owner's own message (author owner, owner_messages.py) this turn answers; 0 = none
+        self.owner_tap = False             # the message it answers was sent by the owner's tap (author tapped, owner_messages.py): his own act
         self.reaction_choice = ""          # the emoji the model chose with `react`
         self.asked = False                 # it ended on a question to the user (quick_replies, await_reply)
         self.evidence = RunEvidence()      # what its tool calls did (scheduled_runs.py): the closing phase and the promise rule read it
@@ -273,6 +278,49 @@ class TurnRegistry:
                 self.cancel(t)
 
 
+
+def payment_notices(ledger: Any, task_id: int | None) -> list[Any]:
+    """The payments of a task that get one plain line at its end: the ones whose receipt was never checked (oldest first), then the ones a
+    site asked to confirm a third time that were not pressed (they are told even when a later check has begun on them). A payment whose receipt
+    was checked (state closed) is never told as unconfirmed: the run's evidence says the order was placed."""
+    unchecked = ledger.unchecked(task_id)
+    seen = {id(p) for p in unchecked}
+    return unchecked + [p for p in ledger.of_task(task_id) if (p.asked_again or p.answered_more or p.pop_up or (p.unconfirmed and p.state != "closed")) and not p.warned and id(p) not in seen]
+
+
+def press_unconfirmed(paid: Any) -> str:
+    """The line that is true in every state of a payment pressed through checkout_submit whose order was not confirmed."""
+    from . import i18n
+    return i18n.t("Kelo pressed the pay button for {amount} at {site} and could not confirm that the order went through. Check the order on the site.", amount=paid.amount_text, site=paid.host)
+
+
+def payment_notice(paid: Any) -> str:
+    """The one plain line about a payment at the end of its task, by what is known: a third confirmation was asked and not pressed (the owner
+    checks the order), the pay press's confirmation step was left unanswered, or the receipt was not checked against the approval."""
+    from . import i18n
+    if paid.pop_up:   # a native pop-up of the press: refused (another question) or accepted without a verdict (the owner is told what it said)
+        said = paid.pop_up
+        if paid.pop_up_verdict == "internal_error":
+            return i18n.t("Kelo stopped a pop-up of the purchase of {amount} at {site} because of an internal error, and dismissed it: the purchase "
+                          "did not go through. The pop-up said: {said}. Check the order on the site.", amount=paid.amount_text, site=paid.host, said=said)
+        if paid.pop_up_verdict == "unjudged_answered":
+            return i18n.t("Kelo could not judge a pop-up the site showed while paying {amount} at {site}, and accepted it as the approved payment's "
+                          "confirmation. The pop-up said: {said}. Check the order on the site.", amount=paid.amount_text, site=paid.host, said=said)
+        if paid.pop_up_verdict == "unjudged_refused":
+            return i18n.t("Kelo could not judge a pop-up the site showed while paying {amount} at {site}, so it did not accept it. The pop-up said: {said}. "
+                          "Nothing was accepted for it: check the order on the site, or buy it by hand.", amount=paid.amount_text, site=paid.host, said=said)
+        return i18n.t("Kelo refused a pop-up the site showed while paying {amount} at {site}: it did not confirm the approved order. The pop-up said: "
+                      "{said}. Check the order on the site.", amount=paid.amount_text, site=paid.host, said=said)
+    if paid.answered_more and not paid.asked_again:   # a second confirmation of the same order was answered: it is told even when checked
+        return i18n.t("Kelo pressed the pay button for {amount} at {site} and answered the site's second confirmation of the same order. "
+                      "Check the order on the site.", amount=paid.amount_text, site=paid.host)
+    if paid.asked_again:   # a third confirmation was asked after two were answered, and was not pressed (confirm_step.ANSWER_LIMIT)
+        return i18n.t("Kelo pressed the pay button for {amount} at {site} and answered the site's confirmations, then the site asked to confirm a third time. Nothing more was pressed; check the order on the site.", amount=paid.amount_text, site=paid.host)
+    if paid.unconfirmed or getattr(paid, "review_id", ""):   # pressed through checkout_submit and not confirmed: the press may have charged or not (a step after it left open, or the receipt not seen), so the line says only what is known
+        return press_unconfirmed(paid)
+    return i18n.t("Kelo did not check the order after paying {amount} at {site}; please look at the order yourself.", amount=paid.amount_text, site=paid.host)
+
+
 def event_detail(e: BaseException, limit: int, provider: str = "") -> str:
     """The `detail` of a chat event, which is also the task's `error` (GET /api/tasks/{id}, the "Failed: ..." result line): the
     exception's class and text, except on Claude / Antigravity (`provider`, cli_remote.is_cli; or the error says it is one). What
@@ -377,7 +425,7 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
         text = req.detail or readable_args(req.arguments)
         if req.why and text.startswith(req.why):
             text = text[len(req.why):].lstrip("\n")
-        return text[:300]
+        return text                     # whole: a card shows what it asks to allow (its lines are whole too)
     rule_kind = S.rule_kind
     run_agent = S.run_agent
     sched_zone = S.sched_zone
@@ -417,6 +465,8 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
     pending_replies = ctx.pending_replies
     pending_comparisons = ctx.pending_comparisons
     comparisons = ctx.comparisons
+    pending_trips = ctx.pending_trips
+    trip_cards = ctx.trip_cards
     persona = ctx.persona
     pin_deliveries = ctx.pin_deliveries
     provider_key = ctx.provider_key
@@ -442,8 +492,10 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
     permission_gate = getattr(ctx, "permission_gate", None)   # the owner's per-connector limits and the privacy guard (permissions.py)
     done_once = getattr(ctx, "done_once", None)   # a step that sends, changes or deletes is done once (done_once.py)
     watch = getattr(ctx, "injection_watch", None)   # notices instructions aimed at the assistant in outside text (injection_watch.py)
+    asking_runs = getattr(ctx, "asking_runs", None)   # what a question hands to its tap (asking_runs.py)
     turns = ctx.turns
     window_for = ctx.window_for
+    tools_tokens = ctx.tools_tokens   # the tool definitions a request carries (server.py)
     workers = ctx.workers
     chat_views = getattr(ctx, "chat_views", None)   # the browser tabs and the phone the chat shows (chat_views.py)
     sweep()
@@ -462,9 +514,9 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
         earlier = [e for e in earlier if e.strip() != last_user.strip()]
         title = task_title(last_user, earlier)
         earlier_request = next((e for e in earlier if not is_short_reply(e)), "")
-    turn.title = (title or title_from(last_user if isinstance(last_user, str) else ""))[:80]
-    turn.why = " ".join(why.split())[:200]
-    turn.reason = " ".join(reason.split())[:200]
+    turn.title = told(title or title_from(last_user if isinstance(last_user, str) else ""), TASK_TITLE_CHARS)
+    turn.why = " ".join(why.split())   # the approval card shows it whole
+    turn.reason = " ".join(reason.split())
     # the user's own words for this turn (an order the agent starts without begin_order is read from them: tools/order.py); an offer's
     # run has none: its request is the agent's own wording, and the owner only tapped the card (offers.py)
     turn.request = "" if source == "offer" else (last_user if isinstance(last_user, str) else " ".join(
@@ -514,15 +566,21 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
             turn.status_text = item.get("status") or turn.status_text
         elif kind == "tool_result" and str(item.get("name", "")).startswith("browser_"):
             tab_failed[turn.owner] = bool(item.get("is_error"))
+        elif kind == "payment_auto" and item.get("state") == "approved":
+            pass   # a pre-approved purchase is told once, at its outcome (Bought on evidence, or the unconfirmed line), never at the approval
         elif kind == "payment_auto":
             pay = item.get("payment") or {}
             followed = not turn.unattended and time.monotonic() - turn.touched < WATCHED_SECONDS
             sg = item.get("schedule_grant") or {}
-            title = (i18n.t("Bought: {summary}, {amount}, via {via}", summary=str(pay.get("summary", ""))[:60],
-                            amount=pay.get("amount_text", ""), via=sg.get("via", "")) if sg else
-                     i18n.t("Paid automatically: {amount}", amount=pay.get('amount_text', '')))
+            if item.get("state") == "bought":   # the run's evidence says the order is placed (purchase_result)
+                title = i18n.t("Bought: {summary}, {amount}, via {via}", summary=str(pay.get("summary", ""))[:60],
+                               amount=pay.get("amount_text", ""), via=str(pay.get("pay_with") or ""))
+            else:
+                title = (i18n.t("Bought: {summary}, {amount}, via {via}", summary=str(pay.get("summary", ""))[:60],
+                                amount=pay.get("amount_text", ""), via=sg.get("via", "")) if sg else
+                         i18n.t("Paid automatically: {amount}", amount=pay.get('amount_text', '')))
             activity.notify("payment_auto", title,
-                            f"{pay.get('site', '')} · {pay.get('summary', '')}"[:400], task_id=turn.task_id,
+                            f"{pay.get('site', '')} · {pay.get('summary', '')}", task_id=turn.task_id,
                             payment_id=pay.get("id"), push=not followed)
         elif kind == "replies" or (kind == "followup" and item.get("kind") == "reply"):
             turn.asked = True   # a question back to the user: the message's work is not over yet
@@ -534,15 +592,22 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
     repeats = RepeatGuard()   # text the model says again after a tool call is not passed on twice (repeats.py)
     # the model's working folder (a provider sandbox path) in the reply's text becomes Kelo's own file name (reply_paths.py)
     reply_paths = ReplyPaths(getattr(ctx, "home_relativize", None))
+    # what the model pass had taken in and not yet passed on when the reply stopped (the masker's held word): said under its stop rule
+    unshown = Unshown()
 
-    def job_parent() -> str:
-        """The source of the run that handed this job its work (workers.parent_source: "chat", "schedule:<id>", ...); "" for a reply
-        that is no job, or when the job's row cannot be read."""
+    def job_facts() -> tuple[str, bool, bool]:
+        """What was recorded about the run that handed this job its work, when the job started: its source (workers.parent_source:
+        "chat", "schedule:<id>", ...), whether its words were Kelo's (kelo_words), whether the owner's tap started it (owner_tap).
+        "", False, False for a reply that is no job, or when the job's row cannot be read."""
         try:
-            return str((workers._row(turn.worker_id) or {}).get("parent_source") or "") if turn.worker_id else ""
+            row = (workers._row(turn.worker_id) or {}) if turn.worker_id else {}
+            return str(row.get("parent_source") or ""), bool(row.get("parent_kelo_words")), bool(row.get("parent_owner_tap"))
         except Exception:  # noqa: BLE001 - read as no parent: the rules that use it take a job as its own run
             log.exception("could not read the parent of job %s", turn.worker_id)
-            return ""
+            return "", False, False
+
+    def job_parent() -> str:
+        return job_facts()[0]
 
     def show_view(item: dict[str, Any]) -> None:
         """A browser or phone card of a chat reply (or of a job a chat asked for) makes its view: it stays in the chat until closed."""
@@ -620,8 +685,8 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
             if not followed:
                 name = applied[0][0].get("task_name") or turn.title
                 items = "; ".join(dict.fromkeys(w for _, w in applied if w))
-                activity.notify("task_done", i18n.t(PROGRESS_TITLE, count=count or len(applied))[:120],
-                                (f"{name} · {items}" if name else items)[:400], task_id=turn.task_id)
+                activity.notify("task_done", i18n.t(PROGRESS_TITLE, count=count or len(applied)),
+                                (f"{name} · {items}" if name else items), task_id=turn.task_id)
             return
 
         is_background = turn.unattended or bool(turn.worker_id)
@@ -645,18 +710,24 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
             if not is_background:
                 await put({"type": "text", "text": f"{line}<message_break/>"})
                 if time.monotonic() - turn.touched >= WATCHED_SECONDS:
-                    activity.notify("task_done", line[:120], turn.title[:400], task_id=turn.task_id)
+                    activity.notify("task_done", line, turn.title, task_id=turn.task_id)
             else:
-                activity.notify("task_done", line[:120], turn.title[:400], task_id=turn.task_id)
+                activity.notify("task_done", line, turn.title, task_id=turn.task_id)
         except Exception:  # noqa: BLE001 - a notification never breaks the reply
             log.exception("could not tell how far the run got")
 
     async def finish() -> None:
         if turn.done:
             return
+        held = unshown.take()   # a reply stopped in the middle of a step: the word the masker held, never a bare start of a key
+        if held:
+            await put({"type": "text", "text": held})
         tail = reply_paths.flush()   # a stopped reply still says what it had started to write (a held path)
-        if tail:
-            await put({"type": "text", "text": tail})
+        if tail:   # on to the repeat guard as put's other branch does: through reply_paths again it would be held a second time (a "[hidden]" looks like a link start)
+            for it in repeats.feed({"type": "text", "text": tail}):
+                await deliver(it)
+        for it in repeats.stop():    # and what the repeat guard held, unless it is an earlier run of the reply said again
+            await deliver(it)
         for approval_id in list(turn.approvals):   # deny anything still waiting for a person
             broker.discard(approval_id)
             deliveries.discard(approval_id)          # and forget any card sent for it
@@ -667,8 +738,8 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
                 followed = not turn.unattended and time.monotonic() - turn.touched < WATCHED_SECONDS
                 name = applied[0][0].get("task_name") or turn.title
                 items = "; ".join(dict.fromkeys(w for _, w in applied if w))
-                activity.notify("task_done", i18n.t(APPLIED_TITLE, count=len(applied))[:120],
-                                f"{name} · {items}"[:400] if name else items[:400], task_id=turn.task_id, push=not followed)
+                activity.notify("task_done", i18n.t(APPLIED_TITLE, count=len(applied)),
+                                f"{name} · {items}" if name else items, task_id=turn.task_id, push=not followed)
             except Exception:  # noqa: BLE001 - never break the end of a reply
                 log.exception("could not tell what was applied for")
             applied.clear()
@@ -694,12 +765,23 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
             log.info("a repeated reply text was left out (turn %s)", turn.id)
         if payment_ledger is not None:
             try:   # a payment of this task whose receipt was never checked against the approval: one plain line in the report
-                for paid in payment_ledger.unchecked(turn.task_id):
+                for paid in payment_notices(payment_ledger, turn.task_id):
                     paid.warned = True
-                    line = i18n.t("Kelo did not check the order after paying {amount} at {site}; please look at the order yourself.", amount=paid.amount_text, site=paid.host)
+                    try:   # the journal remembers it was told (a restart tells only what was not); one attempt row = one shared notice key
+                        told_ids = payment_ledger.on_told(paid)
+                    except Exception:  # noqa: BLE001 - the mark never stops the notice
+                        told_ids = []
+                    told_key = f"pay-told:{told_ids[0]}" if len(told_ids) == 1 else ""
+                    line = payment_notice(paid)
                     await deliver({"type": "text", "text": "\n\n" + line})
-                    if turn.quiet_end:   # no closing notice will carry it
-                        activity.notify("purchase_unchecked", line[:120], paid.summary, task_id=turn.task_id, urgent=True)
+                    if turn.quiet_end and paid.pop_up:   # a native pop-up of the press: its own type (purchase_popup), not a receipt warning
+                        activity.notify("purchase_popup", line, f"{paid.summary} · {paid.pop_up}", task_id=turn.task_id, urgent=True)   # the whole pop-up text rides in the body
+                        if paid.state != "closed":   # and the payment itself was never checked: the general warning as well
+                            activity.notify("purchase_unchecked", i18n.t("Check the order at {site}", site=paid.host),
+                                            press_unconfirmed(paid), task_id=turn.task_id, urgent=True, once_key=told_key)
+                    elif turn.quiet_end:   # no closing notice will carry it
+                        activity.notify("purchase_unchecked", i18n.t("Check the order at {site}", site=paid.host),
+                                        f"{line} · {paid.summary}" if paid.summary else line, task_id=turn.task_id, urgent=True, once_key=told_key)   # the whole line in the body
             except Exception:  # noqa: BLE001 - never break the end of a reply
                 log.exception("could not tell that a receipt was not checked")
         if done_once is not None and turn.unattended:
@@ -721,7 +803,10 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
             try:
                 row = store._all("SELECT MAX(id) AS m FROM messages WHERE role = 'assistant' AND id > ?", (turn.msg_floor,))[0]["m"]
                 if row:
-                    goal_book.attach_replies(int(row), asked[0], asked[1])
+                    # the owner's own message this reply answered goes with the buttons: a tap on them is Kelo's wording and carries
+                    # only that message's words (server.prepare_talk)
+                    asker = asking_runs.stamp(str(turn.task_id or turn.id)) if asking_runs is not None else None   # what this run had read: its tap inherits it
+                    goal_book.attach_replies(int(row), [{**q, "owner_msg": int(turn.owner_message or 0), **({"asker": asker} if asker else {})} for q in asked[0]], asked[1])
                     if turn.offer:   # the "Continue" button resumes this turn's task
                         activity.add_offer(int(row), turn.task_id, turn.offer, asked[0][0]["options"][0])
             except Exception:  # noqa: BLE001
@@ -737,16 +822,30 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
             try:
                 row = store._all("SELECT MAX(id) AS m FROM messages WHERE role = 'assistant' AND id > ?", (turn.msg_floor,))[0]["m"]
                 if row:
-                    comparisons.attach(int(row), card)
+                    asker = asking_runs.stamp(str(turn.task_id or turn.id)) if asking_runs is not None else None
+                    comparisons.attach(int(row), {**card, "owner_msg": int(turn.owner_message or 0), **({"asker": asker} if asker else {})})
             except Exception:  # noqa: BLE001
                 log.exception("the comparison card could not be attached")
+        if (trip := pending_trips.pop(turn.id, None)) is not None:   # the trip card under the message this reply ended with
+            try:
+                row = store._all("SELECT MAX(id) AS m FROM messages WHERE role = 'assistant' AND id > ?", (turn.msg_floor,))[0]["m"]
+                if row:
+                    trip_cards.attach(int(row), trip)
+            except Exception:  # noqa: BLE001
+                log.exception("the trip card could not be attached")
         turn.final_status, turn.final_error = outcome["status"] or "stopped", outcome["error"] or turn.down_error
         await react_end(turn.final_status)   # a reply that ended without "done" or "error" (stopped, cut off)
         try:
             if not stopping[0]:   # a server going down: the task stays "interrupted" for the next start (resume_after_restart)
-                task_closed(turn, turn.final_status, said.text(), turn.final_error, (said.parts() or [""])[-1])
+                task_closed(turn, turn.final_status, said.text(), turn.final_error, (said.parts() or [""])[-1],
+                            "\n\n".join(said.parts()))
         except Exception:  # noqa: BLE001
             log.exception("task log update failed")
+        if watch is not None:   # the judge's per-run state ends with the run (after the stamps above, which read what the run had read)
+            try:
+                watch.end_run(str(turn.task_id or turn.id))
+            except Exception:  # noqa: BLE001
+                log.exception("the injection watch could not end run of turn %s", turn.id)
         await turn.close()
         turn.ended.set()
         if session is not None and session.has_tab(turn.owner):
@@ -759,7 +858,7 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
         """The title of this reply's tab, read without opening one ("" when there is none)."""
         try:
             page = getattr(session, "_pages", {}).get(turn.owner)
-            return " ".join(str(await asyncio.wait_for(page.title(), 2)).split())[:120] if page is not None and not page.is_closed() else ""
+            return told(" ".join(str(await asyncio.wait_for(page.title(), 2)).split()), NOTE_TITLE_CHARS) if page is not None and not page.is_closed() else ""   # OPEN p-caps-owner-texts
         except Exception:  # noqa: BLE001 - the notice then names the site
             return ""
 
@@ -780,6 +879,11 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
             except Exception:  # noqa: BLE001 - the card still closes in the reply
                 log.exception("could not close a card of a stopped reply")
             await turn.emit({**closing, "state": "cancelled"})
+
+    tree_allows = TreeAllows(store)
+
+    def root_of() -> int:
+        return activity.root_task(turn.task_id)
 
     async def settle(req: ApprovalRequest, ctx: dict[str, Any]) -> bool | None:
         """Everything before a card: the owner's own rules, the task's permission, a step nobody can answer. True / False = settled, no card;
@@ -815,6 +919,11 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
         # a "when X happens, do Y" task the user allowed at setup (task_allow, schedule_grants.py): a message or a change inside
         # its permission goes ahead without a card (logged, and the user is told right after it ran); one outside it asks
         page_key = (req.name, site, req.detail or "")
+        if req.force and req.site_read and not always_asks and tree_allows.allowed(root_of(), "web_read", req.site_read):
+            # the owner allowed reading this host earlier in this job tree (the chat, the job it handed work to, any stretch of it)
+            activity.log_approval(uuid.uuid4().hex, task_id=turn.task_id, tool=req.name, label=label, site=site, detail=req.detail,
+                                  decision="allowed_this_run", unattended=turn.unattended, kind=kind, target=target)
+            return True
         if req.name in URL_TOOLS and page_key in turn.opened_sites:   # allowed earlier in this reply: no second card for the same site
             return True
         secret = session is not None and req.name == "browser_type" and session.judged_secret(sel)
@@ -869,12 +978,18 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
         event = {"type": "approval_request", "approval_id": approval_id, "id": req.id, "name": req.name, "arguments": req.arguments,
                  "detail": req.detail or readable_args(req.arguments), "lines": arg_lines(req.arguments), "label": label,
                  "ask": tool_labels.ask(req.name, req.arguments), "site": site, "commit": commit,
-                 "can_remember": bool(rule_kind(req.name) and site and not always_asks and not req.force),
+                 "can_remember": bool(rule_kind(req.name) and site and not always_asks and (not req.force or req.site_read)),
                  "can_remember_recipient": bool(req.trail), "trail": req.trail,
                  "can_remember_schedule": bool(sched_id and schedule_rule_ok(req.name) and not always_asks and not req.force
                                                and not extra.get("payment")),
                  "schedule_id": sched_id, "task_id": turn.task_id, "expires_at": int(time.time() + timeout), "issued_at": issued_at,
                  **extra}
+        if approval_sign.is_payment(event):
+            if not approval_sign.hashable(event):   # refused when made: a value the signed hash cannot take is never cleaned up or shown
+                log.warning("turn %s: %s on %s refused, its card holds a value that cannot be stored", turn.id, req.name, site or "-")
+                req.outcome = "unreadable"
+                return False
+            event["sig_v"] = approval_sign.SIG_V2   # the offer: this server checks the signature over the card hash (api/approvals.py)
         if req.editable and not extra.get("payment") and (editable := approval_edit.editable(req.name, req.arguments)) is not None:   # a message to send: the owner may fix its text first
             event["editable"] = editable
         # source / worker_id / title: what asked (a chat reply, a background job, a scheduled run), so the chat can show the card too
@@ -887,8 +1002,8 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
         if turn.unattended and (urgent or extra.get("urgent")):   # time matters: an urgent notice that says what is missed without an answer
             until = datetime.fromtimestamp(time.time() + timeout, sched_zone(store.profile()["timezone"])).strftime("%H:%M")
             body = i18n.t("Answer by {time}, or {missed}", time=until, missed=missed) if missed else i18n.t("Answer by {time}", time=until)
-            activity.notify("approval_waiting", notice_title[:120] or i18n.t("Urgent: please confirm {label}", label=label),
-                            f"{body} · {push_what}"[:400], task_id=turn.task_id, approval_id=approval_id, urgent=True)
+            activity.notify("approval_waiting", notice_title or i18n.t("Urgent: please confirm {label}", label=label),
+                            f"{body} · {push_what}", task_id=turn.task_id, approval_id=approval_id, urgent=True)
         elif turn.unattended:
             activity.notify("approval_waiting", i18n.t("Please confirm: {label}", label=label), push_what,
                             task_id=turn.task_id, approval_id=approval_id)
@@ -899,6 +1014,8 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
         allowed = False
         try:
             allowed = await asyncio.wait_for(fut, timeout)
+            if allowed and req.site_read and not always_asks:
+                tree_allows.allow(root_of(), "web_read", req.site_read, approval_id)   # this host is not asked again in the whole job tree
             if allowed and not always_asks:
                 turn.asks.allow(run_kind, run_host)   # the same site, the same kind in this run: not asked again (never from such a step)
             if not allowed:
@@ -958,14 +1075,14 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
         timeout = UNATTENDED_APPROVAL_SECONDS if turn.unattended else APPROVAL_TIMEOUT_SECONDS
         details = [_item_detail(r) for r in reqs]
         whys = list(dict.fromkeys(r.why for r in reqs if r.why))
-        lines: list[dict[str, str]] = [{"label": i18n.t("Why it asks"), "value": "\n".join(whys)[:300]}] if whys else []
+        lines: list[dict[str, str]] = [{"label": i18n.t("Why it asks"), "value": "\n".join(whys)}] if whys else []
         for i, d in enumerate(details, 1):
             if len(lines) < 4:
                 lines.append({"label": str(i), "value": d})
         issued_at = int(time.time())
         event: dict[str, Any] = {
             "type": "approval_request", "approval_id": approval_id, "id": first.id, "name": first.name, "arguments": {},
-            "detail": "\n".join(details)[:300], "lines": lines, "label": ctx["label"], "ask": i18n.t("Allow these {count} changes?", count=len(reqs)),
+            "detail": "\n".join(details), "lines": lines, "label": ctx["label"], "ask": i18n.t("Allow these {count} changes?", count=len(reqs)),
             "site": ctx["site"], "commit": "", "can_remember": False, "can_remember_recipient": False, "trail": [],
             "can_remember_schedule": False, "schedule_id": ctx["sched_id"], "task_id": turn.task_id, "expires_at": int(time.time() + timeout),
             "issued_at": issued_at, "steps": [{"id": r.id, "name": r.name, "detail": d} for r, d in zip(reqs, details)],
@@ -1174,6 +1291,8 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
             effort_restore(real, (meta_json(f"models_last:{real}") or {}).get("effort"))
         return effort_extra(real, effort or store.profile()["effort"], model_name)
 
+    if tools_ is None and context is not None and getattr(context, "talk_only", False):   # a no, an ended or unclear offer: nothing starts
+        tools_ = []
     turn_tools = tools if tools_ is None else tools_
     if tools_ is None and (settings.payment_specialist or settings.phone_worker or settings.browser_worker):   # the chat and every run on the app's own list: no payment tool, no phone tool, no acting browser tool (tool_roles.py)
         turn_tools = for_kind(turn_tools, None, pay_split=settings.payment_specialist, phone_split=settings.phone_worker, browser_split=settings.browser_worker)
@@ -1260,7 +1379,7 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
                          context_window=window_for(prov_, model_).context, compact_at=settings.compact_at,
                          compact=context.compact_in_turn if built else None, toolbox=toolbox,
                          extra_steps=task_grants.step_bonus if max_steps else None, wrap_up=not turn.worker_id, gate=permission_gate,
-                         done_once=done_once, **key_args(prov_))
+                         done_once=done_once, unshown=unshown, **key_args(prov_))
         try:
             async for ev in agen:
                 if isinstance(ev, AgentDone):
@@ -1351,8 +1470,16 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
             learn_window(prov_, model_, e.tokens)
             if committed or context is None:
                 raise
-            await put({"type": "retry", "reason": "the conversation was too long for the model"})
+            unshown.drop()   # the pass is asked again: nothing of the first try is said
             thread = await thread_for(prov_, model_)
+            win = context.window
+            sized = request_tokens(thread) + tools_tokens()   # the request the provider gets: the history and the tool definitions
+            if win is not None and sized + NEXT_TURN_MARGIN > win.context:
+                # the model's own answer taught its window and the rebuilt request, folded as far as it goes, is still over it: the text itself is
+                # the size. Told, and the model is not asked a second time with the same thing.
+                await put({"type": "text", "text": i18n.t("This message is too long for this model: it takes at most {max} tokens here, and this message is {n} tokens.", n=sized, max=win.context - NEXT_TURN_MARGIN)})
+                return thread, ({"type": "done", "finish_reason": "stop"}, True, True)
+            await put({"type": "retry", "reason": "the conversation was too long for the model"})
             return thread, await run_once(prov_, model_, thread, stall_ok=True, first_pass_model=True)
 
     async def receipt_rounds(prov_: str, model_: str, thread: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -1411,15 +1538,27 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
 
     async def pump() -> None:
         ui_sink.set(put)   # browser cards and other extra events from tools reach this reply (this task only)
-        current_turn.set({"task_id": turn.task_id, "turn_id": turn.id, "source": turn.source, "parent_source": job_parent(), "unattended": turn.unattended,
-                          "cond": turn.cond, "request": turn.request, "picked": sorted(turn.picked),
+        # the one rule for "the owner's words": a chat turn carries them only when the owner's own message started it (owner_message), or the
+        # owner asked from the app (owner_asked). A tapped button, a briefing step or a forward is Kelo's or someone else's wording: its
+        # text is not the owner's request for any reader (outside text rule, data trail, done-once, workers, purchase, orders).
+        own = turn.source != "chat" or bool(turn.owner_message) or turn.owner_asked
+        parent_source, parent_kelo_words, parent_owner_tap = job_facts()
+        current_turn.set({"task_id": turn.task_id, "turn_id": turn.id, "source": turn.source, "parent_source": parent_source, "unattended": turn.unattended,
+                          "parent_kelo_words": parent_kelo_words, "parent_owner_tap": parent_owner_tap, "owner_tap": turn.owner_tap,
+                          "cond": turn.cond, "request": turn.request if own else "", "kelo_words": not own, "picked": sorted(turn.picked),
                           "owner_message": turn.owner_message, "can_call": turn.can_call,
-                          "self_started": turn.self_started, "owner_asked": turn.owner_asked,
+                          "self_started": turn.self_started, "owner_asked": turn.owner_asked, "schedule_run": getattr(turn, "schedule_run", None),
                           "blocks": turn.evidence.blocks})
         browser_owner.set(turn.owner)
         # a chat reply's step on a tab the owner holds is told at once (browser tools); a job keeps the long wait
         hold_patience.set(CHAT_CONTROL_WAIT_SECONDS if turn.source in ("chat", "api") and not turn.unattended and not turn.worker_id else None)
         injection_watch_var.set(watch)
+        if turn.carried is not None:   # a tapped turn: what its question's run had read counts here too, before its first model call
+            carry_run = str(turn.task_id or turn.id)
+            if asking_runs is not None:
+                asking_runs.carry(turn.carried, carry_run)
+            elif getattr(permission_gate, "trail", None) is not None:
+                permission_gate.trail.mark_outside_unknown(carry_run)   # no way to carry it: counts as read
         approval_timeout.set(UNATTENDED_APPROVAL_SECONDS if turn.unattended else APPROVAL_TIMEOUT_SECONDS)
         # a human check on this reply's tab is handed to the user (BrowserSession.snapshot). Never for a run Kelo started itself, nor for a
         # scheduled run (owner 2026-11-21): nobody waits for it, the check ends the run as blocked (run_blocks)
@@ -1466,6 +1605,8 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
                         done_event = await receipt_rounds(prov_, model_, thread) or done_event
                         receipt_done = True
                         await step_limit_end(end, thread, answered)
+                    elif limited and turn.worker_id:
+                        pass   # a job's step-limit end is invisible to its reader: the job goes on into the next stretch from a user note (no chat line in its transcript)
                     elif not answered:
                         if i + 1 < len(attempts) and not committed:
                             raise RuntimeError("the model used tools but gave no answer")   # the fallback model may answer
@@ -1487,10 +1628,13 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
                     return
                 except Exception as e:  # noqa: BLE001 - report to the client, never crash the stream
                     if i + 1 < len(attempts) and not committed:
+                        unshown.drop()   # the fallback model answers instead: nothing of this attempt is said
                         nxt = attempts[i + 1]
                         await put({"type": "fallback", "provider": nxt[0], "model": nxt[1],
                                    "reason": i18n.t(FALLBACK_REASON), "detail": event_detail(e, 160, prov_)})
                         continue
+                    if held := unshown.take():   # the words the failed pass had held go before the line that tells of the failure
+                        await put({"type": "text", "text": held})
                     lim = limit_of(e)
                     turn.outage = is_outage(e)
                     if lim is not None:
@@ -1543,7 +1687,7 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
         take it, the reply stops as a reply nobody follows always did, with one line that says so. The reply's own payments were
         checked before this (pump) and are named to the job."""
         asked = next((m["content"] for m in reversed(thread) if m.get("role") == "user" and isinstance(m.get("content"), str)), "")
-        said = "".join(answer).strip()[-2000:]
+        said = "".join(answer).strip()
         steps = ""
         if done_once is not None and turn.task_id:
             try:
@@ -1551,7 +1695,7 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
             except Exception:  # noqa: BLE001 - the job checks on the site instead
                 log.exception("could not read the steps reply %s already did", turn.id)
         rest = (f"The user left the chat while the chat reply was still working on this request, so this job does the rest. The user "
-                f"asked:\n{asked[:4000]}\n\nWhat the chat reply already wrote:\n{said or '(it wrote nothing)'}\n\n"
+                f"asked:\n{asked}\n\nWhat the chat reply already wrote:\n{said or '(it wrote nothing)'}\n\n"
                 "Do the items that are left, one after another; do not redo finished ones. Check what is already done before you act "
                 "when you are not sure. The permission the user gave for this task holds in this job too.")
         parts = ([f"steps the chat reply already did, from the server's record (each went through; do not do them again): {steps}"]
@@ -1597,8 +1741,8 @@ def run_turn(ctx: Any, provider: str, model: str, messages: list[dict[str, Any]]
                 workers.message(job, f"[Not from the user: payments the chat reply already made (never pay for them again): {paid_line}.]")
         elif ev.progress >= STEP_LIMIT_PROGRESS and "delegate" in by_name and turn.source != "handoff":
             asked = next((m["content"] for m in reversed(thread) if m.get("role") == "user" and isinstance(m.get("content"), str)), "")
-            said = "".join(answer).strip()[-2000:]
-            task = (f"Carry on with the user's request from the chat; the chat reply ran out of steps. The user asked:\n{asked[:4000]}\n\n"
+            said = "".join(answer).strip()
+            task = (f"Carry on with the user's request from the chat; the chat reply ran out of steps. The user asked:\n{asked}\n\n"
                     f"What the chat reply already did, in its own words:\n{said or '(it wrote nothing)'}\n\n"
                     "Do the items that are left, one after another; do not redo finished ones. Check what is already done before you "
                     "act when you are not sure. The permission the user gave for this task holds in this job too.")
@@ -1662,6 +1806,8 @@ def start_background(ctx: Any, prompt: str, *, title: str, source: str, owner: s
     resolve_model = ctx.resolve_model
     start_turn = ctx.start_turn
     store = ctx.store
+    activity = ctx.activity            # (`ctx` is the turn's own context below: everything the app context holds is taken here)
+    asking_runs = getattr(ctx, "asking_runs", None)
     provider, model = resolve_model(None, None)
     tz = store.profile()["timezone"]
     text = f"{note}\n\n{prompt}" + (f"\n\n{extra_note}" if extra_note else "")
@@ -1683,9 +1829,11 @@ def start_background(ctx: Any, prompt: str, *, title: str, source: str, owner: s
     sid = source[9:] if source.startswith("schedule:") else ""
     turn.defer_report = two_phase
     turn.rerun = ({"kind": "schedule", "schedule_id": int(sid)} if sid.isdigit() else
-                  {"kind": "background", "prompt": prompt[:8000], "title": title, "source": source, "owner": owner, "note": note,
+                  {"kind": "background", "prompt": prompt, "title": title, "source": source, "owner": owner, "note": note,
                    "saved_as": saved_as, **({"cond": cond} if cond else {})})
     if (link := pending_links.pop(source, None)) is not None:   # an automatic run started again after a restart / outage
         resumed_from, restarts = link
     keep_resume(turn, None if source == "checklist" else dict(turn.rerun), restarts, resumed_from)   # the checklist just runs next time
+    if resumed_from:   # a run that goes on from an earlier part keeps what that part read (asking_runs.py)
+        turn.carried = asking_runs.resumed(activity.resume_row(int(resumed_from))) if asking_runs is not None else Carried.unknown()
     return turn

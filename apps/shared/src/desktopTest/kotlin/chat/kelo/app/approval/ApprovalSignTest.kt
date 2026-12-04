@@ -134,4 +134,72 @@ class ApprovalSignTest {
     @Test fun anotherRefusalIsNotASignatureError() {
         assertFalse(ApprovalSignErrors.isSignature(ApiError(409, "HTTP 409", code = "locked")))
     }
+
+    // ---- v2: the signature also covers the card hash ----------------------------------------------------------------------------
+
+    @Test fun cardBytesAndHashMatchTheSharedVectors() {
+        assumeTrue("docs/security/approval-sign-vectors.json not found", vectorsFile.isFile)
+        val cards = vectors["card_hashes"]!!.jsonArray
+        assertTrue(cards.size >= 3)
+        for (c in cards) {
+            val o = c.jsonObject
+            val card = o["card"]!!.jsonObject
+            val name = o["name"]!!.jsonPrimitive.content
+            assertArrayEquals(name, hex(o["input_hex"]!!.jsonPrimitive.content), ApprovalSignRules.cardBytes(card))
+            assertEquals(name, o["card_hash"]!!.jsonPrimitive.content, ApprovalSignRules.cardHash(card))
+        }
+    }
+
+    @Test fun theV2MessagesMatchAndTheirSignaturesVerifyWithTheJvmEcdsa() {
+        assumeTrue("docs/security/approval-sign-vectors.json not found", vectorsFile.isFile)
+        val approvals = vectors["approvals_v2"]!!.jsonArray
+        assertEquals(3, approvals.size)
+        for (a in approvals) {
+            val o = a.jsonObject
+            val message = ApprovalSignRules.messageV2(o["approval_id"]!!.jsonPrimitive.content, o["decision"]!!.jsonPrimitive.content == "approve",
+                o["issued_at"]!!.jsonPrimitive.longOrNull!!, o["card_hash"]!!.jsonPrimitive.content)
+            assertArrayEquals(hex(o["message_hex"]!!.jsonPrimitive.content), message)
+            assertTrue(verify(message, o["sig_b64"]!!.jsonPrimitive.content))
+        }
+    }
+
+    @Test fun theBadV2VectorsFail() {
+        assumeTrue("docs/security/approval-sign-vectors.json not found", vectorsFile.isFile)
+        val bad = vectors["bad_v2"]!!.jsonArray
+        assertTrue(bad.size >= 3)
+        for (b in bad) {
+            val o = b.jsonObject
+            assertFalse(o["name"]!!.jsonPrimitive.content, verify(hex(o["message_hex"]!!.jsonPrimitive.content), o["sig_b64"]!!.jsonPrimitive.content))
+        }
+    }
+
+    @Test fun theV2MessageIsExactlyTheDocumentedBytes() {
+        assertEquals("kelo-approval v2\nabc\napprove\n1700000000\n" + "00".repeat(32),
+            ApprovalSignRules.messageV2("abc", true, 1700000000, "00".repeat(32)).toString(Charsets.UTF_8))
+    }
+
+    @Test fun cardTextFollowsTheSharedRules() {
+        fun t(raw: String) = ApprovalSignRules.cardText(Json.parseToJsonElement(raw))
+        assertEquals("x", t("\"x\"")); assertEquals("", t("true")); assertEquals("", t("null")); assertEquals("2", t("2")); assertEquals("2", t("2.0"))
+        assertEquals("2", t("2e0")); assertEquals("0", t("-0.0")); assertEquals("", t("1.5")); assertEquals("", t("9007199254740992")); assertEquals("", t("{}"))
+        assertEquals("", ApprovalSignRules.cardText(null))
+    }
+
+    @Test fun theVersionIsTwoOnlyWhenTheCardSaysSo() {
+        assertEquals(2, ApprovalSignRules.sigVersion(event("sig_v" to "2")))
+        assertEquals(1, ApprovalSignRules.sigVersion(event("sig_v" to "1")))
+        assertEquals(1, ApprovalSignRules.sigVersion(event("sig_v" to "\"2\"").let { JsonObject(it + ("sig_v" to JsonNull)) }))
+        assertEquals(1, ApprovalSignRules.sigVersion(event()))
+    }
+
+    @Test fun aValueWithAnUnpairedSurrogateHasNoHashAndIsRefusedNotCleaned() {
+        val card = Json.parseToJsonElement("""{"name":"confirm_purchase","payment":{"site":"shop\ud800.example"}}""").jsonObject
+        var refused = false
+        try { ApprovalSignRules.cardBytes(card) } catch (e: UnhashableCard) { refused = true }
+        assertTrue("cardBytes must refuse, not write '?'", refused)
+        assertEquals("", ApprovalSignRules.cardHashOrEmpty(card))
+        assertFalse(ApprovalSignRules.wellFormed("a\uD800b"))
+        assertFalse(ApprovalSignRules.wellFormed("a\uDC00"))
+        assertTrue(ApprovalSignRules.wellFormed("\uD83D\uDE00"))   // a valid pair (emoji) is fine
+    }
 }

@@ -9,9 +9,10 @@ has handled the item, and gives it back to the channel (through the `offset` pro
 
 from __future__ import annotations
 
+import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import AsyncIterator
+from typing import Any, AsyncIterator
 
 
 class ChannelAuthError(Exception):
@@ -31,12 +32,35 @@ class ChannelConflict(Exception):
     """Another program reads the same bot (Telegram: 409, a webhook or another getUpdates reader)."""
 
 
-class ChannelRetry(Exception):
-    """A rate limit (429 retry_after), a server error or a network failure: wait `after` seconds and try again."""
+RETRY_DEFAULT = 5.0   # the wait when a platform gives no usable Retry-After (the channels' own default, as before)
 
-    def __init__(self, after: float = 5.0) -> None:
+
+def retry_seconds(value: Any) -> float:
+    """A platform's Retry-After as a number of seconds; text, nothing, or anything that is not a number gives 0 (not a wait)."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+class ChannelRetry(Exception):
+    """A rate limit (429 retry_after), a server error or a network failure: wait `after` seconds and try again. `done`: the parts of a
+    long text that already went out (the next send starts at that part, so no part is sent twice). A wait that is not a finite
+    positive number (infinite, NaN, zero, negative) counts as missing: RETRY_DEFAULT."""
+
+    def __init__(self, after: float = RETRY_DEFAULT, *, done: int = 0) -> None:
         super().__init__("retry later")
-        self.after = float(after)
+        value = retry_seconds(after)
+        self.after = value if math.isfinite(value) and value > 0 else RETRY_DEFAULT
+        self.done = int(done)
+
+
+class ChannelPartFailed(ValueError):
+    """The platform refused one part of a long text (400): the parts from `done` on did not go out."""
+
+    def __init__(self, message: str, *, done: int) -> None:
+        super().__init__(message)
+        self.done = int(done)
 
 
 @dataclass
@@ -59,6 +83,7 @@ class Incoming:
     name: str = ""         # the sender's first name or user name (shown once, when pairing)
     update_id: int = 0
     forwarded: bool = False       # a message the sender forwarded from someone else (the platform says so): not the owner's own words
+    button: bool = False          # the text is the label of a reply button the owner tapped (manager._tap_reply), not typed
     # ---- groups (a chat with more than the owner: the manager answers only when called, manager.py _on_group)
     chat_title: str = ""   # the group's name
     mentioned: bool = False       # the message @mentions the bot
@@ -109,9 +134,10 @@ class Channel(ABC):
         """Long-running: yields what people send (and the bot's group changes) until cancelled. Raises the three errors above."""
 
     @abstractmethod
-    async def send(self, chat_id: str, text: str, buttons: list[list[Button]] | None = None, reply_to: str = "") -> str:
+    async def send(self, chat_id: str, text: str, buttons: list[list[Button]] | None = None, reply_to: str = "", *, start: int = 0) -> str:
         """Markdown in, the platform's markup out. `reply_to`: the message this one answers (shown as a reply, where the platform has that).
-        Returns the new message's id."""
+        `start`: the part of a long text to begin at (the parts before it went out on an earlier call). A failure raises ChannelRetry
+        with `done` = the parts sent so far, or ChannelPartFailed. Returns the new message's id."""
 
     @abstractmethod
     async def edit(self, chat_id: str, message_id: str, text: str) -> None:

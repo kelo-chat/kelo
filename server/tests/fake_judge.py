@@ -18,7 +18,7 @@ class FakeJudge:
         self.says = says if callable(says) else (lambda _info, v=says: v)
         self.calls: list[dict[str, Any]] = []
 
-    async def web(self, info: dict[str, Any]) -> StepVerdict | None:
+    async def web(self, info: dict[str, Any], **kw: Any) -> StepVerdict | None:
         self.calls.append(info)
         got = self.says(info)
         return None if got is None else verdict(*got)

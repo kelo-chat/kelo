@@ -194,9 +194,9 @@ fun ApprovalRecordRow(a: ApprovalRecord, onClick: (() -> Unit)? = null) {
     Row(Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(a.label.ifBlank { a.tool }, style = MaterialTheme.typography.bodyMedium, color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            chat.kelo.app.chat.ApprovalValueText(a.label.ifBlank { a.tool }, style = MaterialTheme.typography.bodyMedium, color = c.ink)
             val sub = listOf(a.site, a.detail).filter { it.isNotBlank() }.joinToString(" · ")
-            if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (sub.isNotEmpty()) chat.kelo.app.chat.ApprovalValueText(sub, style = MaterialTheme.typography.bodySmall, color = c.muted)
             if (a.askedAt > 0) Text(dayClockText(a.askedAt), style = MaterialTheme.typography.labelSmall, color = c.muted)
         }
         DecisionBadge(a.decision)

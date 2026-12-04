@@ -110,7 +110,7 @@ def router(ctx: AppContext) -> APIRouter:
         return {"ok": True, "signed_out": len(gone)}
 
     # signed payment approvals: the calling phone stores its approval public key (docs/approval-signing.md). One per device; replacing
-    # it needs the old key's signature over the new one, unless the device has no key yet.
+    # it needs the old key's signature over the new one, unless the device has no key yet; the SAME key again is 200 with no write.
     @router.post("/api/devices/approval-key", dependencies=[Depends(require_auth)])
     async def put_approval_key(request: Request, body: ApprovalKeyIn) -> dict[str, Any]:
         device_id = request.state.device_id
@@ -121,6 +121,8 @@ def router(ctx: AppContext) -> APIRouter:
         except approval_sign.BadKey as e:
             raise HTTPException(422, str(e)) from None
         old = store.approval_key(device_id)
+        if old and body.public_key == old:   # the key this device already holds, sent again: nothing to change, nothing to prove, nothing written
+            return {"ok": True, "approval_key": True}   # (a phone whose first answer was lost can find out its key is the server's)
         if old:
             if not body.sig:
                 raise HTTPException(403, {"code": "signature_required", "message": i18n.t("Replacing the approval key needs the signature of the current key.")})

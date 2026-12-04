@@ -25,7 +25,6 @@ APPROVAL_SECONDS = 20 * 60          # a card approval lives this long (checkout.
 ZERO_DECIMAL = frozenset({"BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG", "RWF", "UGX", "UYI", "VND", "VUV", "XAF", "XOF", "XPF"})
 THREE_DECIMAL = frozenset({"BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"})
 CURRENCY = re.compile(r"^[A-Z]{3}$")
-MAX_ITEMS = 40
 
 # the refusal codes of the re-check at the press (purchase.py gives each its own message)
 ORIGIN, AMOUNT, CURRENCY_CHANGED, CONDITIONAL, EXPIRED, STATE, SUPERSEDED, DIGEST, PREAPPROVAL = (
@@ -66,12 +65,14 @@ def iso_currency(value: Any) -> str:
     return code if CURRENCY.match(code) else ""
 
 
-def _text(v: Any, n: int = 200) -> str:
+def _text(v: Any, n: int | None = None) -> str:
+    """The words as given, whitespace collapsed. The terms the owner approves and the re-check compares are never cut (no `n`); only the
+    order check's own answer is (p-caps-judge-contexts owns those)."""
     return " ".join(str(v or "").split())[:n]
 
 
-def _list(v: Any, n: int = 12) -> list[str]:
-    return [_text(x, 120) for x in (v if isinstance(v, list) else []) if _text(x, 120)][:n]
+def _list(v: Any) -> list[str]:
+    return [_text(x) for x in (v if isinstance(v, list) else []) if _text(x)]
 
 
 def digest_of(value: Any) -> str:
@@ -125,7 +126,7 @@ def terms_from_args(args: dict[str, Any], origin: str) -> tuple[Terms | None, st
     if not isinstance(raw, list) or not raw:
         return None, "items is required: every line of the order as the page shows it, [{name, qty, unit_price, variants, obligations}]"
     items: list[dict[str, Any]] = []
-    for it in raw[:MAX_ITEMS]:
+    for it in raw:
         if not isinstance(it, dict) or not _text(it.get("name")):
             continue
         try:
@@ -133,17 +134,17 @@ def terms_from_args(args: dict[str, Any], origin: str) -> tuple[Terms | None, st
         except (TypeError, ValueError):
             qty = 1
         unit = minor_units(it.get("unit_price", it.get("price")), cur)
-        items.append({"name": _text(it.get("name"), 120), "qty": qty, "unit_minor": unit or 0, "line_minor": (unit or 0) * qty,
+        items.append({"name": _text(it.get("name")), "qty": qty, "unit_minor": unit or 0, "line_minor": (unit or 0) * qty,
                       "variants": _list(it.get("variants")), "obligations": _list(it.get("obligations"))})
     if not items:
         return None, "items is required: every line needs a name"
     cond = minor_units(args.get("conditional_total"), cur) or 0
-    ship = _text(args.get("ship_to"), 300)
+    ship = _text(args.get("ship_to"))
     ob = {"delivery": _text(args.get("delivery")), "dates": _text(args.get("dates")), "cancellation": _text(args.get("cancellation")),
           "address_digest": hashlib.sha256(ship.lower().encode("utf-8")).hexdigest() if ship else "",
           "other": _list(args.get("other_obligations"))}
-    return Terms(origin, _text(args.get("merchant"), 80), items, ob, cur, total, cond, _text(args.get("conditional_terms"), 300),
-                 _text(args.get("payment_method") or args.get("card"), 60), ship), ""
+    return Terms(origin, _text(args.get("merchant")), items, ob, cur, total, cond, _text(args.get("conditional_terms")),
+                 _text(args.get("payment_method") or args.get("card")), ship), ""
 
 
 # ---------------------------------------------------------------- order check: which terms need one
@@ -170,12 +171,16 @@ def parse_verdict(raw: Any) -> dict[str, Any]:
 
 # ---------------------------------------------------------------- what an approval covers, and the re-check at the press
 def refusal_code(approval: dict[str, Any], terms: dict[str, Any] | None, *, origin: str, amount_minor: int | None, currency: str,
-                 conditional_minor: int | None, now: float) -> str | None:
+                 conditional_minor: int | None, now: float, continuing: bool = False) -> str | None:
     """Why the press must be refused (a code), None when the approval still covers it. `amount_minor` / `conditional_minor`: what the
-    live page shows (None = not read, which is not a reason by itself: the page's own total is checked by the caller)."""
-    if approval.get("state") != "approved":
+    live page shows (None = not read, which is not a reason by itself: the page's own total is checked by the caller). `continuing`:
+    a step of the payment checkout_submit already pressed (the confirm step the site asks for): the approval's state "used" is its own."""
+    if approval.get("state") not in (("approved", "used") if continuing else ("approved",)):
         return STATE
-    if terms is None or terms.get("status") != "ready" or terms.get("id") != approval.get("terms_id"):
+    # A press already made stays bound to the approval it pressed: a later checkout_review draft of the same order supersedes that row
+    # (add_terms) but not the press's own confirmation (continuing=True). The digest below still refuses any change of the order.
+    live = ("ready", "superseded") if continuing else ("ready",)
+    if terms is None or terms.get("status") not in live or terms.get("id") != approval.get("terms_id"):
         return SUPERSEDED
     if terms.get("terms_digest") != approval.get("terms_digest"):
         return DIGEST
@@ -293,6 +298,43 @@ class AttemptJournal:
             self.settle(r["id"], "unknown", "the Kelo server stopped during the press: nobody saw whether it went through")
         return len(rows)
 
+    def cut_pressed(self, before: float, owners: list[str], told: Any) -> int:
+        """At a start: a press made before the server's start (`before`) whose job this start cut (`owners`: the tabs of the jobs that were
+        running or going on by themselves) and that nobody was told about: nobody saw whether the order went through. For each such row,
+        `told(row)` tells the owner once, then the row is unknown (with the first later check, still blocking, never pressed again) and
+        marked told. A row of any other tab is left as it is. A row that fails stays as it was and is met again at the next start.
+        Returns how many rows were told."""
+        if not owners:
+            return 0
+        marks = ",".join("?" for _ in owners)
+        rows = self.store._all(f"SELECT * FROM pay_attempts WHERE state = 'pressed' AND created_at < ? AND told_at IS NULL AND owner IN ({marks}) "
+                               "ORDER BY created_at", (before, *owners))
+        done = 0
+        for r in rows:
+            told(_attempt(r))
+            self.settle(r["id"], "unknown", "the Kelo server stopped after the pay press: nobody saw whether the order went through")
+            self.mark_told(r["id"])
+            done += 1
+        return done
+
+    def mark_told(self, aid: str) -> None:
+        """The owner was told about this press (the start, or the end of its task): a restart does not tell it again."""
+        self.store._run("UPDATE pay_attempts SET told_at = ? WHERE id = ? AND told_at IS NULL", (self.clock(), aid))
+
+    def mark_told_approval(self, approval_id: str) -> list[str]:
+        """The same for every attempt of one approval; returns their ids."""
+        ids = [r["id"] for r in self.store._all("SELECT id FROM pay_attempts WHERE approval_id = ?", (approval_id,))]
+        for aid in ids:
+            self.mark_told(aid)
+        return ids
+
+    def of_tabs(self, owners: list[str]) -> list[dict[str, Any]]:
+        """Every attempt of these tabs (a schedule occurrence's checkout jobs), oldest first."""
+        if not owners:
+            return []
+        marks = ",".join("?" for _ in owners)
+        return [_attempt(r) for r in self.store._all(f"SELECT * FROM pay_attempts WHERE owner IN ({marks}) ORDER BY created_at", tuple(owners))]
+
     def reserve(self, approval: dict[str, Any], owner: str, task: str) -> str:
         aid, now = "pt_" + secrets.token_hex(6), self.clock()
         self.store._run("INSERT INTO pay_attempts(id, approval_id, terms_id, owner, task, merchant_origin, state, created_at, updated_at) "
@@ -308,6 +350,22 @@ class AttemptJournal:
     def pressed(self, aid: str) -> None:
         self.inflight.discard(aid)
         self._set(aid, state="pressed", pressed_at=self.clock())
+
+    def answer(self, aid: str, control: str, limit: int) -> bool:
+        """Record that a confirmation the pay presses opened was answered (by the carry, a ref, or a native confirm OK'd during the press).
+        True only while the attempt is pressed and not settled, and it has fewer than `limit` answers (confirm_step.ANSWER_LIMIT, the owner's
+        number for one approval). One SQL statement: the count and the answer are recorded together, atomically, before the click."""
+        now = self.clock()
+        cur = self.store._run("UPDATE pay_attempts SET confirmed_at = COALESCE(confirmed_at, ?), confirm_control = ?, answer_count = answer_count + 1, "
+                              "updated_at = ? WHERE id = ? AND state = 'pressed' AND answer_count < ?", (now, str(control or ""), now, aid, limit))
+        return cur.rowcount == 1
+
+    def reserved(self, owner: str) -> dict[str, Any] | None:
+        """The newest attempt of this owner (a tab) that is reserved and not pressed yet: the press is under way, and a native pop-up of it is
+        answered in the ledger before the press is recorded as pressed. Owner only: a pop-up's handler does not carry the task's context."""
+        rows = self.store._all("SELECT * FROM pay_attempts WHERE owner = ? AND state = 'reserved' "
+                               "ORDER BY created_at DESC, rowid DESC LIMIT 1", (owner,))
+        return _attempt(rows[0]) if rows else None
 
     def get(self, aid: str) -> dict[str, Any] | None:
         rows = self.store._all("SELECT * FROM pay_attempts WHERE id = ?", (aid,))
@@ -340,7 +398,7 @@ class AttemptJournal:
                                "LEFT JOIN order_terms t ON t.id = p.terms_id WHERE p.id = ?", (aid,))
         return dict(rows[0]) if rows else {}
 
-    def settle(self, aid: str, state: str, evidence: str, receipt: str = "", digest: str = "") -> bool:
+    def settle(self, aid: str, state: str, evidence: str, receipt: str = "", digest: str = "", looked: bool = False) -> bool:
         """placed / not_placed / unknown, with the evidence (the merchant's own words or what was seen). Only a reserved, pressed or
         unknown attempt can be settled; a placed or not_placed one stays as it is. Unknown schedules the first later check."""
         row = self.get(aid)
@@ -348,6 +406,8 @@ class AttemptJournal:
         if row is None or state not in ("placed", "not_placed", "unknown") or row["state"] in ("placed", "not_placed"):
             return False
         fields: dict[str, Any] = {"state": state, "evidence": " ".join(str(evidence or "").split())[:600]}
+        if looked:   # a model read the shop's own page and recorded this (purchase_result): "cannot tell" is an outcome somebody recorded
+            fields["looked_at"] = self.clock()
         if state == "placed":
             fields.update(receipt_text=str(receipt or "")[:2000], receipt_digest=digest)
         self._set(aid, **fields)

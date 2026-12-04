@@ -9,6 +9,8 @@ import KeloShared
     private(set) var info: VaultState?
     private(set) var providers: [ModelProvider] = []
     private(set) var log: [VaultLogRow]?
+    /// The limit the next page of the log asks for; nil = the log is at its end (the server keeps 1000 rows, vault.py LOG_KEEP).
+    private(set) var logMore: Int?
     private(set) var message = ""
     /// The AI key page: a key was saved ("Saved") and the busy / removed marks
     private(set) var aiSaved = false
@@ -37,7 +39,20 @@ import KeloShared
     }
 
     func loadLog() async {
-        log = (try? await api.get("/api/vault/log?limit=200", as: [VaultLogRow].self)) ?? []
+        await loadLog(limit: 200)   // OPEN: page size, no provable source (listed for the guard)
+    }
+
+    /// The newest [limit] rows of the log (the server answers at most 1000 rows: vault.py LOG_KEEP).
+    func loadLog(limit: Int) async {
+        let rows = (try? await api.get("/api/vault/log?limit=\(limit)", as: [VaultLogRow].self)) ?? []
+        log = rows
+        logMore = ListPaging.nextLimit(asked: limit, got: rows.count, page: 200)   // OPEN: page size, no provable source (listed for the guard)
+            .flatMap { $0 <= 1000 ? $0 : nil }                                     // OPEN: code constant vault.py LOG_KEEP, not a provable source kind
+    }
+
+    func loadMoreLog() {
+        guard let more = logMore else { return }
+        jobs.run { [self] in await loadLog(limit: more) }
     }
 
     /// An entry of the list (or one still waiting for its value).

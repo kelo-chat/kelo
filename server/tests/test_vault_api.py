@@ -73,7 +73,7 @@ async def test_bad_sites_odd_values_and_wrong_items_are_refused(tmp_path):
         assert (await c.post("/api/vault/logins", json={"site": "github.com", "name": "acme"})).status_code == 422       # a service key's name is not reused
         assert (await c.post("/api/credentials", json={"name": "github", "hosts": ["api.github.com"], "placement": {"type": "bearer_header"}})).status_code == 409
         for body in ({"username": "a\nb", "password": "x"}, {"username": "a", "password": "x\ry"}, {"username": "", "password": "x"}, {"username": "a", "password": ""},
-                     {"username": "a" * 201, "password": "x"}, {"username": "a", "password": "x" * 513}):
+                     {"username": "a" * 201, "password": "x"}):   # a long password is kept whole (round 4): see test_caps_input_limits
             assert (await c.put("/api/vault/github/login", json=body)).status_code == 422, body
         assert (await c.put("/api/vault/ghost/login", json={"username": "a", "password": "b"})).status_code == 404
         assert (await c.put("/api/vault/acme/login", json={"username": "a", "password": "b"})).status_code == 404         # a service key takes no login

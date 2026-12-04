@@ -17,8 +17,11 @@ sealed interface ConnectError {
     /** No browser opened the service's own page. */
     data object NoBrowser : ConnectError
 
-    /** The chosen key file could not be read, or is too large to be a key file. */
+    /** The chosen key file could not be read. */
     data object FileUnreadable : ConnectError
+
+    /** The chosen key file is too large to be a key file: its size in whole kilobytes (rounded up). */
+    data class FileTooLarge(val kb: Int) : ConnectError
 }
 
 /** The server's words for [this]. */

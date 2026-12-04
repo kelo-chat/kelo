@@ -3,7 +3,8 @@
 The first title of a task is the owner's message cut short (activity.title_from). For a longer request, or a short answer like
 "너가", TaskNamer asks the model for a 2-6 word noun phrase in the background and renames the task; any failure keeps the first
 title. The request goes only to the owner's own configured model (the background one when set, else the main one): nothing new
-leaves the server.
+leaves the server. The request carries no output cap because hidden reasoning shares it on models that think (task names were cut,
+2026-11-27), and a cut answer is never used as a name.
 """
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 from .activity import is_short_reply
-from .providers import ChatRequest, TextDelta
+from .providers import CUT_SHORT, ChatRequest, Done, TextDelta
 
 log = logging.getLogger(__name__)
 
@@ -28,7 +29,6 @@ MAX_ANSWER = 80        # a longer answer is not a name (the model answered the r
 SHORT_REQUEST = 24     # a request this short is its own title
 TIMEOUT = 20.0
 NAMED_SOURCES = ("chat", "api")   # jobs, schedules and goals already have their own titles
-MAX_TOKENS = 30
 _PREFIX = re.compile(r"^\s*[^\W\d_]{1,12}\s*[:：]\s*")   # a one-word label and a colon in front (the prompt asks for none)
 
 
@@ -103,10 +103,16 @@ class TaskNamer:
             return
         provider, model = chosen
         prompt = NAME_PROMPT.format(request=request[:600]) + (EARLIER_NOTE.format(earlier=earlier[:600]) if earlier else "")
-        req = ChatRequest(model=model, messages=[{"role": "user", "content": prompt}], tools=[], max_tokens=MAX_TOKENS, extra={})
+        req = ChatRequest(model=model, messages=[{"role": "user", "content": prompt}], tools=[], max_tokens=None, extra={})
         parts: list[str] = []
+        finish = "stop"
         async for ev in self.stream_fn(provider, req, **self.key_args(provider)):
             if isinstance(ev, TextDelta):
                 parts.append(ev.text)
+            elif isinstance(ev, Done):
+                finish = ev.finish_reason
+        if finish in CUT_SHORT:   # the output cap ran out or the stream dropped (reasoning or answer): what arrived is a fragment, not a name
+            log.debug("task %s not named: the answer was cut", task_id)
+            return
         if name := clean_name("".join(parts)):
             self.rename(task_id, name)

@@ -35,7 +35,7 @@ def test_setup():
     db = sqlite3.connect(":memory:", check_same_thread=False)
     store = FollowStore(db)
     source = FakeSource()
-    planner = Planner(sources=[source])
+    planner = Planner(sources=[source], lead_days=lambda: [7, 1])
     finder = ItemFinder()
     runner = FollowRunner(store=store, finder=finder, planner=planner, sources=[source])
 
@@ -155,9 +155,9 @@ def test_replan_follow_item(test_setup):
 
     it = store.get_item("cal:123")
     assert it["state"] == "watching"
-    checks = store.list_checks(item_key="cal:123")
-    assert len(checks) == 1
-    assert checks[0]["state"] == "active"
+    assert store.list_checks(item_key="cal:123") == []   # no model plan: the bare plan tells the lead times only
+    assert it["plan"]["tell"]["lead"] == ["-7d", "-1d"]
+    assert it["plan"]["tell"]["reminded"] == ["-7d"]   # both leads have passed: the latest one is left for the next tick
 
 
 @pytest.mark.asyncio
@@ -249,7 +249,7 @@ def test_the_per_turn_line_names_the_next_five_and_is_in_the_turn(test_setup):
              "source": "calendar", "all_day": i == 1} for i in range(7)]
     line = follow_line(rows, "Asia/Seoul", datetime(2026, 11, 18, tzinfo=ZoneInfo("Asia/Seoul")))
     assert "2026-11-20 09:00 Item 0 (calendar)" in line and "2026-11-21 Item 1 (calendar)" in line
-    assert "Item 4" in line and "Item 5" not in line and "(+2 more)" in line and "follow_list" in line
+    assert "Item 4" in line and "Item 5" not in line and "(+2 more: call follow_list for all)" in line and "follow_list" in line
     assert follow_line([], "Asia/Seoul") == ""
     assert any(l.startswith("Kept for the owner") for l in turn_lines(tz_name="Asia/Seoul", follow=rows))
     assert not any(l.startswith("Kept for the owner") for l in turn_lines(tz_name="Asia/Seoul"))
@@ -296,3 +296,90 @@ def test_follow_remove_agent_tool_removes_the_item(test_setup):
     res = asyncio.run(by_name["follow_remove"].handler({"key": "cal:123"}))
     assert "Removed" in res and store.get_item("cal:123") is None
     assert "No follow item" in asyncio.run(by_name["follow_remove"].handler({"key": "cal:123"}))
+
+
+class _ReplanActivity:
+    def __init__(self):
+        self.notifications: list[tuple[str, str, str]] = []
+
+    def notify(self, note_type: str, title: str, detail: str, push: bool = False):
+        self.notifications.append((note_type, title, detail))
+
+
+class _ReplanClock:
+    def __init__(self, now: float):
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _replan_setup(starts_at: float, now: float, leads: list[str], *, stored_tell: dict | None = None):
+    """A runner whose planner answers `leads`, a watching chat item starting at `starts_at`, and a client for the replan route."""
+    import asyncio as _asyncio  # noqa: F401 (the tests drive ticks with asyncio.run)
+    import json as _json
+    from zoneinfo import ZoneInfo
+    from assistant.follow.items import ItemFinder
+    from assistant.providers.types import Done, TextDelta
+
+    clock = _ReplanClock(now)
+    answer = _json.dumps({"checks": [], "prep": [], "tell": {"lead": leads, "on_change": True}})
+
+    async def fake_stream(_provider, _req, **_kw):
+        yield TextDelta(text=answer)
+        yield Done(finish_reason="stop")
+
+    store = FollowStore(sqlite3.connect(":memory:", check_same_thread=False), clock=clock)
+    planner = Planner(stream_fn=fake_stream, model=lambda: ("agy", "m"), sources=[], lead_days=lambda: [7, 3, 1])
+    activity = _ReplanActivity()
+    runner = FollowRunner(store=store, finder=ItemFinder(calendar=lambda: [], tz=ZoneInfo("UTC")), planner=planner, sources=[],
+                          activity=activity, jitter=False, clock=clock, tz=ZoneInfo("UTC"))
+    item = UpcomingItem(key="chat:trip-1", kind="flight", title="Flight KE123", starts_at=starts_at, ends_at=starts_at + 7200,
+                        place="", refs={"flight": "KE123"}, source="chat")
+    plan = {"checks": [], "prep": [], "tell": stored_tell} if stored_tell is not None else None
+    store.save_item(item, plan=plan, state="watching")
+    app = FastAPI()
+    follow_routes(app, runner, auth=lambda: None)
+    return store, runner, clock, activity, TestClient(app)
+
+
+def _reminders(activity) -> list:
+    return [n for n in activity.notifications if n[0] == "follow_reminder"]
+
+
+def test_replan_sends_one_catch_up_not_every_passed_lead():
+    import asyncio
+    now = 1763500000.0
+    store, runner, clock, activity, client = _replan_setup(now + 20 * 3600, now, ["-7d", "-3d", "-1d"])
+
+    assert client.post("/api/follow/chat:trip-1/replan").status_code == 200
+    asyncio.run(runner.tick(clock.now))
+    assert len(_reminders(activity)) == 1   # the -1d only, the latest passed lead
+    asyncio.run(runner.tick(clock.now + 60))
+    assert len(_reminders(activity)) == 1
+
+
+def test_replan_sends_no_catch_up_while_a_later_lead_is_ahead():
+    import asyncio
+    now = 1763500000.0
+    starts = now + 30 * 3600
+    store, runner, clock, activity, client = _replan_setup(starts, now, ["-7d", "-1d"])
+
+    assert client.post("/api/follow/chat:trip-1/replan").status_code == 200
+    asyncio.run(runner.tick(clock.now))
+    assert _reminders(activity) == []
+
+    clock.now = starts - 86400 + 60
+    asyncio.run(runner.tick(clock.now))
+    assert len(_reminders(activity)) == 1
+
+
+def test_replan_does_not_repeat_a_lead_already_told():
+    import asyncio
+    now = 1763500000.0
+    store, runner, clock, activity, client = _replan_setup(
+        now + 20 * 3600, now, ["-1d"], stored_tell={"lead": ["-1d"], "reminded": ["-1d"]})
+
+    assert client.post("/api/follow/chat:trip-1/replan").status_code == 200
+    asyncio.run(runner.tick(clock.now))
+    assert _reminders(activity) == []

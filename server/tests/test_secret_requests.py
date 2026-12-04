@@ -14,6 +14,7 @@ from urllib.parse import unquote
 
 import httpx
 import pytest
+from datetime import datetime
 
 from assistant.netguard import Reply
 from assistant.providers import Done, TextDelta, ToolCall
@@ -311,7 +312,7 @@ async def test_request_card_waits_for_the_wallet_and_names_only_the_nickname(tmp
                 req = ev["request"]
                 assert (req["kind"], req["name"], req["label"], req["hosts"]) == ("card", "", "Order of 2 notebooks", ["shop.example.com"])
                 assert (await c.post(f"/api/secret-requests/{req['id']}/card", json={"card_id": "card_nope"})).status_code == 404
-                card = (await c.post("/api/wallet/cards", json={"label": "My Visa", "exp_month": 12, "exp_year": 2031, "auto_pay": False,
+                card = (await c.post("/api/wallet/cards", json={"label": "My Visa", "exp_month": 12, "exp_year": datetime.now().year + 3, "auto_pay": False,
                                                                  "last4": "4242", "brand": "visa",
                                                                  "e2e": {"blob": "QUJDREVG", "alg": "AES-256-GCM", "key_id": "k1"}})).json()
                 r = (await c.post(f"/api/secret-requests/{req['id']}/card", json={"card_id": card["id"]})).json()
@@ -455,7 +456,7 @@ async def test_a_checkout_job_asks_for_the_card_and_goes_on_with_it_when_the_wal
             await asyncio.sleep(0.02)
         assert req is not None and (req["kind"], req["name"], req["label"], req["hosts"]) == ("card", "", "Order of 2 notebooks", ["shop.example.com"])
         assert (await c.post(f"/api/secret-requests/{req['id']}/card", json={"card_id": "card_nope"})).status_code == 404
-        card = (await c.post("/api/wallet/cards", json={"label": "My Visa", "exp_month": 12, "exp_year": 2031, "auto_pay": False,
+        card = (await c.post("/api/wallet/cards", json={"label": "My Visa", "exp_month": 12, "exp_year": datetime.now().year + 3, "auto_pay": False,
                                                          "last4": "4242", "brand": "visa",
                                                          "e2e": {"blob": "QUJDREVG", "alg": "AES-256-GCM", "key_id": "k1"}})).json()
         r = (await c.post(f"/api/secret-requests/{req['id']}/card", json={"card_id": card["id"]})).json()

@@ -61,7 +61,7 @@ private struct LoginHead: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
             if let key = LoginSheetRules.forSite(hosts: hosts) {
-                MutedText(L(key, SecretRules.hostsText(hosts)), small: true)
+                ApprovalValueText(L(key, SecretRules.hostsText(hosts))).font(KeloFont.small).foregroundStyle(c.muted)
                     .multilineTextAlignment(centered ? .center : .leading)
             }
         }
@@ -86,7 +86,7 @@ public struct LoginCompactCard: View {
         VStack(alignment: .leading, spacing: 10) {
             LoginHead(login: login, hosts: hosts)
             if let reason {
-                Text(reason).font(KeloFont.body).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
+                ApprovalValueText(reason).font(KeloFont.body).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
             }
             PrimaryButton(L(R.string.secret_enter), action: onOpen)
                 .accessibilityIdentifier("kelo.secretEntry.open")

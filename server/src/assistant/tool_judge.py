@@ -52,7 +52,7 @@ class ToolJudge:
         if key in self._cache:
             return self._cache[key]
         try:
-            got = parse(await self.ask(SYSTEM, json.dumps(context, ensure_ascii=False)[:6000]))
+            got = parse(await self.ask(SYSTEM, json.dumps(context, ensure_ascii=False)))
         except Exception:  # noqa: BLE001 - unavailable: the caller keeps the call's card
             got = None
         if got is not None:

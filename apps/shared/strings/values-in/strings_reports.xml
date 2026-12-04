@@ -10,6 +10,9 @@
     <string name="report_reason_privacy">Membocorkan informasi pribadi</string>
     <string name="report_reason_other">Lainnya</string>
     <string name="report_comment_hint">Ada yang ingin ditambahkan? (opsional)</string>
+    <string name="report_reply_cut">Hanya %1$d karakter pertama dari balasan yang dikirim bersama laporan.</string>
+    <string name="report_asked_cut">Hanya %1$d karakter pertama dari pertanyaanmu yang dikirim bersama laporan.</string>
+    <string name="report_comment_cut">Hanya %1$d karakter pertama dari komentar yang dikirim bersama laporan.</string>
     <string name="report_include_asked">Kirim juga pesan yang kukirim sebelumnya</string>
     <string name="report_sent_title">Yang dikirim ke pengembang Kelo</string>
     <string name="report_sent_reply">Balasan yang kamu laporkan</string>

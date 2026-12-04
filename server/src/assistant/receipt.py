@@ -112,11 +112,26 @@ def _line(item: Any) -> tuple[str, str, int | None]:
     return text, "", int(next(g for g in m.groups() if g)) if m else None
 
 
+MONEY_KINDS = ("total", "currency", "unreadable_total")   # decided by code alone: a judge never sees or overrules them
+
+
+@dataclass
+class Issue:
+    """One thing compare() found: kind total | currency | unreadable_total | item | option | quantity. For the item kinds, `index` is the
+    approved line it is about (its position in the approved items) and `label` its name; `got` / `want` carry a quantity's numbers."""
+    kind: str
+    index: int = -1
+    label: str = ""
+    got: int | None = None
+    want: int | None = None
+
+
 @dataclass
 class Check:
     status: str                                    # "match" | "lower" | "mismatch"
     charged_text: str = ""
     problems: list[str] = field(default_factory=list)
+    issues: list[Issue] = field(default_factory=list)   # the same findings, structured (problems keeps the English words)
     difference: float | None = None                # charged - approved (same currency), None when not comparable
     notes: list[str] = field(default_factory=list)
 
@@ -134,19 +149,22 @@ def compare(approved_amount: float | None, approved_currency: str, approved_item
     if charged is None:
         chk.status = "mismatch"
         chk.problems.append("the charged total could not be read")
+        chk.issues.append(Issue("unreadable_total"))
         return chk
     if not currency_ok(approved_currency, found):
         chk.status = "mismatch"
         chk.problems.append(f"another currency ({'/'.join(sorted(found))} instead of {approved_currency})")
+        chk.issues.append(Issue("currency"))
     elif approved_amount is not None:
         chk.difference = round(charged - approved_amount, 2)
         if chk.difference > 0:
             chk.status = "mismatch"
             chk.problems.append("a higher total")
+            chk.issues.append(Issue("total"))
         elif chk.difference < 0:
             chk.status = "lower"
     lines = [_line(i) for i in charged_items or []]
-    for item in approved_items or []:
+    for index, item in enumerate(approved_items or []):
         name_t = _tokens(item.get("name", ""))
         opt_t = _tokens(_option_values(str(item.get("options", ""))))
         if not name_t:
@@ -156,14 +174,17 @@ def compare(approved_amount: float | None, approved_currency: str, approved_item
         seen_name = [ln for ln in lines if set(name_t) <= set(_tokens(ln[0] + " " + ln[1]))]
         if not seen_name:
             chk.problems.append(f"another item ({label} is not on the receipt)")
+            chk.issues.append(Issue("item", index, label))
             continue
         with_options = [ln for ln in seen_name if set(opt_t) <= set(_tokens(ln[0] + " " + ln[1]))]
         if not with_options:
             chk.problems.append(f"another option for {label}")
+            chk.issues.append(Issue("option", index, label))
             continue
         if not any(ln[2] is None or ln[2] == want for ln in with_options):
             got = next((ln[2] for ln in with_options if ln[2] is not None), want)
             chk.problems.append(f"quantity {got} instead of {want} for {label}")
+            chk.issues.append(Issue("quantity", index, label, got, want))
     if chk.problems:
         chk.status = "mismatch"
     return chk

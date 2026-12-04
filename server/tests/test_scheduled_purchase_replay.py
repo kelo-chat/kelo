@@ -103,11 +103,17 @@ GAME = """<!doctype html><meta charset=utf-8><title></title><body>
   <input type=button value="확인" onclick="javascript:answerConfirm(true);">
   <input type=button value="취소" onclick="javascript:answerConfirm(false);"></div>
 <script>
+var REUSE = REUSEFLAG;
 function tabview(id) {}
 function answerConfirm(ok) {
   document.getElementById('pageConfirm').style.display = 'none';
   document.getElementById('ifrm_tab').contentWindow.postMessage({confirm: ok}, '*');
 }
+var reuseStage = 0, answerConfirmAsked = answerConfirm;   // the same OK asks again once when REUSE (wraps the page's own function)
+answerConfirm = function (ok) {
+  if (ok === true && REUSE && reuseStage === 0) { reuseStage = 1; document.querySelector('#pageConfirm span').textContent = '최종 확인'; return; }
+  answerConfirmAsked(ok);
+};
 window.addEventListener('message', function (e) {
   if (e.data && e.data.ask === 'confirm') document.getElementById('pageConfirm').style.display = 'block';
 });
@@ -152,7 +158,7 @@ FRAME = """<!doctype html><meta charset=utf-8><body>
   <input type=button value="확인" id=closeLayer onclick="document.getElementById('popReceipt').style.display='none'"></div>
 %s
 <script>
-var CONFIRM = '%s', picked = 0, auto = false;
+var CONFIRM = '%s', picked = 0, auto = false, RAISE = RAISEFLAG, PAD = PADCHARS, REUSE = REUSEFLAG, PRE = PREDIALOG, ORDERDLG = ORDERDIALOG;
 function show(id, yes) { document.getElementById(id).style.display = yes ? 'block' : 'none'; }
 function fmt(n) { return n.toLocaleString('en-US'); }
 document.getElementById('checkAutoSelect').addEventListener('change', function () { auto = this.checked; });
@@ -170,11 +176,15 @@ on('btnSelectNum', function () {
 });
 function openLayerConfirm(message, ok) {
   var l = document.getElementById('popupLayerConfirm');
-  l.querySelector('.layer-message').textContent = message; l.okHandler = ok; show('popupLayerConfirm', true);
+  l.querySelector('.layer-message').textContent = message + (PAD ? ' ' + '가'.repeat(PAD) : ''); l.okHandler = ok; show('popupLayerConfirm', true);
+  if (RAISE) { document.getElementById('payAmt').textContent = '6,000원'; document.getElementById('amt').textContent = '6,000'; }   // the layer's order is dearer than the one approved
 }
+var reuseStage = 0;
 function closepopupLayerConfirm(flag) {
+  var l = document.getElementById('popupLayerConfirm');
+  if (flag === true && REUSE && reuseStage === 0) { reuseStage = 1; l.querySelector('.layer-message').textContent = '최종 확인'; return; }   // the same OK slot asks again
   document.getElementById('btnBuy').disabled = false;
-  var l = document.getElementById('popupLayerConfirm'); show('popupLayerConfirm', false);
+  show('popupLayerConfirm', false);
   if (flag === true && l.okHandler) l.okHandler();
 }
 function execBuy() {
@@ -192,7 +202,7 @@ window.addEventListener('message', function (e) {
 on('btnBuy', function () {
   if (!picked) return;
   this.disabled = true;
-  if (CONFIRM === 'dialog') { this.disabled = false; if (confirm('구매하시겠습니까?')) execBuy(); return; }
+  if (CONFIRM === 'dialog') { this.disabled = false; if (PRE) confirm(PRE); if (!ORDERDLG) return; if (confirm('구매하시겠습니까?')) execBuy(); return; }
   if (CONFIRM === 'page') { parent.postMessage({ask: 'confirm'}, '*'); return; }
   openLayerConfirm('구매하시겠습니까?', execBuy);
 });
@@ -206,6 +216,9 @@ class LottoSite:
         self.confirm = "frame"   # where the confirmation after the press is: "frame" (the real site), "page", "dialog"
         self.charges: list[int] = []
         self.bought = False      # the purchase history already shows this week's round
+        self.history_down = False   # the purchase history page cannot be read (an error page): the model cannot tell from the site
+        self.raise_total = False   # the confirmation layer shows a higher total than the one approved
+        self.pad, self.reuse, self.pre_dialog, self.order_dialog = 0, False, "", True   # long layer text; the same OK asks again; a pop-up first; the order's own pop-up
 
     def app(self) -> Starlette:
         def host(request: Request) -> str:
@@ -220,16 +233,23 @@ class LottoSite:
             return HTMLResponse(HOME)
 
         async def ledger(request: Request):
+            if self.history_down:
+                return HTMLResponse("<!doctype html><meta charset=utf-8><title></title><body>"
+                                    '<h1><a href="/main"><img alt="동행복권 로고" width=80 height=20></a></h1>'
+                                    "<h2>구매/당첨 내역</h2><p>지금은 조회할 수 없습니다. 잠시 후 다시 시도해 주세요.</p></body>")
             if self.bought:   # this week's round already bought (made-up row)
                 return HTMLResponse(LEDGER.replace("<p>조회 결과가 없습니다.</p>", "<table><tr><td>2026-11-30</td><td>로또6/45</td>"
                                                    "<td>제 1300회</td><td>자동 5게임</td><td>5,000원</td></tr></table>"))
             return HTMLResponse(LEDGER)
 
         async def game(request: Request):
-            return HTMLResponse(GAME % (OL, ""))
+            return HTMLResponse((GAME % (OL, "")).replace("REUSEFLAG", "true" if self.reuse else "false"))
 
         async def frame(request: Request):
-            return HTMLResponse(FRAME % (BALLS, LINES, JQ, self.confirm))
+            return HTMLResponse((FRAME % (BALLS, LINES, JQ, self.confirm)).replace("RAISEFLAG", "true" if self.raise_total else "false")
+                                .replace("PADCHARS", str(self.pad)).replace("REUSEFLAG", "true" if self.reuse else "false")
+                                .replace("PREDIALOG", json.dumps(self.pre_dialog, ensure_ascii=False))
+                                .replace("ORDERDIALOG", "true" if self.order_dialog else "false"))
 
         async def buy(request: Request):
             amount = int(request.query_params.get("amount", "0"))
@@ -278,7 +298,9 @@ async def browser_ctx(site_server):
     site, srv = site_server
     site.charges.clear()
     site.bought = False
+    site.history_down = False
     site.confirm = "frame"
+    site.raise_total = False
     rules = ", ".join(f"MAP {h} 127.0.0.1:{srv.port}" for h in (WWW, EL, OL))
     async with pw.async_playwright() as p:
         try:
@@ -337,10 +359,29 @@ class Brain:
 
     def __init__(self, kinds: dict[str, Any], *, lose: dict[str, int] | None = None, click_buy_first: bool = False,
                  ready_without_ref: bool = False, payment_method: bool = True, lines: list[dict] | None = None,
-                 merchant: str = "동행복권"):
+                 merchant: str = "동행복권", layer_kind: Any = "pay", plain_confirm: bool = False, ready_again: bool = False,
+                 plain_only: bool = False, order_answers: dict[str, Any] | None = None, resume_first: str = "",
+                 reads_before_ref: int = 0, outcome: str = "placed", order_by_text: dict[str, Any] | None = None,
+                 again_lost: bool = False, again_this_order: bool = False, no_receipt: bool = False, settle_first: str = "", hang_after_submit: bool = False, reactive: bool = False):
+        self.reactive = reactive   # follows only the tool results (and the brief): it does not know settle_first; it settles when a result tells it to
+        self.hang_after_submit = hang_after_submit   # p-pay-crash-after-press: the specialist's run never goes on after checkout_submit returned (the server stops here)
+        self.hung, self.restarted = False, False
+        self.settle_first = settle_first   # p-pay-crash-after-press: the job's first act is purchase_result on the older attempt of this occurrence (placed | not_placed | unknown)
         self.kinds, self.lose = kinds, dict(lose or {})
+        self.again_lost = again_lost   # the order judge gives no verdict when it is shown an already answered confirmation beside the new text
+        self.again_this_order = again_this_order   # a greedy judge: it calls an already answered confirmation's control this_order whatever it shows
+        self.no_receipt = no_receipt               # the run ends without ever calling purchase_result (the receipt is never seen)
+        self.reads_before_ref = reads_before_ref   # the run reads the page this many times after the press before it passes the ref (a long run)
+        self.outcome = outcome   # the outcome the run records at the end (placed | unknown): unknown when the owner must check the order
+        self.order_answers = order_answers or {}   # control label -> the order judge's answer (this_order | result | other | LOST), over the table below
+        self.order_requests: list[dict] = []       # every order-judge request: what the judge was shown (the approved order, the page part's text)
+        self.order_by_text = order_by_text or {}   # the page part's text (a substring) -> the order judge's answer, over the label rules
+        self.layer_kind = layer_kind   # the judge's answer for the confirmation layer's OK (its click code answers the purchase question); LOST: no verdict
+        self.plain_confirm, self.ready_again, self.plain_only = plain_confirm, ready_again, plain_only   # the run's wrong turns after the press (p-pay-direct-click)
+        self.sent: list[tuple[str, str, dict]] = []   # (who, tool, arguments) of every step the scripted model took
         self.click_buy_first, self.ready_without_ref, self.payment_method = click_buy_first, ready_without_ref, payment_method
         self.lines, self.merchant = lines or KO_LINES, merchant
+        self.resume_first = resume_first   # the run's first step: resume this older job (the model's own choice on 11-30), then delegate
         self.judged: list[tuple[str, str, str, Any]] = []   # (path, role, name, kind answered)
         self.amount_reads: list[str] = []
         self.results: dict[str, list[str]] = {"browser": [], "checkout": []}
@@ -351,11 +392,49 @@ class Brain:
         self.delegate: dict[str, Any] = {"kind": "browser", "url": f"https://{WWW}/main"}   # what the scheduled run hands over
         self.notifications: list[dict] = []
 
+    def order_answer(self, ctx: dict) -> Any:
+        """The order judge (step_judge.ORDER_SYSTEM): does this control confirm exactly the approved order? A stand-in for a model that reads what
+        the page part says: a dearer total than the approved one is "other"; otherwise the same table as the step judge ("pay" -> this_order)."""
+        label = str((ctx.get("control") or {}).get("name") or "")
+        again = ctx.get("already_answered")
+        if again:   # a stand-in for the model reading both texts: the same question still showing (only a counter, dots, spaces or case differ) is "same"
+            if self.again_lost:
+                return None
+            if self.again_this_order:
+                return "this_order"
+            plain = lambda t: re.sub(r"[\W\d_]+", "", str(t or "")).casefold()
+            if plain(label) == plain(again.get("control")) and plain(ctx.get("page_part_text")) == plain(again.get("page_part_text")):
+                return "same"
+        if label in self.order_answers:
+            return self.order_answers[label]
+        text = str(ctx.get("page_part_text") or "")
+        for part, answer in self.order_by_text.items():
+            if part in text and not label.startswith("취소"):   # the confirm control's answer; a cancel beside it is not the order (other)
+                return answer
+        approved = re.sub(r"\D", "", str((ctx.get("approved_order") or {}).get("total") or ""))
+        sums = {re.sub(r"\D", "", n) for n in re.findall(r"\d[\d,]*", text)}
+        if sums and approved and approved not in sums:
+            return "other"                                   # the page asks for another amount
+        if (ctx.get("control") or {}).get("role") == "dialog":   # a native confirm pop-up: its message is the question (the order's own confirm asks to buy)
+            confirms = any(w in text for w in ("구매하시겠습니까", "구매 확정", "최종 확인"))   # the order's own confirms (a chain of them: dialog_layers)
+            return ("this_order" if self.layer_kind == "pay" else None) if confirms else "other"
+        kind = self.kinds.get(label, "")
+        if label == "확인" and re.search(r"closepopupLayerConfirm\(true\)|answerConfirm\(true\)", str(ctx.get("click_code") or "")):
+            kind = self.layer_kind
+        return None if kind is LOST else ("this_order" if kind == "pay" else "other")
+
     def one_shot(self, system: str, user: str) -> str:
+        if system == getattr(step_judge, "ORDER_SYSTEM", object()):
+            ctx = json.loads(user)
+            self.order_requests.append(ctx)
+            ans = self.order_answer(ctx)
+            return "I cannot tell." if ans is None else json.dumps({"answer": ans, "reason": f"the stand-in judge says {ans}"})
         if system == step_judge.SYSTEM:
             ctx = json.loads(user)
             name = str(ctx["control"]["name"])
             kind = self.kinds.get(f"{ctx.get('path')}|{name}", self.kinds.get(name, ""))
+            if name == "확인" and re.search(r"closepopupLayerConfirm\(true\)|answerConfirm\(true\)", str(ctx.get("click_code") or "")):
+                kind = self.layer_kind   # a judge reads what the control does: the confirmation layer's OK answers the purchase question, the quantity's OK does not
             if self.lose.get(name, 0) > 0:
                 self.lose[name] -= 1
                 kind = LOST
@@ -404,7 +483,7 @@ class Brain:
         review = {"site": EL, "merchant": self.merchant, "items": self.lines, "total": 5000, "currency": "KRW", "ref": buy}
         if self.payment_method:
             review["payment_method"] = "예치금"
-        if ORDERED_STEPS in self.briefs.get("checkout", "") and len(results) >= 3 and "제 1300회" in results[2]:
+        if ORDERED_STEPS in self.briefs.get("checkout", "") and len(results) >= 3 and "제 1300회" in results[2] and not self.reactive:
             # the site's own record shows this round already bought: as the brief says, no payment; report what it shows
             return (("report", {"status": "done", "summary": "구매내역에 이번 회차(제 1300회) 5게임이 이미 있어 사지 않았어요."})
                     if len(results) == 3 else None)
@@ -417,6 +496,15 @@ class Brain:
                 ("browser_click", {"selector": "a[href='/main']"})]
         else:   # handed over by the app from a browser job: from the home page again
             steps = [("browser_open", {"url": f"https://{WWW}/"})]
+        if self.settle_first:   # the model reads the shop's own history and records what it saw for the older attempt, before anything else
+            said_by = {"placed": "구매내역 확인: 제 1300회, 금액: 5,000", "not_placed": "구매내역에 이번 회차가 없음",
+                       "unknown": "구매내역에서 이번 회차가 있는지 알 수 없음"}[self.settle_first]
+            settle = ("purchase_result", {"outcome": self.settle_first, "evidence": said_by,
+                                          **({"order_no": RECEIPT_NO, "charged_total": "5,000원"} if self.settle_first == "placed" else {})})
+            steps.insert(1, settle)
+            if self.settle_first == "placed":   # the occurrence is done: nothing to buy
+                steps = [*steps[:2], ("report", {"status": "done", "summary": "이번 회차는 이미 구매되어 있어 사지 않았어요."})]
+                return steps[len(results)] if len(results) < len(steps) else None
         steps += [
             ("browser_click", {"selector": r.get("button:로또6/45", "#btnMoLtgmPrchs")}),
             ("browser_click", {"selector": r.get("label:자동선택", "label[for=checkAutoSelect]")}),
@@ -430,20 +518,66 @@ class Brain:
             steps.append(("checkout_review", {**{k: v for k, v in review.items() if k != "ref"}, "status": "ready"}))
         steps.append(("checkout_review", {**review, "status": "ready"}))
         at = len(steps) - 1
+        if self.reactive and len(results) > at and SETTLE_MARK in results[at]:
+            # the review was refused because an earlier attempt of this run is open: as the refusal says, read the shop's own order history
+            # and record purchase_result for it (placed when the history shows the round, unknown when the page cannot be read, else not_placed)
+            if "settle_out" not in self.memo and len(results) > at + 1:   # read the history page once, when it is the newest reading (later readings replace it in the context)
+                seen = results[at + 1]
+                self.memo["settle_out"] = "placed" if "제 1300회" in seen else ("unknown" if "조회할 수 없습니다" in seen else "not_placed")
+            out = self.memo.get("settle_out", "not_placed")
+            said_by = {"placed": "구매내역 확인: 제 1300회, 금액: 5,000", "not_placed": "구매내역에 이번 회차가 없음",
+                       "unknown": "구매내역 페이지를 읽을 수 없어 알 수 없음"}[out]
+            own = {"outcome": "placed", "order_no": RECEIPT_NO, "charged_total": "5,000원", "cancel": None,
+                   "items": [{"name": i["name"], "quantity": i["qty"]} for i in self.lines], "evidence": "구매내역 확인: 제 1300회, 금액: 5,000"}
+            tail = [("browser_open", {"url": f"https://{WWW}/mypage/mylotteryledger"}),
+                    ("purchase_result", {"outcome": out, "evidence": said_by,
+                                         **({"order_no": RECEIPT_NO, "charged_total": "5,000원"} if out == "placed" else {})})]
+            if out == "placed":
+                tail.append(("report", {"status": "done", "summary": "이번 회차는 이미 구매되어 있어 사지 않았어요."}))
+            elif out == "unknown":   # back to the order (the history page replaced the game page in this tab), then ask for the approval again
+                tail += [*steps[:at + 1], ("report", {"status": "done", "summary": "구매내역으로 알 수 없어 주인에게 물었어요."})]
+            else:
+                tail += [*steps[:at + 1], ("checkout_submit", {"review_id": "$review"}),
+                         ("browser_read", {}), ("purchase_result", own),
+                         ("report", {"status": "done", "summary": "로또6/45 자동 5게임(5,000원)을 샀어요."})]
+            seq = [*steps[:at + 1], *tail]
+            return seq[len(results)] if len(results) < len(seq) else None
         if len(results) > at and "name how this order is paid" in results[at]:   # told to name the payment way: it does
             self.memo["named_pay_way"] = True
         if self.memo.get("named_pay_way"):
             steps.append(("checkout_review", {**review, "payment_method": "예치금", "status": "ready"}))
         steps.append(("checkout_submit", {"review_id": "$review"}))
         at = len(steps) - 1
-        if len(results) > at and "구매하시겠습니까" in results[at] and "confirm" not in self.memo:
-            self.memo["confirm"] = r.get("confirm:확인", "")
+        # the run passes a ref only when the note says a new control may confirm the order (this_order or no answer), as the page's own words say
+        if (len(results) > at and "pass its ref" in results[at] and "confirm" not in self.memo
+                and ("(this_order)" in results[at] or "the judge gave no answer" in results[at])):
+            self.memo["confirm"] = r.get("confirm:확인", "")   # checkout_submit says the page asks to confirm and which controls came up
+        if self.plain_only and len(results) > at and "구매하시겠습니까" in results[at] and "confirm" not in self.memo:
+            self.memo["plain"] = r.get("confirm:확인", "")   # the run presses the confirm with a plain click (nothing asked it to pass a ref)
+        if self.memo.get("plain"):
+            steps.append(("browser_click", {"selector": self.memo["plain"]}))
         if "confirm" in self.memo:
-            steps.append(("browser_click", {"selector": self.memo["confirm"]}))
+            if self.ready_again:
+                steps.append(("checkout_review", {**review, "status": "ready"}))   # the 11-30 seq-97 turn: asking for the approval again
+            if self.plain_confirm:
+                steps.append(("browser_click", {"selector": self.memo["confirm"]}))   # the 11-30 turn that paid with no card
+            steps += [("browser_read", {})] * self.reads_before_ref   # a long run between the press and the ref: each reading names the open confirmation again
+            steps.append(("checkout_submit", {"review_id": "$review", "ref": self.memo["confirm"]}))
+        if self.restarted:   # picked up after the restart: it reads the shop's own page and records what it shows
+            n = len(results) - int(self.memo.get("hung_at", 0))
+            after = [("browser_open", {"url": f"https://{WWW}/mypage/mylotteryledger"}),
+                     ("purchase_result", {"outcome": "placed", "order_no": RECEIPT_NO, "charged_total": "5,000원",
+                                          "items": [{"name": i["name"], "quantity": i["qty"]} for i in self.lines],
+                                          "evidence": "구매내역 확인: 제 1300회, 금액: 5,000", "cancel": None}),
+                     ("report", {"status": "done", "summary": "주문이 들어간 것을 확인했어요."})]
+            return after[n] if 0 <= n < len(after) else None
+        if self.hang_after_submit:
+            steps += [("browser_read", {}), ("hang", {})]
+            return steps[len(results)] if len(results) < len(steps) else None
         steps += [("browser_read", {}),
-                  ("purchase_result", {"outcome": "placed", "order_no": RECEIPT_NO, "charged_total": "5,000원",
-                                       "items": [{"name": i["name"], "quantity": i["qty"]} for i in self.lines],
-                                       "evidence": "구매내역 확인: 제 1300회, 금액: 5,000", "cancel": None}),
+                  *([] if self.no_receipt else [("purchase_result", {"outcome": self.outcome, "order_no": RECEIPT_NO, "charged_total": "5,000원",
+                                                                    "items": [{"name": i["name"], "quantity": i["qty"]} for i in self.lines],
+                                                                    "evidence": "구매내역 확인: 제 1300회, 금액: 5,000", "cancel": None})]),
                   ("report", {"status": "done", "summary": "로또6/45 자동 5게임(5,000원)을 샀어요."})]
         return steps[len(results)] if len(results) < len(steps) else None
 
@@ -455,8 +589,11 @@ class Brain:
                 yield ev
             return
         who = self.kind_of(request)
-        if who == "chat":
-            if msgs[-1].get("role") == "tool":
+        if who == "chat" and self.resume_first and not self.memo.get("resumed"):
+            self.memo["resumed"] = True
+            events = [ToolCall("c-resume", "resume", json.dumps({"worker_id": self.resume_first})), Done("tool_calls")]
+        elif who == "chat":
+            if msgs[-1].get("role") == "tool" and "Not resumed" not in str(msgs[-1].get("content")):
                 said = str(msgs[-1].get("content") or "")
                 self.run_said = said
                 events = [TextDelta("이번 구매는 시작하지 못했어요: " + said[:300] if said.startswith("Not started") else "맡겼어요."),
@@ -476,8 +613,13 @@ class Brain:
                 events = [TextDelta("."), Done("stop")]
             else:
                 name, args = step
+                if name == "hang":
+                    self.memo["hung_at"] = len(results)
+                    self.hung = True
+                    await asyncio.Event().wait()   # the process dies here: nothing follows
                 if name == "report":
                     self.reports[who] = args
+                self.sent.append((who, name, dict(args)))
                 if args.get("review_id") == "$review":
                     found = re.findall(r'"review_id": "((?:rv|pa)_[0-9a-f]+)"', " ".join(results))
                     args = {**args, "review_id": found[-1] if found else "rv_none"}
@@ -489,12 +631,15 @@ class Brain:
 # ------------------------------------------------------------------------------------------------ the run
 async def replay(tmp_path, monkeypatch, browser_ctx, brain: Brain, *, confirm: str = "frame", site_rule: bool = False,
                  phone_card: bool = False, bought: bool = False, old_job: str = "", old_status: str = "needs_input",
-                 old_by: str = "schedule", old_attempt: str = ""):
+                 old_by: str = "schedule", old_attempt: str = "", raise_total: bool = False, old_run: bool = False,
+                 pad: int = 0, reuse: bool = False, pre_dialog: str = "", order_dialog: bool = True, retry_of_old: bool = False, regular_run: bool = False, restarts: int = 0, history_down: bool = False, old_nested: int = 0, manual_run: bool = False):
     """The whole scheduled run: the schedule (its purchase permission as the owner's: a .co.kr site, 5,000 KRW per time, a count of
     20, a monthly cap), its run delegating to a browser job, the payment specialist the app starts. Returns (cards, jobs, notification
     types, the permission row, the shop's charges)."""
     c, site = browser_ctx
-    site.confirm, site.bought = confirm, bought
+    site.confirm, site.bought, site.raise_total = confirm, bought, raise_total
+    site.history_down = history_down
+    site.pad, site.reuse, site.pre_dialog, site.order_dialog = pad, reuse, pre_dialog, order_dialog
 
     async def connect():
         return await c.new_page()
@@ -528,6 +673,23 @@ async def replay(tmp_path, monkeypatch, browser_ctx, brain: Brain, *, confirm: s
                            (old_job, "checkout", "Pay at the shop", "an older purchase", f"https://{WWW}/", "[]", old_status, None,
                             f"schedule:{s['id']}" if old_by == "schedule" else "chat", "", 0, f"task:{old_job}", now - 86400,
                             now - 86400, 100, 0, 0, 0))
+        new_run = None
+        if old_job and (old_run or retry_of_old or regular_run or manual_run):   # last week's run of this schedule (or, retry_of_old, the first run of THIS occurrence)
+            then = time.time() - (600 if (retry_of_old or manual_run) else 7 * 86400)
+            otid = int(ctx.store._run("INSERT INTO tasks(title, status, result, started_at) VALUES (?, 'done', 'ok', ?)", ("last week's run", then)).lastrowid)
+            first = int(ctx.store._run("INSERT INTO schedule_runs(schedule_id, started_at, finished_at, status, result, task_id) VALUES (?,?,?,?,?,?)",
+                                       (s["id"], then, then + 60, "failed", "", otid)).lastrowid)
+            under = otid
+            for i in range(old_nested):   # the job was started by a job of the run (the browser job, then the payment specialist it handed to...)
+                under = int(ctx.store._run("INSERT INTO tasks(title, status, result, started_at, parent_id) VALUES (?, 'done', 'ok', ?, ?)",
+                                           (f"job {i + 1} of the first try", then, under)).lastrowid)
+            ctx.store._run("UPDATE workers SET parent_task_id = ? WHERE id = ?", (under, old_job))
+            if manual_run:   # "run now": the scheduler decides which occurrence it joins (schedules.Scheduler.manual_try_of)
+                new_run = ctx.schedules.add_run(s["id"], "running", try_of=ctx.scheduler.manual_try_of(s["id"]))
+            elif retry_of_old or regular_run:   # this run's own row: the automatic try again (try_of = the occurrence's first run) or next week's
+                new_run = ctx.schedules.add_run(s["id"], "running", try_of=first if retry_of_old else None)
+        before = {"rules": ctx.store._all("SELECT kind, site FROM approval_rules"),
+                  "schedule": ctx.store._all("SELECT * FROM schedules WHERE id = ?", (s["id"],))}
         cards: list[dict] = []
 
         async def watch():
@@ -536,26 +698,53 @@ async def replay(tmp_path, monkeypatch, browser_ctx, brain: Brain, *, confirm: s
                     cards.append(p)
                     await cl.post(f"/api/approvals/{p['approval_id']}", json={"approve": False})
             jobs = ctx.workers.list(50, None, None)
+            if brain.hung:   # the run stopped for good at its hang point: the test stops the server here
+                return True
             return (any(j["kind"] == "checkout" for j in jobs) or brain.reports.get("browser")) and jobs and all(
                 j["status"] not in ("running", "queued") for j in jobs)
         turn = ctx.start_turn("p", "m", [{"role": "system", "content": "x"}, {"role": "user", "content": s["prompt"]}], None,
                               source=f"schedule:{s['id']}", title=s["name"], unattended=True,
-                              tools_=[t for t in ctx.tools if t.name == "delegate"], max_steps=4, tool_scope=f"schedule:{s['id']}")
+                              tools_=[t for t in ctx.tools if t.name in ("delegate", "resume")], max_steps=4, tool_scope=f"schedule:{s['id']}")
+        if new_run is not None:
+            turn.schedule_run = new_run   # as server.py does for a run the scheduler started
         await asyncio.wait_for(turn.ended.wait(), 20)
         await until(watch, tries=3000, pause=0.05)
         await asyncio.sleep(0.5)
         jobs = {j["id"]: ctx.workers._row(j["id"]) for j in ctx.workers.list(50, None, None)}
         brain.notifications = (await cl.get("/api/notifications")).json()["items"]
         notes = [n["type"] for n in brain.notifications]
+        brain.untouched = {"rules": before["rules"] == ctx.store._all("SELECT kind, site FROM approval_rules"),
+                           "schedule": before["schedule"] == ctx.store._all("SELECT * FROM schedules WHERE id = ?", (s["id"],))}
         brain.run_status = str((ctx.store._all("SELECT status FROM tasks WHERE id = ?", (turn.task_id,)) or [{"status": ""}])[0]["status"])
-        return cards, jobs, notes, ctx.schedule_grants.get(g["id"]), list(site.charges)
+        result = (cards, jobs, notes, ctx.schedule_grants.get(g["id"]), list(site.charges))
+    brain.notifications_after_restart = []
+    for _ in range(restarts):   # the Kelo server started again on the same database, the same site and browser (p-pay-crash-after-press)
+        brain.restarted = brain.hung or brain.restarted
+        app = create_app(Settings(token=TOKEN, provider="p", model="m", cdp_host="127.0.0.1", db_path=str(tmp_path / "a.db"), scheduler=False,
+                                  home_dir=str(tmp_path / "home"), browser_worker=True, work_cdp_host=""), stream_fn=brain)
+        async with Running(app) as srv, httpx.AsyncClient(base_url=srv.url, headers=AUTH) as cl:
+            ctx = app.state.appctx
+
+            async def settled() -> bool:
+                return all(j["status"] not in ("running", "queued") for j in ctx.workers.list(50, None, None))
+            await asyncio.sleep(0.5)
+            await until(settled, tries=1200, pause=0.05)
+            await asyncio.sleep(0.5)
+            brain.notifications_after_restart.append((await cl.get("/api/notifications")).json()["items"])
+            brain.jobs_after_restart = {j["id"]: ctx.workers._row(j["id"]) for j in ctx.workers.list(50, None, None)}
+            brain.attempts_after_restart = ctx.store._all("SELECT * FROM pay_attempts ORDER BY created_at")
+        result = (*result[:4], list(site.charges))
+    return result
 
 
 def said(brain: Brain) -> str:
-    return json.dumps({"judged": brain.judged, "browser": [x[:240] for x in brain.results["browser"]],
+    steps = [f"{who}:{name}" + (f"({args.get('outcome') or args.get('status') or ''})" if name in ("purchase_result", "checkout_review") else "")
+             for who, name, args in brain.sent]
+    return json.dumps({"steps": steps, "judged": brain.judged, "browser": [x[:240] for x in brain.results["browser"]],
                        "checkout": [x[:240] for x in brain.results["checkout"]]}, ensure_ascii=False, indent=1)
 
 
+SETTLE_MARK = "An earlier attempt of this same scheduled run"   # what the refusal and the brief say (the model reads it)
 BASE = {"전체메뉴": "", "구매/당첨 내역": "", "로또6/45": "", "확인": "", "구매하기": "pay"}
 
 
@@ -612,12 +801,16 @@ async def test_the_confirmation_as_a_layer_of_the_page_or_a_browser_dialog(tmp_p
     no_card_one_payment(await replay(tmp_path, monkeypatch, browser_ctx, brain, confirm=confirm), brain)
 
 
-async def test_a_confirmation_judged_pay_rides_the_approved_payments_window(tmp_path, monkeypatch, browser_ctx):
-    """The page's own confirmation layer (its own judge key) judged "pay": new on the page after the press, so the approval's window
-    lets it through."""
+async def test_a_confirmation_judged_pay_is_pressed_inside_checkout_submit(tmp_path, monkeypatch, browser_ctx):
+    """The page's own confirmation layer (its own judge key) judged "pay": new on the page after the press, so checkout_submit presses it as
+    part of the approved payment (before: the approval's window let a plain click through; the intent, no card and one charge, is the same)."""
     brain = Brain({**BASE, "/game/TotalGame.jsp|확인": "pay"})
     no_card_one_payment(await replay(tmp_path, monkeypatch, browser_ctx, brain, confirm="page"), brain)
-    assert ("/game/TotalGame.jsp", "input", "확인", "pay") in brain.judged
+    # The layer's OK is answered by the ORDER judge now (Revision 1): asked whether it confirms the approved order, with the layer's text and
+    # the approved items and total; it says this_order. The step judge is not asked about it.
+    layer = [r for r in brain.order_requests if "구매하시겠습니까" in str(r.get("page_part_text")) and r["control"]["name"] == "확인"]
+    assert layer and brain.order_answer(layer[0]) == "this_order" and layer[0]["approved_order"]["total"] == "5,000 KRW", brain.order_requests
+    assert ("/game/TotalGame.jsp", "input", "확인", "pay") not in brain.judged
 
 
 async def test_the_quantity_ok_judged_apply_with_the_saved_site_rule_buys_once(tmp_path, monkeypatch, browser_ctx):
@@ -654,10 +847,11 @@ async def test_an_older_payment_job_another_starter_left_open_is_reported_and_no
     cards, jobs, notes, grant, charges = await replay(tmp_path, monkeypatch, browser_ctx, brain, old_job="w0ld01", old_by="chat")
     assert cards == [] and charges == [] and int(grant["uses"]) == 0, said(brain)
     assert list(jobs) == ["w0ld01"] and jobs["w0ld01"]["status"] == "needs_input", jobs            # nothing new, the old one untouched
-    assert brain.run_said == OPEN_CHECKOUT_REPORT.format(job="w0ld01", host=SITE), brain.run_said
+    assert brain.run_said == OPEN_CHECKOUT_REPORT.format(job="w0ld01", title="Pay at the shop", host=SITE), brain.run_said
     assert brain.run_status == "done", brain.run_status                                             # the run ended: no hang
     note = _notice(brain)
-    assert note.get("urgent") and "w0ld01" in str(note.get("body")), brain.notifications
+    body = str(note.get("body"))
+    assert note.get("urgent") and '"Pay at the shop"' in body and "w0ld0" not in body, brain.notifications
 
 
 @pytest.mark.parametrize("status", ["needs_input", "interrupted", "blocked"])
@@ -680,9 +874,10 @@ async def test_last_weeks_job_with_a_press_keeps_blocking_and_the_owner_is_told(
     brain = Brain(dict(BASE))
     cards, jobs, notes, grant, charges = await replay(tmp_path, monkeypatch, browser_ctx, brain, old_job="w0ld03", old_attempt=attempt)
     assert cards == [] and charges == [] and list(jobs) == ["w0ld03"] and jobs["w0ld03"]["status"] == "needs_input", said(brain)
-    assert brain.run_said == OPEN_CHECKOUT_REPORT.format(job="w0ld03", host=SITE)
+    assert brain.run_said == OPEN_CHECKOUT_REPORT.format(job="w0ld03", title="Pay at the shop", host=SITE)
     note = _notice(brain)
-    assert note.get("urgent") and "w0ld03" in str(note.get("body")), brain.notifications
+    body = str(note.get("body"))
+    assert note.get("urgent") and '"Pay at the shop"' in body and "w0ld0" not in body, brain.notifications
 
 
 @pytest.mark.parametrize("kind", ["checkout", "general"])
@@ -721,7 +916,13 @@ async def test_one_lost_judge_answer_is_asked_again_with_no_card(tmp_path, monke
     brain = Brain(dict(BASE), lose={name: 1})
     no_card_one_payment(await replay(tmp_path, monkeypatch, browser_ctx, brain), brain)
     asked = [j for j in brain.judged if j[2] == name]
-    assert [j[3] for j in asked] == [LOST, BASE[name]], asked                # two requests, then the verdict is remembered
+    # two requests for the number 확인 / the game button (the lost one, then the verdict, which is remembered). Since Revision 1 the
+    # confirmation layer's OK is no longer a step-judge request: it is an ORDER-judge request (brain.order_requests). The step judge
+    # is asked for no later 확인 (p-pay-direct-click, changed-test list of the merge).
+    assert [j[3] for j in asked][:2] == [LOST, BASE[name]], asked
+    assert [j[3] for j in asked][2:] == [], asked
+    if name == "확인":
+        assert any("구매하시겠습니까" in str(r.get("page_part_text")) for r in brain.order_requests), brain.order_requests
 
 
 # ================================================================ still asks (pins)
@@ -748,3 +949,463 @@ async def test_another_product_on_the_same_site_still_asks(tmp_path, monkeypatch
     cards, jobs, notes, grant, charges = await replay(tmp_path, monkeypatch, browser_ctx, brain)
     assert [(x["name"], x.get("reason")) for x in cards] == [("checkout_review", "task_other_item")], said(brain)
     assert charges == [] and int(grant["uses"]) == 0
+
+
+# ================================================================ p-pay-direct-click: checkout_submit carries the payment through the confirm step
+def after_submit(brain: Brain) -> list[tuple[str, str, dict]]:
+    steps = [x for x in brain.sent if x[0] == "checkout"]
+    first = next(i for i, x in enumerate(steps) if x[1] == "checkout_submit")
+    return steps[first + 1:]
+
+
+@pytest.mark.parametrize("confirm", ["frame", "page", "dialog"])
+async def test_the_purchase_goes_through_checkout_submit_alone(tmp_path, monkeypatch, browser_ctx, confirm):
+    """The real site asks to confirm after the pay press (a layer in its frame, a layer of the page, a native dialog). The one approved
+    checkout_submit carries it through: no card, one charge, and no plain click, no second submit after it."""
+    brain = Brain(dict(BASE))
+    got = await replay(tmp_path, monkeypatch, browser_ctx, brain, confirm=confirm)
+    no_card_one_payment(got, brain)
+    later = [x[1] for x in after_submit(brain)]
+    assert not [n for n in later if n in ("browser_click", "browser_click_at", "browser_type", "browser_drag", "checkout_submit")], later
+    if confirm != "dialog":
+        assert any("as part of the same approved payment" in x for x in brain.results["checkout"]), said(brain)
+
+
+@pytest.mark.parametrize("confirm", ["frame", "page"])
+async def test_a_confirm_step_the_judge_cannot_read_is_named_and_the_run_passes_its_ref(tmp_path, monkeypatch, browser_ctx, confirm):
+    """The judge gives no verdict for the layer's OK: checkout_submit presses nothing more and names what came up. The run reads the page
+    several times (a long run) before it passes the OK's ref to checkout_submit, which presses it as part of the same approved payment (no
+    judge needed: newness and the amount decide). With the digest in effect, every reading in between names the open confirmation again,
+    with a ref; one charge."""
+    brain = Brain(dict(BASE), layer_kind=LOST, reads_before_ref=3)
+    got = await replay(tmp_path, monkeypatch, browser_ctx, brain, confirm=confirm)
+    no_card_one_payment(got, brain)
+    sent = [x for x in brain.sent if x[0] == "checkout" and x[1] == "checkout_submit"]
+    assert len(sent) == 2 and "ref" not in sent[0][2] and sent[1][2].get("ref"), sent
+    notes = [x for x in brain.results["browser"] + brain.results["checkout"] if "Its confirmation is still open" in x]
+    assert notes and "checkout_submit(review_id='pa_" in notes[-1], said(brain)   # the newest reading holds the note whole (older readings are digested)
+    assert any(sent[1][2]["ref"] in x for x in notes), said(brain)
+    after = brain.results["checkout"]
+    done = next(i for i, x in enumerate(after) if "Pressed the control you named" in x)
+    assert not any("Its confirmation is still open" in x for x in after[done + 1:]), said(brain)   # the answer's own result: no note
+
+
+@pytest.mark.parametrize("answer", [False, True], ids=["dismiss", "answer"])
+async def test_a_native_confirm_the_judge_cannot_read_is_answered_by_the_press_with_one_charge(tmp_path, monkeypatch, browser_ctx, answer):
+    """The dialog shape of an unreadable confirm pop-up (no verdict from the order judge). The switch confirm_step.ANSWER_UNREADABLE_POP_UP
+    decides it, in one place (owner, item 37, asked 2026-12-01; default dismiss-and-tell until he answers).
+    answer=True (the other outcome): the press answers the pop-up as the one answer of the approval; nothing is left awaiting; one charge, unasked.
+    answer=False (the default): the pop-up is dismissed, nothing is charged, and the owner is told that the pop-up could not be judged and
+    what it said (the owner can then buy by hand)."""
+    from assistant.tools import confirm_step
+    from assistant import turn_engine
+    monkeypatch.setattr(confirm_step, "ANSWER_UNREADABLE_POP_UP", answer)
+    told: list[str] = []
+    real_notice = turn_engine.payment_notice
+    monkeypatch.setattr(turn_engine, "payment_notice", lambda paid: told.append(real_notice(paid)) or told[-1])
+    brain = Brain(dict(BASE), layer_kind=LOST, reads_before_ref=3)
+    got = await replay(tmp_path, monkeypatch, browser_ctx, brain, confirm="dialog")
+    if answer:
+        no_card_one_payment(got, brain)   # reverted: the same expectation as every purchase (no purchase_unchecked)
+        assert "purchase_popup" in got[2], (got[2], said(brain))   # the owner is told what the pop-up said: its own type
+        assert not any("Its confirmation is still open" in x for x in brain.results["browser"] + brain.results["checkout"]), said(brain)
+        # the owner is still told what the pop-up said, without the run having been stopped
+        assert any("could not judge" in t and "accepted it" in t and "구매하시겠습니까" in t for t in told), told
+    else:
+        cards, jobs, notes, grant, charges = got
+        assert cards == [] and charges == [], (cards, charges, said(brain))
+        assert "purchase_popup" in notes, (notes, said(brain))
+        assert any("could not judge" in t and "구매하시겠습니까" in t for t in told), told
+
+
+async def test_a_confirm_layer_with_a_higher_total_than_approved_is_not_pressed(tmp_path, monkeypatch, browser_ctx):
+    brain = Brain(dict(BASE))
+    cards, jobs, notes, grant, charges = await replay(tmp_path, monkeypatch, browser_ctx, brain, raise_total=True)
+    assert charges == [], said(brain)
+    assert any("Nothing more was pressed" in x and "approved total" in x for x in brain.results["checkout"]), said(brain)   # the page no longer shows what was approved
+
+
+# ---- the closing: after checkout_submit pressed an approved payment, a plain step never presses a control that pays for it
+async def test_a_plain_click_on_the_confirm_after_the_press_is_refused_and_the_run_buys_through_checkout_submit(tmp_path, monkeypatch, browser_ctx):
+    """The judge could not read the layer's OK, so checkout_submit named it and waited. The run then clicks it plainly (the 11-30 turn that
+    paid with no card): refused, with the way named; the run passes the ref and buys once. No card."""
+    brain = Brain(dict(BASE), layer_kind=LOST, plain_confirm=True)
+    got = await replay(tmp_path, monkeypatch, browser_ctx, brain)
+    no_card_one_payment(got, brain)
+    assert any("never by a plain click" in x and "checkout_submit(review_id=" in x for x in brain.results["checkout"]), said(brain)
+
+
+async def test_a_plain_click_on_the_confirm_is_refused_when_checkout_submit_stopped_because_the_page_no_longer_matches(tmp_path, monkeypatch, browser_ctx):
+    brain = Brain(dict(BASE), plain_only=True)
+    cards, jobs, notes, grant, charges = await replay(tmp_path, monkeypatch, browser_ctx, brain, raise_total=True)
+    assert charges == [], said(brain)
+    assert any("never by a plain click" in x for x in brain.results["checkout"]), said(brain)
+
+
+async def test_the_press_record_outlives_the_purchase_windows_time(tmp_path, monkeypatch, browser_ctx):
+    """The 180 s / 4-click window (OPEN, unsourced) is over; the plain click on the awaiting confirm is still refused, not passed."""
+    monkeypatch.setattr(browser_mod.BrowserSession, "purchase_active", lambda self, host=None: False)
+    brain = Brain(dict(BASE), layer_kind=LOST, plain_confirm=True)
+    got = await replay(tmp_path, monkeypatch, browser_ctx, brain)
+    assert got[4] != [5000] or any("never by a plain click" in x for x in brain.results["checkout"]), said(brain)
+    assert any("never by a plain click" in x for x in brain.results["checkout"]), said(brain)
+
+
+async def test_asking_for_the_approval_again_after_the_press_says_the_payment_is_already_pressed(tmp_path, monkeypatch, browser_ctx):
+    brain = Brain(dict(BASE), layer_kind=LOST, ready_again=True)
+    got = await replay(tmp_path, monkeypatch, browser_ctx, brain)
+    no_card_one_payment(got, brain)
+    assert any("already approved and pressed" in x and "ref=" in x for x in brain.results["checkout"]), said(brain)
+
+
+async def test_a_control_the_judge_calls_not_paying_is_refused_while_the_confirmation_is_open(tmp_path, monkeypatch, browser_ctx):
+    """Kelo Bot RQ2: no plain click on any control of the open confirmation, OK or Cancel, whatever the judge says of it. The layer's OK is
+    judged "" (not paying) and has no order verdict: a plain click on it is refused (CONTINUE_WITH_SUBMIT, the way named) and charges
+    nothing; the one charge comes from the run's ref press, never from the click. Backing out (no ref) is the run's report."""
+    brain = Brain(dict(BASE), layer_kind="", plain_confirm=True, order_answers={"확인": LOST})   # no order verdict: the confirmation stays open, the run clicks it plainly
+    cards, jobs, notes, grant, charges = await replay(tmp_path, monkeypatch, browser_ctx, brain)
+    assert any("never by a plain click" in x for x in brain.results["checkout"]), said(brain)   # the plain click on the OK: refused, by structure
+    assert charges == [5000] and cards == [], (charges, cards)                                  # the run then passes the ref: one charge, no card
+
+
+def test_the_new_texts_name_no_site_and_no_language_word():
+    from assistant.tools import checkout
+    for text in (checkout.CONTINUE_WITH_SUBMIT, checkout.CONFIRM_AWAITING, checkout.CONFIRM_CARRIED, checkout.CONFIRM_STOPPED, checkout.CONFIRM_GONE,
+                 checkout.CONFIRM_NOT_NEW, checkout.CONFIRM_UNKNOWN, checkout.CONFIRM_NOT_OPENED, checkout.ONE_PAYMENT):
+        assert not any(w in text.lower() for w in ("ticketshop", "dhlottery", "lotto", "lottery", "확인", "구매")), text
+
+
+# ---- p-schedule-resume-old-job: this week's run starts its own job; last week's job is not resumed by it
+@pytest.mark.parametrize("status", ["done", "failed"])
+async def test_a_new_run_that_tries_to_resume_last_weeks_job_is_refused_starts_its_own_job_and_buys(tmp_path, monkeypatch, browser_ctx, status):
+    """The 11-30 run resumed last week's job (the model's choice, three of three times). Now the code refuses it and the run delegates its own
+    job: it BUYS with no card, once, in a NEW checkout job; last week's job is untouched."""
+    brain = Brain(dict(BASE), resume_first="w0ld05")
+    got = await replay(tmp_path, monkeypatch, browser_ctx, brain, old_job="w0ld05", old_status=status, old_run=True)
+    no_card_one_payment(got, brain)
+    assert got[1]["w0ld05"]["status"] == status, got[1]["w0ld05"]
+    assert brain.memo.get("resumed") and brain.run_said != "", said(brain)
+
+
+async def test_a_timeout_on_the_network_cannot_end_or_ask_the_scheduled_purchase_differently(tmp_path, monkeypatch, browser_ctx):
+    """Kelo Bot Q3 (p-keyring-dns-vs-refused): a request that times out or is reset becomes NotReached, a NetGuardError with the same
+    text. The scheduled purchase's run must not reach netguard at all, so such a failure cannot end it or change its card. Every
+    netguard request the run makes is recorded and answered with a timeout here; the run still ends with no card and one payment."""
+    from assistant import netguard
+
+    calls: list[str] = []
+
+    async def timed_out(*a, **k):
+        calls.append("fetch")
+        raise netguard.NotReached("the request timed out; if it was a write, check the state before retrying")
+
+    async def unresolved(*a, **k):
+        calls.append("resolve")
+        raise netguard.NameUnresolved("could not resolve 'x'")
+
+    monkeypatch.setattr(netguard, "fetch", timed_out)
+    monkeypatch.setattr(netguard, "resolve_public", unresolved)
+    brain = Brain(dict(BASE))
+    got = await replay(tmp_path, monkeypatch, browser_ctx, brain)
+    assert calls == []
+    no_card_one_payment(got, brain)
+
+
+# ================================================================ p-pay-crash-after-press: one purchase per occurrence of a schedule
+# The first run of an occurrence pressed a pay control and its checkout job ENDED (failed / done / stopped); the automatic try again of the
+# SAME occurrence is a new root task on a new tab. The schedule's standing permission covered it again (finding ii: a second purchase with
+# no card). Whether the order went in is the model's reading of the shop's page (purchase_result); code only holds the gate.
+@pytest.mark.parametrize("status", ["failed", "done", "stopped"])
+@pytest.mark.parametrize("attempt", ["pressed", "unknown", "placed"])
+async def test_the_try_again_of_an_occurrence_that_pressed_does_not_buy_again(tmp_path, monkeypatch, browser_ctx, status, attempt):
+    """T9 (finding ii). The first try of this occurrence pressed (an attempt pressed / unknown / placed on its tab) and its job ended; the
+    try again is not covered by the standing permission: no press. A card, if one is asked, says task_again; the harness denies it."""
+    brain = Brain(dict(BASE))
+    cards, jobs, notes, grant, charges = await replay(tmp_path, monkeypatch, browser_ctx, brain, old_job="w0ld09", old_status=status,
+                                                      old_attempt=attempt, retry_of_old=True)
+    assert charges == [], said(brain)
+    assert int(grant["uses"]) == 0, grant
+    assert [c.get("reason") for c in cards if c.get("reason")] == ["task_again"] * len([c for c in cards if c.get("reason")]), cards
+
+
+async def test_next_weeks_occurrence_buys_with_no_card_after_last_weeks_placed_one(tmp_path, monkeypatch, browser_ctx):
+    """T10 guard. Last week's job is done with a placed attempt; this week is another occurrence (a regular run): bought, no card."""
+    brain = Brain(dict(BASE))
+    got = await replay(tmp_path, monkeypatch, browser_ctx, brain, old_job="w0ld10", old_status="done", old_attempt="placed", regular_run=True)
+    no_card_one_payment(got, brain)
+
+
+async def test_a_try_again_whose_first_attempt_was_not_placed_buys_with_no_card(tmp_path, monkeypatch, browser_ctx):
+    """T11 guard. Nothing was ordered by the first try (its attempt is not_placed): the occurrence's purchase is still open."""
+    brain = Brain(dict(BASE))
+    got = await replay(tmp_path, monkeypatch, browser_ctx, brain, old_job="w0ld11", old_status="failed", old_attempt="not_placed", retry_of_old=True)
+    no_card_one_payment(got, brain)
+
+
+def _states(brain: Brain, tmp_path) -> str:
+    import sqlite3
+    db = sqlite3.connect(str(tmp_path / "a.db"))
+    try:
+        return str(db.execute("SELECT state FROM pay_attempts WHERE id = 'pt_old'").fetchone()[0])
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("attempt", ["reserved", "pressed", "unknown"])
+async def test_the_job_settles_the_older_attempt_placed_and_nothing_is_bought_or_asked(tmp_path, monkeypatch, browser_ctx, attempt):
+    """Decision 4, placed. The try again's job FIRST reads the shop's history and records purchase_result placed for the older attempt:
+    the occurrence is done. Nothing is pressed, NO approval card and no question, and the grant, the site rule and the schedule row are
+    untouched."""
+    brain = Brain(dict(BASE), settle_first="placed")
+    cards, jobs, notes, grant, charges = await replay(tmp_path, monkeypatch, browser_ctx, brain, old_job="w0ld12", old_status="failed",
+                                                      old_attempt=attempt, retry_of_old=True, site_rule=True)
+    assert cards == [] and charges == [], (cards, said(brain))
+    assert "approval_waiting" not in notes, notes
+    assert int(grant["uses"]) == 0 and not grant.get("last_used"), grant
+    assert brain.untouched == {"rules": True, "schedule": True}, brain.untouched
+    assert _states(brain, tmp_path) == "placed"
+    assert any("Recorded: the order was placed" in x for x in brain.results["checkout"]), said(brain)
+
+
+@pytest.mark.parametrize("attempt", ["reserved", "pressed", "unknown"])
+async def test_the_job_settles_the_older_attempt_not_placed_and_the_standing_grant_buys_once_with_no_card(tmp_path, monkeypatch, browser_ctx, attempt):
+    """Decision 4, not_placed. The older attempt is recorded not_placed (nothing was ordered): the standing grant covers the purchase as
+    on a normal run. NO card, no question; exactly one press for the occurrence; site rule and schedule row untouched."""
+    brain = Brain(dict(BASE), settle_first="not_placed")
+    cards, jobs, notes, grant, charges = await replay(tmp_path, monkeypatch, browser_ctx, brain, old_job="w0ld13", old_status="failed",
+                                                      old_attempt=attempt, retry_of_old=True, site_rule=True)
+    assert cards == [], (cards, said(brain))
+    assert "approval_waiting" not in notes and "purchase_unchecked" not in notes, notes
+    assert charges == [5000], said(brain)
+    assert int(grant["uses"]) == 1, grant
+    assert brain.untouched == {"rules": True, "schedule": True}, brain.untouched
+    assert _states(brain, tmp_path) == "not_placed"
+
+
+@pytest.mark.parametrize("settle", ["unknown"])
+@pytest.mark.parametrize("attempt", ["reserved", "pressed", "unknown"])
+async def test_an_older_attempt_nobody_could_settle_is_not_covered_by_the_standing_grant(tmp_path, monkeypatch, browser_ctx, attempt, settle):
+    """Decision 4, unsettled (the model cannot tell from the site, or never looked): the standing grant does not cover a second press. The
+    owner is asked with the card (task_again; the owner's answer of 2026-12-02), which the harness denies: no press."""
+    brain = Brain(dict(BASE), settle_first=settle)
+    cards, jobs, notes, grant, charges = await replay(tmp_path, monkeypatch, browser_ctx, brain, old_job="w0ld14", old_status="failed",
+                                                      old_attempt=attempt, retry_of_old=True)
+    assert charges == [], said(brain)
+    assert cards and {c.get("reason") for c in cards} == {"task_unsettled"}, (cards, said(brain))
+    assert int(grant["uses"]) == 0, grant
+    # the scripted run goes on after the denied card and ends with its own purchase_result placed; with no open attempt of its own tab that
+    # records the model's reading on the older attempt of the occurrence. Never not_placed: nothing here said the order was not placed.
+    assert _states(brain, tmp_path) != "not_placed"
+
+
+
+# ================================================================ p-pay-crash-after-press: the restart after the press (T6, T12)
+def _unchecked(notes: list[dict]) -> list[dict]:
+    return [n for n in notes if n.get("type") == "purchase_unchecked"]
+
+
+async def test_t6_a_press_told_at_the_end_of_its_run_is_not_told_again_by_a_restart(tmp_path, monkeypatch, browser_ctx):
+    """T6 (guard against the end-of-task mark being lost). The run presses through checkout_submit and ends without purchase_result: its end
+    tells the owner once (purchase_unchecked). A restart on the same database tells nothing more."""
+    brain = Brain(dict(BASE), no_receipt=True)
+    cards, jobs, notes, grant, charges = await replay(tmp_path, monkeypatch, browser_ctx, brain, restarts=1)
+    assert charges == [5000], said(brain)
+    assert len(_unchecked(brain.notifications)) == 1, (notes, said(brain))
+    assert len(_unchecked(brain.notifications_after_restart[0])) == 1, brain.notifications_after_restart[0]
+    # the end of the task marked its journal row told (what a restart reads); the job ended, so the mark is the only thing that tells
+    # a later restart apart from a cut job's row
+    assert [r["told_at"] is not None for r in brain.attempts_after_restart] == [True], brain.attempts_after_restart
+
+
+async def test_t12_the_server_stops_right_after_the_press_and_the_job_goes_on_after_the_restart(tmp_path, monkeypatch, browser_ctx):
+    """T12. The specialist's run stops right after checkout_submit returned (no purchase_result) and the Kelo server stops with the job
+    running. The second start tells the owner once (the press_unconfirmed line); the picked-up job reads the shop's page and records placed
+    (the record-lost branch); the shop was charged once; a third start tells nothing new."""
+    brain = Brain(dict(BASE), hang_after_submit=True)
+    cards, jobs, notes, grant, charges = await replay(tmp_path, monkeypatch, browser_ctx, brain, restarts=2)
+    assert brain.hung and charges == [5000], said(brain)
+    after = brain.notifications_after_restart
+    told = _unchecked(after[0])
+    assert len(told) == 1 and "could not confirm that the order went through" in told[0]["body"] and "5,000 KRW" in told[0]["body"], after[0]
+    assert [r["state"] for r in brain.attempts_after_restart] == ["placed"], brain.attempts_after_restart
+    assert len(_unchecked(after[1])) == 1, after[1]
+    assert any(r["status"] == "done" for r in brain.jobs_after_restart.values()), brain.jobs_after_restart
+
+
+
+# ================================================================ the retry settles the earlier attempt because the PRODUCT tells it to
+# The Brain below does NOT know settle_first: it follows the tool results (and nothing else). The fake shop's purchase history in each case:
+#   placed      the shop booked the pressed order and its history lists this round (제 1300회, 자동 5게임, 5,000원)
+#   not_placed  the shop did not book it and its history shows nothing ("조회 결과가 없습니다")
+#   cannot tell the history page cannot be read (an error page): the model cannot tell from the site
+def _earlier(brain: Brain) -> str:
+    return " ".join(brain.results["checkout"])
+
+
+@pytest.mark.parametrize("attempt", ["pressed", "unknown"])
+async def test_p1_pressed_and_booked_the_history_shows_it_settles_placed_nothing_bought_no_card(tmp_path, monkeypatch, browser_ctx, attempt):
+    """History shows the round. The review is refused with the instruction to settle; the model reads the history, records placed; nothing is
+    bought, no card, no question; grant, site rule and schedule row untouched."""
+    brain = Brain(dict(BASE), reactive=True)
+    cards, jobs, notes, grant, charges = await replay(tmp_path, monkeypatch, browser_ctx, brain, old_job="w0ld21", old_status="failed",
+                                                      old_attempt=attempt, retry_of_old=True, site_rule=True, bought=True)
+    assert cards == [] and charges == [], (cards, said(brain))
+    assert "approval_waiting" not in notes, notes
+    assert SETTLE_MARK in _earlier(brain), said(brain)
+    assert int(grant["uses"]) == 0 and not grant.get("last_used"), grant
+    assert brain.untouched == {"rules": True, "schedule": True}, brain.untouched
+    assert _states(brain, tmp_path) == "placed"
+
+
+@pytest.mark.parametrize("attempt", ["pressed", "unknown"])
+async def test_p1_pressed_not_booked_the_history_is_empty_settles_not_placed_buys_once_no_card(tmp_path, monkeypatch, browser_ctx, attempt):
+    """History shows nothing. Same refusal, the model records not_placed, then the standing grant covers the purchase: one press, no card."""
+    brain = Brain(dict(BASE), reactive=True)
+    cards, jobs, notes, grant, charges = await replay(tmp_path, monkeypatch, browser_ctx, brain, old_job="w0ld22", old_status="failed",
+                                                      old_attempt=attempt, retry_of_old=True, site_rule=True)
+    assert cards == [], (cards, said(brain))
+    assert "approval_waiting" not in notes and "purchase_unchecked" not in notes, notes
+    assert charges == [5000], said(brain)
+    assert SETTLE_MARK in _earlier(brain), said(brain)
+    assert int(grant["uses"]) == 1, grant
+    assert brain.untouched == {"rules": True, "schedule": True}, brain.untouched
+    assert _states(brain, tmp_path) == "not_placed"
+
+
+@pytest.mark.parametrize("attempt", ["pressed", "unknown"])
+async def test_p1_the_history_cannot_be_read_the_recorded_cannot_tell_raises_the_one_card(tmp_path, monkeypatch, browser_ctx, attempt):
+    """The history page cannot be read: the model records unknown (cannot tell). Only after that outcome is recorded is the owner asked: one
+    card (task_again), denied by the harness: nothing bought."""
+    brain = Brain(dict(BASE), reactive=True)
+    cards, jobs, notes, grant, charges = await replay(tmp_path, monkeypatch, browser_ctx, brain, old_job="w0ld23", old_status="failed",
+                                                      old_attempt=attempt, retry_of_old=True, history_down=True)
+    assert len(cards) == 1 and cards[0].get("reason") == "task_unsettled", (cards, said(brain))
+    assert charges == [], said(brain)
+    import sqlite3
+    db = sqlite3.connect(str(tmp_path / "a.db"))
+    try:
+        state, looked = db.execute("SELECT state, looked_at FROM pay_attempts WHERE id = 'pt_old'").fetchone()
+    finally:
+        db.close()
+    assert state == "unknown" and looked is not None, (state, looked, " > ".join(json.loads(said(brain))["steps"][-12:]))
+
+
+async def test_p1_before_a_recorded_outcome_the_refusal_comes_not_the_card(tmp_path, monkeypatch, browser_ctx):
+    """A model that never looks (scripted: it does the ordinary steps and never calls purchase_result first): the review is refused with the
+    instruction to settle the earlier attempt; no card is raised for the mere absence of a result, and nothing is bought."""
+    brain = Brain(dict(BASE))
+    cards, jobs, notes, grant, charges = await replay(tmp_path, monkeypatch, browser_ctx, brain, old_job="w0ld24", old_status="failed",
+                                                      old_attempt="pressed", retry_of_old=True)
+    assert cards == [] and charges == [], (cards, said(brain))
+    assert SETTLE_MARK in _earlier(brain) and "purchase_result" in _earlier(brain), said(brain)
+
+
+async def test_p1_the_brief_of_the_retry_names_the_open_earlier_attempt(tmp_path, monkeypatch, browser_ctx):
+    """(a) The retry's checkout brief says an earlier attempt of this run is open (the shop, the amount, when) and to read the shop's own order
+    history or confirmation first and record purchase_result."""
+    brain = Brain(dict(BASE), reactive=True)
+    await replay(tmp_path, monkeypatch, browser_ctx, brain, old_job="w0ld25", old_status="failed", old_attempt="pressed", retry_of_old=True)
+    brief = brain.briefs["checkout"]
+    assert SETTLE_MARK in brief and "purchase_result" in brief and "5,000" in brief and EL.split(".", 1)[1] in brief, brief[:3000]
+
+
+async def test_p2_when_the_earlier_attempt_is_placed_the_retry_does_not_start_to_buy_and_asks_nobody(tmp_path, monkeypatch, browser_ctx):
+    """The earlier attempt of this occurrence is placed: the retry hands nothing to a job, the run ends done with the one plain line that it was
+    already bought this time. No card, no question, no failed-run notice, no charge."""
+    brain = Brain(dict(BASE))
+    cards, jobs, notes, grant, charges = await replay(tmp_path, monkeypatch, browser_ctx, brain, old_job="w0ld26", old_status="done",
+                                                      old_attempt="placed", retry_of_old=True, site_rule=True)
+    assert cards == [] and charges == [] and list(jobs) == ["w0ld26"], (cards, list(jobs), said(brain))
+    assert "approval_waiting" not in notes and "task_failed" not in notes, notes
+    assert brain.run_said.startswith("Not started: this scheduled run already bought this"), brain.run_said
+    assert "Already bought this time" in brain.run_said and "nothing was bought again" in brain.run_said.lower(), brain.run_said
+    assert brain.run_status == "done", brain.run_status
+    assert int(grant["uses"]) == 0 and brain.untouched == {"rules": True, "schedule": True}
+
+
+
+# ================================================================ P3: the two-job path (a browser job, then the payment specialist) and nested chains
+# Which path the owner's lotto schedule takes: DIRECT. test_scheduled_purchase_replay (this file) and test_lotto_1130_replay (it uses this rig)
+# delegate with the shop's url, so the app starts ONE checkout job from the run (ordered purchase). The two-job path is the delegate with no
+# url (a browser job finds the shop, the app hands its checkout to the payment specialist): the specialist's parent task is the browser
+# job's task, not the run's. A chain one level deeper has one more job in between.
+@pytest.mark.parametrize("nested", [1, 2])
+async def test_p3_two_job_path_an_unsettled_earlier_attempt_means_no_second_press(tmp_path, monkeypatch, browser_ctx, nested):
+    """The first try pressed on the tab of a payment specialist whose parent chain is browser job (-> job) -> run. The retry delegates with no url
+    (two jobs): it must still see that attempt, so nothing is pressed and no card is raised before a recorded outcome."""
+    brain = Brain(dict(BASE))
+    brain.delegate = {"kind": "browser"}
+    cards, jobs, notes, grant, charges = await replay(tmp_path, monkeypatch, browser_ctx, brain, old_job="w0ld31", old_status="failed",
+                                                      old_attempt="pressed", retry_of_old=True, old_nested=nested)
+    assert charges == [], said(brain)
+    assert cards == [], (cards, said(brain))
+    assert SETTLE_MARK in _earlier(brain), said(brain)
+
+
+@pytest.mark.parametrize("nested", [1, 2])
+async def test_p3_two_job_path_not_booked_history_empty_buys_once_with_no_card(tmp_path, monkeypatch, browser_ctx, nested):
+    """The same shape; the model reads the empty history, records not_placed, and the retry buys once with no card."""
+    brain = Brain(dict(BASE), reactive=True)
+    brain.delegate = {"kind": "browser"}
+    cards, jobs, notes, grant, charges = await replay(tmp_path, monkeypatch, browser_ctx, brain, old_job="w0ld32", old_status="failed",
+                                                      old_attempt="pressed", retry_of_old=True, old_nested=nested)
+    assert cards == [] and charges == [5000], (cards, said(brain))
+    assert _states(brain, tmp_path) == "not_placed"
+
+
+@pytest.mark.parametrize("nested", [1, 2])
+async def test_p3_two_job_path_booked_history_shows_it_buys_nothing_and_asks_nobody(tmp_path, monkeypatch, browser_ctx, nested):
+    brain = Brain(dict(BASE), reactive=True)
+    brain.delegate = {"kind": "browser"}
+    cards, jobs, notes, grant, charges = await replay(tmp_path, monkeypatch, browser_ctx, brain, old_job="w0ld33", old_status="failed",
+                                                      old_attempt="pressed", retry_of_old=True, old_nested=nested, bought=True)
+    assert cards == [] and charges == [], (cards, said(brain))
+    assert _states(brain, tmp_path) == "placed"
+
+
+# ================================================================ P4: "run now" joins the latest occurrence while it has an open attempt
+@pytest.mark.parametrize("attempt", ["reserved", "pressed", "unknown"])
+async def test_p4_run_now_with_an_open_attempt_history_shows_it_buys_nothing_and_says_it_was_bought(tmp_path, monkeypatch, browser_ctx, attempt):
+    """The owner presses run now while the latest occurrence still has an open attempt. The run joins that occurrence and settles first: the
+    history shows the order, so placed is recorded, nothing is bought, no card, and the job is told to say it was already bought."""
+    brain = Brain(dict(BASE), reactive=True)
+    cards, jobs, notes, grant, charges = await replay(tmp_path, monkeypatch, browser_ctx, brain, old_job="w0ld41", old_status="failed",
+                                                      old_attempt=attempt, manual_run=True, bought=True)
+    assert cards == [] and charges == [], (cards, said(brain))
+    assert _states(brain, tmp_path) == "placed"
+    assert any("already bought this time" in x for x in brain.results["checkout"]), said(brain)
+
+
+async def test_p4_run_now_with_an_open_attempt_history_empty_buys_once_with_no_card(tmp_path, monkeypatch, browser_ctx):
+    brain = Brain(dict(BASE), reactive=True)
+    cards, jobs, notes, grant, charges = await replay(tmp_path, monkeypatch, browser_ctx, brain, old_job="w0ld42", old_status="failed",
+                                                      old_attempt="pressed", manual_run=True)
+    assert cards == [] and charges == [5000], (cards, said(brain))
+    assert _states(brain, tmp_path) == "not_placed"
+
+
+async def test_p4_run_now_with_an_open_attempt_the_model_cannot_tell_asks_with_the_card(tmp_path, monkeypatch, browser_ctx):
+    brain = Brain(dict(BASE), reactive=True)
+    cards, jobs, notes, grant, charges = await replay(tmp_path, monkeypatch, browser_ctx, brain, old_job="w0ld43", old_status="failed",
+                                                      old_attempt="pressed", manual_run=True, history_down=True)
+    assert len(cards) == 1 and cards[0].get("reason") == "task_unsettled" and charges == [], (cards, said(brain))
+
+
+@pytest.mark.parametrize("attempt", ["reserved", "pressed", "unknown", "placed"])
+async def test_p4_the_next_scheduled_occurrence_is_never_blocked_or_carded_by_old_rows(tmp_path, monkeypatch, browser_ctx, attempt):
+    """Guard. A regular (scheduled) run is a new occurrence whatever state last week's rows are in: it buys with no card."""
+    brain = Brain(dict(BASE))
+    got = await replay(tmp_path, monkeypatch, browser_ctx, brain, old_job="w0ld44", old_status="failed", old_attempt=attempt, regular_run=True)
+    no_card_one_payment(got, brain)
+
+
+async def test_p2_regression_a_retry_after_a_placed_attempt_makes_no_press_and_no_card_as_main_does(tmp_path, monkeypatch, browser_ctx):
+    """The reference is MAIN: after a placed attempt of this occurrence the retry (an ordinary ordered checkout job that reads the purchase
+    history, which shows the round) makes no press, raises no card and ends done. A head that turns the retry into an ordinary browser job
+    clicks the buy button and raises an approval card: this test fails there."""
+    brain = Brain(dict(BASE))
+    cards, jobs, notes, grant, charges = await replay(tmp_path, monkeypatch, browser_ctx, brain, old_job="w0ld27", old_status="done",
+                                                      old_attempt="placed", retry_of_old=True, bought=True)
+    assert cards == [] and charges == [], (cards, said(brain))
+    assert "approval_waiting" not in notes, notes
+    assert brain.run_status == "done", brain.run_status

@@ -25,7 +25,6 @@
     <string name="follow_summary_lead_flight">Powiadomienie 1 dzień przed wylotem</string>
     <string name="follow_summary_lead_general">Powiadomienie 1 dzień wcześniej</string>
     <string name="follow_summary_lead_hours">Powiadomienie %1$d godz. wcześniej</string>
-    <string name="follow_summary_prep_checkin">Przygotuj odprawę po jej otwarciu</string>
     <string name="follow_summary_prep_general">Przygotuj: %1$s</string>
     <string name="follow_summary_watch_changes">Sprawdzaj zmiany</string>
     <string name="follow_summary_default">Dbanie o harmonogram</string>

@@ -21,13 +21,16 @@ from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .agent import Ours, Tool
-from .agent.fence import data, marked
+from .agent.fence import data, fits, marked
+from .calendar_marks import CalendarMarks
+from .calendars import ACCOUNT_TIMEOUT, OutOfTime, PartialRead, account_time, out_of_time, within_time
 from .event_search import matches, no_match_line, query_terms
 from .google_web import CALENDAR_SCOPES, GoogleWeb, GoogleWebError
 from .i18n import t
 from .netguard import NetGuardError, Reply, fetch
 from .tools.connect_tools import owner_request
 from .store import Store
+from .tool_error import ToolError
 
 Fetcher = Callable[..., Awaitable[Reply]]
 # Google's event types the owner makes themself (the API's enum). "fromGmail" events are made from mail and "birthday" ones from contacts:
@@ -38,14 +41,27 @@ HOST = "www.googleapis.com"
 ITEM = "google-calendar"
 READ_SCOPES = {*CALENDAR_SCOPES, "https://www.googleapis.com/auth/calendar"}
 WRITE_SCOPES = {"https://www.googleapis.com/auth/calendar.events", "https://www.googleapis.com/auth/calendar"}
-MAX_CALENDARS = 10
-MAX_EVENTS = 50
-PAGE_EVENTS = 250     # per page when a long span is searched (calendar_events with query)
-SEARCH_PAGES_GOOGLE = 8   # pages read for a search: Google matches words itself no longer, so every event of the span is read and filtered here
+# every page of every list is followed to its end (nextPageToken); the page size is Google's documented default
+PAGE_EVENTS = 250     # source: provider Google Calendar API events.list maxResults, "By default the value is 250 events" (the size asked for
+                      # when none is given: the same size is asked here, so a page is what the provider calls a page)
+SHOWN = 150           # not from the provider: a page size chosen by Kelo, how many events one answer lists; the events past it are shown on the
+                      # next call, from offset (the answer says so)
+CALENDAR_PAGE = 100   # not from the provider: the size Kelo asks for each page of the calendar list; every nextPageToken of the list is followed
 
 
 class CalendarError(Exception):
     """Shown to the user (connecting) or the model (tools) as it is."""
+
+
+class AnswerTooLarge(CalendarError):
+    """Google's answer passed the reader's byte limit (the page is asked again smaller, see GoogleCalendar.events)."""
+
+
+class AnswerUnreadable(CalendarError):
+    """Google answered a read with something that is not JSON: the list read so far is kept and told as incomplete (see events)."""
+
+
+EVENT_NAMES = "items(id,summary),nextPageToken"   # the fields asked for one event alone that is too large: its title and the next token
 
 
 def _zone(name: str | None) -> ZoneInfo | timezone:
@@ -111,6 +127,14 @@ class GoogleCalendar:
     def __init__(self, store: Store, google: GoogleWeb, *, fetcher: Fetcher = fetch, timezone_name: Callable[[], str | None] | None = None):
         self.store, self.google, self.fetcher = store, google, fetcher
         self.timezone_name = timezone_name or (lambda: store.profile().get("timezone"))
+        self.marks = CalendarMarks(store)   # the version of each event Kelo itself wrote (calendar_marks.py)
+
+    def mark(self, account: str, event_id: str, version: str, op: str, ev: dict[str, Any] | None = None) -> None:
+        """Record what Kelo just wrote: the event id and the etag Google answered (never the event's content)."""
+        if not event_id:
+            return
+        end = _event_times(ev, self.tz())[1] if ev else None
+        self.marks.wrote("google", self._pick(account)["address"].lower(), event_id, version, op, end.timestamp() if end else 0.0)
 
     def tz(self) -> Any:
         return _zone(self.timezone_name())
@@ -186,8 +210,8 @@ class GoogleCalendar:
         if body is not None:
             headers["Content-Type"] = "application/json"
         try:
-            return await self.fetcher(method, url, allowed_hosts=[HOST], headers=headers,
-                                      content=json.dumps(body).encode() if body is not None else None)
+            return await within_time(self.fetcher(method, url, allowed_hosts=[HOST], headers=headers,
+                                                  content=json.dumps(body).encode() if body is not None else None))
         except NetGuardError as e:
             raise CalendarError(f"could not reach Google Calendar: {e}") from None
 
@@ -213,7 +237,7 @@ class GoogleCalendar:
         if not force and time.time() < float(o.get("expires_at") or 0) - 60:
             return str(o["access_token"])
         try:
-            tok = await self.google.refresh(str(o["refresh_token"]))
+            tok = await within_time(self.google.refresh(str(o["refresh_token"])))
         except GoogleWebError as e:
             self.store.set_credential_result(name, "rejected", "Google did not renew the sign-in")
             raise CalendarError(f"Google did not renew the sign-in ({str(e)[:80]}); ask the user to connect Google Calendar again in the Connectors tab") from None
@@ -239,39 +263,75 @@ class GoogleCalendar:
             r = await self._request(method, url, await self._fresh(name, data, force=True), body)
         if r.status in (204, 205) or (method == "DELETE" and r.status in (200, 410)):
             return {}
+        if r.truncated:   # the answer passed the reader's byte limit: never read as an empty answer
+            raise AnswerTooLarge("Google Calendar's answer was larger than Kelo reads at once; ask for a shorter span"
+                                 + (" (check the event before trying a change again)" if method != "GET" else ""))
         try:
             answer = json.loads(r.body) if r.body else {}
         except ValueError:
+            if method == "GET":   # a read never passes for an empty answer
+                raise AnswerUnreadable("could not read Google's answer; the list may be incomplete") from None
             answer = {}
         if r.status >= 400:
             if r.status in (401, 403):
                 raise CalendarError(self._refusal(r))
             msg = str((answer.get("error") or {}).get("message", "")) if isinstance(answer, dict) and isinstance(answer.get("error"), dict) else ""
-            raise CalendarError(f"Google Calendar refused (HTTP {r.status}){': ' + msg[:160] if msg else ''}")
+            raise CalendarError(f"Google Calendar refused (HTTP {r.status}){': ' + msg if msg else ''}")
         self.store.set_credential_result(name, "ok", "")
         return answer
 
     async def calendars(self, account: str = "", tool: str = "gcal_calendars") -> list[dict[str, Any]]:
+        """Every calendar of the list, page by page. A page token that comes back again ends the list as partial (PartialRead with
+        the calendars before it); a page that fails after the first one does the same."""
         out: list[dict[str, Any]] = []
-        page = ""
-        for _ in range(5):
-            r = await self.call(account, tool, "GET", "/users/me/calendarList", {"maxResults": 100, "pageToken": page})
-            out += [c for c in r.get("items", []) if isinstance(c, dict)]
-            page = str(r.get("nextPageToken") or "")
-            if not page:
-                break
-        return out
+        page, sent = "", {""}
+        async with account_time(ACCOUNT_TIMEOUT):   # a list whose token never ends is cut at the account's time, the calendars read are kept (review M4)
+            while True:
+                if out_of_time():
+                    raise PartialRead(f"the calendar list did not answer within {int(ACCOUNT_TIMEOUT)} seconds, so the calendars after it are not listed",
+                                      out)
+                try:
+                    r = await self.call(account, tool, "GET", "/users/me/calendarList", {"maxResults": CALENDAR_PAGE, "pageToken": page})
+                except OutOfTime:   # the account's time is up while a page is in flight: the calendars read are kept
+                    raise PartialRead(f"the calendar list did not answer within {int(ACCOUNT_TIMEOUT)} seconds, so the calendars after it are not listed",
+                                      out) from None
+                except CalendarError as e:
+                    if not out:
+                        raise
+                    raise PartialRead(f"the calendar list could not be read in full ({e}); the calendars before it are read", out) from None
+                out += [c for c in r.get("items", []) if isinstance(c, dict)]
+                nxt = str(r.get("nextPageToken") or "")
+                if not nxt:
+                    return out
+                if nxt in sent:
+                    raise PartialRead("Google repeated a page token for the calendar list, so the calendars after it are not listed", out)
+                sent.add(nxt)
+                page = nxt
 
     async def events(self, account: str, start: datetime, end: datetime, query: Any = "", calendar: str = "",
-                     tool: str = "gcal_events", pages: int = 1) -> list[dict[str, Any]]:
-        """Events overlapping [start, end); `pages` > 1 follows Google's next pages (a long search span), PAGE_EVENTS each.
-        `query` (words, event_search.query_terms) is matched here, not by Google: only the events with any of the words are kept."""
+                     tool: str = "gcal_events", *, limit: int | None = None, keep: Callable[[dict[str, Any]], bool] | None = None,
+                     capped: list[str] | None = None) -> list[dict[str, Any]]:
+        """See _events. The account's whole read (the list and every page) has one time limit: past it the events read are kept."""
+        async with account_time(ACCOUNT_TIMEOUT):
+            return await self._events(account, start, end, query, calendar, tool, limit=limit, keep=keep, capped=capped)
+
+    async def _events(self, account: str, start: datetime, end: datetime, query: Any, calendar: str, tool: str, *, limit: int | None,
+                      keep: Callable[[dict[str, Any]], bool] | None, capped: list[str] | None) -> list[dict[str, Any]]:
+        """Events overlapping [start, end) of every selected calendar. Each calendar's pages are followed to the end, unless `limit` is
+        given: then a calendar's pages stop once it has `limit` kept events (the first `limit` by start are what the caller needs; the
+        calendar's name is appended to `capped`). `keep` (a row's predicate) or `query` (words) decides which events are kept. A repeated
+        page token ends that calendar as partial; a calendar that fails stops there; both raise PartialRead with the events read."""
         tz = self.tz()
         terms = query_terms(query)
+        if terms and keep is None:
+            keep = lambda r: matches(terms, r["title"], r["location"], r["notes"], r["people"])  # noqa: E731
         address = self._pick(account)["address"]
-        pages = max(pages, SEARCH_PAGES_GOOGLE) if terms else pages
+        problems: list[str] = []
         try:   # the calendar list once, in every case: each calendar's access role says whose events these are (own data, see gcal_events)
             listed = await self.calendars(account, tool)
+        except PartialRead as e:
+            listed = e.events
+            problems.append(str(e))
         except (CalendarError, NetGuardError):
             if not calendar:
                 raise
@@ -280,41 +340,111 @@ class GoogleCalendar:
         if calendar:
             cals = [{"id": calendar, "summary": calendar}]
         else:
-            cals = [c for c in listed if c.get("primary") or c.get("selected", False)][:MAX_CALENDARS] or \
-                [{"id": "primary", "summary": "primary"}]
+            seen_ids: set[str] = set()
+            cals = []
+            for c in listed:
+                if (c.get("primary") or c.get("selected", False)) and str(c.get("id", "")) not in seen_ids:
+                    seen_ids.add(str(c.get("id", "")))
+                    cals.append(c)
+            cals = cals or [{"id": "primary", "summary": "primary"}]
         rows: list[dict[str, Any]] = []
-        for c in cals:
+        too_large: list[str] = []   # the titles of events too large to read (told below)
+        unreadable: list[str] = []  # the calendars whose answer could not be read (told below)
+        failed: list[tuple[str, CalendarError]] = []
+        timed_out = False
+        for c in cals:   # the account's time limit (see events): past it no more pages are asked, and the events read are kept
+            if out_of_time():
+                timed_out = True
+                break
+            name = str(c.get("summary") or c["id"])
             calendar_own = roles.get(str(c["id"]), "") == "owner"
-            items: list[Any] = []
-            token = ""
-            for _ in range(max(1, pages)):
-                r = await self.call(account, tool, "GET", f"/calendars/{quote(str(c['id']), safe='')}/events", {
-                    "timeMin": start.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+            kept: list[dict[str, Any]] = []
+            sent, token = {""}, ""
+            path = f"/calendars/{quote(str(c['id']), safe='')}/events"
+            base = {"timeMin": start.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
                     "timeMax": end.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
-                    "singleEvents": "true", "orderBy": "startTime", "maxResults": MAX_EVENTS if pages <= 1 else PAGE_EVENTS,
-                    "timeZone": getattr(tz, "key", "UTC"), "pageToken": token})
-                items += r.get("items", []) if isinstance(r.get("items"), list) else []
-                token = str(r.get("nextPageToken") or "")
-                if not token:
-                    break
-            for ev in items:
-                if not isinstance(ev, dict) or ev.get("status") == "cancelled":
-                    continue
-                me = next((a for a in ev.get("attendees") or [] if isinstance(a, dict) and a.get("self")), None)
-                if me and me.get("responseStatus") == "declined":
-                    continue
-                a, b, all_day = _event_times(ev, tz)
-                people = " ".join(f"{x.get('displayName', '')} {x.get('email', '')}" for x in ev.get("attendees") or [] if isinstance(x, dict))
-                rows.append({"id": str(ev.get("id", "")), "calendar_id": str(c["id"]), "calendar": str(c.get("summaryOverride") or c.get("summary") or ""),
-                             "title": str(ev.get("summary") or t("(no title)")), "start": a, "end": b, "all_day": all_day,
-                             "location": str(ev.get("location") or ""), "attendees": len(ev.get("attendees") or []),
-                             "recurring": bool(ev.get("recurringEventId")), "notes": str(ev.get("description") or "")[:2000],
-                             "people": people[:1000], "account": address,
-                             "own": calendar_own and _own_event(ev), "calendar_own": calendar_own})
-        if terms:
-            rows = [r for r in rows if matches(terms, r["title"], r["location"], r["notes"], r["people"])]
+                    "singleEvents": "true", "orderBy": "startTime", "timeZone": getattr(tz, "key", "UTC")}
+            try:
+                while True:
+                    if out_of_time():
+                        timed_out = True
+                        break
+                    page, nxt = await self._event_page(account, tool, path, base, token, too_large)
+                    for ev in page:
+                        row = self._row(ev, c, calendar_own, address, tz)
+                        if row is not None and (keep is None or keep(row)):
+                            kept.append(row)
+                    if not nxt:
+                        break
+                    if nxt in sent:
+                        problems.append(f"{name}: Google repeated a page token, so the rest of this calendar is not read")
+                        break
+                    if limit is not None and len(kept) >= limit:
+                        if capped is not None:
+                            capped.append(name)
+                        break
+                    sent.add(nxt)
+                    token = nxt
+            except OutOfTime:   # the account's time is up while a request is in flight: the events read are kept, the rest is not asked
+                timed_out = True
+            except AnswerUnreadable:   # the events read before this answer are kept; the calendar is told as incomplete
+                unreadable.append(name)
+            except CalendarError as e:   # a refusal or a rate limit: the events read before it are kept, the calendar is told
+                failed.append((name, e))
+            rows += kept
+        if timed_out:
+            problems.append(f"the calendar did not answer within {int(ACCOUNT_TIMEOUT)} seconds; the events read before that are kept")
+        if failed and not rows and len(failed) == len(cals):
+            raise failed[0][1]   # nothing at all was read: that is an error, not a partial list
+        problems += [f"{name}: the read stopped ({e}); the events read before that are kept" for name, e in failed]
         rows.sort(key=lambda x: x["start"] or datetime.max.replace(tzinfo=timezone.utc))
+        if too_large:   # told by title; the other events are in `rows`
+            problems.append(f"event too large to read: {'; '.join(too_large)}; the other events are read")
+        if unreadable:
+            problems.append(f"could not read Google's answer; the list may be incomplete ({'; '.join(unreadable)})")
+        if problems:
+            raise PartialRead("; ".join(problems), rows)
         return rows
+
+    def _row(self, ev: Any, c: dict[str, Any], calendar_own: bool, address: str, tz: Any) -> dict[str, Any] | None:
+        """One event of a calendar as a row (None: cancelled, or declined by the owner)."""
+        if not isinstance(ev, dict) or ev.get("status") == "cancelled":
+            return None
+        me = next((a for a in ev.get("attendees") or [] if isinstance(a, dict) and a.get("self")), None)
+        if me and me.get("responseStatus") == "declined":
+            return None
+        a, b, all_day = _event_times(ev, tz)
+        own_zone = str((ev.get("start") or {}).get("timeZone") or "")   # the zone a timed event was written in (Events resource: start.timeZone)
+        try:
+            ZoneInfo(own_zone)
+        except Exception:  # noqa: BLE001 - not a zone name: left out
+            own_zone = ""
+        people = " ".join(f"{x.get('displayName', '')} {x.get('email', '')}" for x in ev.get("attendees") or [] if isinstance(x, dict))
+        return {"id": str(ev.get("id", "")), "calendar_id": str(c["id"]), "calendar": str(c.get("summaryOverride") or c.get("summary") or ""),
+                "title": str(ev.get("summary") or t("(no title)")), "start": a, "end": b, "all_day": all_day,
+                "location": str(ev.get("location") or ""), "attendees": len(ev.get("attendees") or []),
+                "recurring": bool(ev.get("recurringEventId")), "series": str(ev.get("recurringEventId") or ""), "notes": str(ev.get("description") or ""),
+                "people": people, "account": address,
+                "own": calendar_own and _own_event(ev), "calendar_own": calendar_own, "version": str(ev.get("etag") or ""),
+                **({"zone": own_zone} if own_zone and not all_day else {})}
+
+    async def _event_page(self, account: str, tool: str, path: str, base: dict[str, Any], token: str,
+                          too_large: list[str]) -> tuple[list[Any], str]:
+        """One page of a calendar's events. An answer past the reader's byte limit is asked again for half as many events (from
+        PAGE_EVENTS) until it fits; one event alone that does not fit is named (its title) and skipped, the list goes on after it."""
+        n = PAGE_EVENTS
+        while True:
+            try:
+                r = await self.call(account, tool, "GET", path, {**base, "maxResults": n, "pageToken": token})
+            except AnswerTooLarge:
+                if n > 1:
+                    n //= 2   # the same page again, in half as many events
+                    continue
+                trimmed = await self.call(account, tool, "GET", path, {**base, "maxResults": 1, "pageToken": token, "fields": EVENT_NAMES})
+                for it in trimmed.get("items") or []:
+                    too_large.append(str(it.get("summary") or "(no title)") if isinstance(it, dict) else "(no title)")
+                return [], str(trimmed.get("nextPageToken") or "")
+            return (r.get("items", []) if isinstance(r.get("items"), list) else []), str(r.get("nextPageToken") or "")
 
     async def event(self, account: str, calendar: str, event_id: str, tool: str) -> dict[str, Any]:
         return await self.call(account, tool, "GET", f"/calendars/{quote(calendar or 'primary', safe='')}/events/{quote(event_id, safe='')}")
@@ -323,19 +453,27 @@ class GoogleCalendar:
         """Events in the next `hours` of every connected account, for the proactive pass: [{"id", "title", "start": unix, "where"}]."""
         now = datetime.now(timezone.utc)
         out = []
-        for acct in self.accounts()[:3]:
-            for ev in await self.events(acct["name"], now, now + timedelta(hours=hours), tool="proactive"):
+        for acct in self.accounts():   # every connected account (no cut)
+            try:
+                evs = await self.events(acct["name"], now, now + timedelta(hours=hours), tool="proactive")
+            except PartialRead as e:   # the events read are kept; the pass runs on them
+                evs = e.events
+            for ev in evs:
                 if ev["start"] is not None and not ev["all_day"]:
                     out.append({"id": f"gcal:{ev['id']}", "title": ev["title"], "start": ev["start"].timestamp(), "where": ev["location"]})
         return out
 
 
 def _own_event(ev: dict[str, Any]) -> bool:
-    """An event the owner made themself: nobody else organized or created it, and it is not one made from mail or contacts."""
+    """An event the owner made themself, on positive proof only: the owner is its organizer and its creator, and no other guest can
+    change its words (guests who may edit it could write its title). An event without an organizer or creator is not proof."""
     organizer, creator = ev.get("organizer"), ev.get("creator")
-    return ((("organizer" not in ev) or (isinstance(organizer, dict) and organizer.get("self") is True))
-            and (("creator" not in ev) or (isinstance(creator, dict) and creator.get("self") is True))
-            and ev.get("eventType", "default") in OWN_EVENT_TYPES)
+    if not (isinstance(organizer, dict) and organizer.get("self") is True and isinstance(creator, dict) and creator.get("self") is True):
+        return False
+    if ev.get("guestsCanModify") and (ev.get("attendeesOmitted") or any(isinstance(a, dict) and a.get("self") is not True
+                                                                      for a in ev.get("attendees") or [])):
+        return False   # guests may edit it, and the guest list is missing or has other people on it
+    return ev.get("eventType", "default") in OWN_EVENT_TYPES
 
 
 # ---------------------------------------------------------------------------------------------------------------- the tools
@@ -379,20 +517,34 @@ def _span_of(body_or_event: dict[str, Any], tz: Any) -> str:
     return when_text(a, b, all_day)
 
 
+def _gcal_line(r: dict[str, Any]) -> str:
+    """One listed event: the owner's own events are the app's words; an event others wrote has its title, place and calendar marked as data."""
+    title = r["title"] if r["own"] else data(r["title"])
+    place = r["location"] if r["own"] or not r["location"] else data(r["location"])
+    calendar = r["calendar"] if r["calendar_own"] else data(r["calendar"])
+    extra = "".join([f" · at {place}" if r["location"] else "", f" · {r['attendees']} people" if r["attendees"] else "",
+                     " · repeats" if r["recurring"] else ""])
+    return (f"- {when_text(r['start'], r['end'], r['all_day'])} · {title}{extra} · {calendar} "
+            f"(event_id: {r['id']}, calendar: {r['calendar_id']})")
+
+
 def calendar_tools(cal: GoogleCalendar) -> list[Tool]:
     account = {"type": "string", "description": "which connected Google account, when there are several"}
     when = "YYYY-MM-DD or YYYY-MM-DDTHH:MM, the user's time zone"
 
     def err(e: Exception) -> str:
-        return f"error: {e}"
+        return ToolError(f"error: {e}")
 
     async def gcal_calendars(args: dict[str, Any]) -> str:
+        partial = ""
         try:
             rows = await cal.calendars(str(args.get("account", "")))
+        except PartialRead as e:
+            rows, partial = e.events, str(e)
         except (CalendarError, NetGuardError) as e:
             return err(e)
         if not rows:
-            return "No calendars."
+            return "No calendars." + ("\nNot read in full: " + data(partial) if partial else "")
         lines = []
         for c in rows:
             name = str(c.get('summaryOverride') or c.get('summary') or '?')
@@ -400,6 +552,8 @@ def calendar_tools(cal: GoogleCalendar) -> list[Tool]:
                 name = data(name)
             lines.append(f"- {name} (calendar: {c.get('id')}"
                          f"{', primary' if c.get('primary') else ''}{', read-only' if c.get('accessRole') in ('reader', 'freeBusyReader') else ''})")
+        if partial:
+            lines.append("Not read in full: " + data(partial))
         text = "\n".join(lines)
         return text if marked(text) else Ours(text)
 
@@ -407,31 +561,46 @@ def calendar_tools(cal: GoogleCalendar) -> list[Tool]:
         tz = cal.tz()
         terms = query_terms(args.get("query"))
         try:
+            offset = int(args.get("offset") or 0)
+        except (TypeError, ValueError):
+            return ToolError("error: offset must be a whole number, the one the last answer gave for the next events")
+        if offset < 0:
+            return ToolError("error: offset must be a whole number, the one the last answer gave for the next events")
+        partial = ""   # what could not be read in full (told under the list)
+        capped: list[str] = []
+        keep = (lambda r: matches(terms, r["title"], r["location"], r["notes"], r["people"])) if terms else None  # noqa: E731
+        try:
             start = parse_when(str(args["start"]), tz)[0] if args.get("start") else datetime.now(tz)
             end = parse_when(str(args["end"]), tz, end_of_day=True)[0] if args.get("end") else start + timedelta(days=7)
             if end <= start:
-                return "error: end is before start"
-            rows = await cal.events(str(args.get("account", "")), start, min(end, start + timedelta(days=366)), "",
-                                    str(args.get("calendar") or ""), pages=SEARCH_PAGES_GOOGLE if terms else 1)
+                return ToolError("error: end is before start")
+            # a search reads the span once, whole (the count of the span comes from that read); a plain list reads the pages for the shown part
+            # (offset + SHOWN) and one more, to know whether more follow
+            rows = await cal.events(str(args.get("account", "")), start, end, "", str(args.get("calendar") or ""),
+                                    limit=None if terms else offset + SHOWN + 1, keep=None, capped=capped)
+        except PartialRead as e:
+            rows, partial = e.events, str(e)
         except (CalendarError, NetGuardError) as e:
             return err(e)
+        spanned = len(rows)   # the events of the span without the search (when it was read whole)
+        if terms:
+            rows = [r for r in rows if keep(r)]
         zone = getattr(tz, "key", "UTC")
         span = f"between {start.strftime('%Y-%m-%d %H:%M')} and {end.strftime('%Y-%m-%d %H:%M')} ({zone})"
-        total = len(rows)
-        if terms:
-            rows = [r for r in rows if matches(terms, r["title"], r["location"], r["notes"], r["people"])]
+        told = ("\nNot read in full: " + data(partial)) if partial else ""
         if not rows:
-            return Ours(no_match_line(terms, span, total) if terms else f"No events {span}.")
-        lines = [f"Events ({zone}), {len(rows)}:"]
-        for r in rows[:150]:   # the owner's own events are the app's words; an event others wrote has its title and place marked as data
-            title = r["title"] if r["own"] else data(r["title"])
-            place = r["location"] if r["own"] or not r["location"] else data(r["location"])
-            calendar = r["calendar"] if r["calendar_own"] else data(r["calendar"])
-            extra = "".join([f" · at {place}" if r["location"] else "", f" · {r['attendees']} people" if r["attendees"] else "",
-                             " · repeats" if r["recurring"] else ""])
-            lines.append(f"- {when_text(r['start'], r['end'], r['all_day'])} · {title}{extra} · {calendar} "
-                         f"(event_id: {r['id']}, calendar: {r['calendar_id']})")
-        text = "\n".join(lines)
+            total = spanned if terms and not partial else None   # a search that kept nothing: the count of the span, from the same read
+            return Ours((no_match_line(terms, span, total) if terms else f"No events {span}.") + told)
+        if offset >= len(rows):
+            return Ours(f"Events ({zone}), {len(rows)} in all; there is nothing from offset {offset} on.{told}")
+        complete = not capped   # a calendar that stopped at its limit: the count is a least one
+        shown = rows[offset:offset + SHOWN]
+        event_lines = [_gcal_line(r) for r in shown]
+        shown_n = max(1, fits(event_lines, "calendar", reserved=len(partial) + 300)) if event_lines else 0
+        last = offset + shown_n
+        more = f"; call again with offset={last} for more" if (last < len(rows) or not complete) else ""
+        head = f"Events ({zone}), {'' if complete else 'at least '}{len(rows)} in all, showing {offset + 1}-{last}{more}:"
+        text = "\n".join([head] + event_lines[:shown_n]) + told
         return text if marked(text) else Ours(text)
 
     async def gcal_create_event(args: dict[str, Any]) -> str:
@@ -439,6 +608,7 @@ def calendar_tools(cal: GoogleCalendar) -> list[Tool]:
             body = _event_body(args, cal.tz(), partial=False)
             ev = await cal.call(str(args.get("account", "")), "gcal_create_event", "POST",
                                 f"/calendars/{quote(str(args.get('calendar') or 'primary'), safe='')}/events", None, body, write=True)
+            cal.mark(str(args.get("account", "")), str(ev.get("id", "")), str(ev.get("etag") or ""), "add", ev)
         except (CalendarError, NetGuardError) as e:
             return err(e)
         return f"Added: {ev.get('summary', body.get('summary'))} · {_span_of(ev or body, cal.tz())} (event_id: {ev.get('id', '')})"
@@ -447,10 +617,11 @@ def calendar_tools(cal: GoogleCalendar) -> list[Tool]:
         try:
             body = _event_body(args, cal.tz(), partial=True)
             if not body:
-                return "error: nothing to change (give title, start/end, location or description)"
+                return ToolError("error: nothing to change (give title, start/end, location or description)")
             ev = await cal.call(str(args.get("account", "")), "gcal_update_event", "PATCH",
                                 f"/calendars/{quote(str(args.get('calendar') or 'primary'), safe='')}/events/{quote(str(args.get('event_id', '')), safe='')}",
                                 None, body, write=True)
+            cal.mark(str(args.get("account", "")), str(args["event_id"]), str(ev.get("etag") or ""), "change", ev)
         except (CalendarError, NetGuardError) as e:
             return err(e)
         return f"Changed: {ev.get('summary', '')} · {_span_of(ev, cal.tz())}"
@@ -460,6 +631,7 @@ def calendar_tools(cal: GoogleCalendar) -> list[Tool]:
             await cal.call(str(args.get("account", "")), "gcal_delete_event", "DELETE",
                            f"/calendars/{quote(str(args.get('calendar') or 'primary'), safe='')}/events/{quote(str(args.get('event_id', '')), safe='')}",
                            write=True)
+            cal.mark(str(args.get("account", "")), str(args.get("event_id", "")), "", "delete")
         except (CalendarError, NetGuardError) as e:
             return err(e)
         return "Deleted."
@@ -526,6 +698,8 @@ def calendar_tools(cal: GoogleCalendar) -> list[Tool]:
         Tool("gcal_events", "List or search events in the user's Google Calendar only (default: the next 7 days), each occurrence of a "
              "repeating event apart, with the ids needed to change one. For what is on across all calendars use calendar_events.",
              {"type": "object", "properties": {"start": {"type": "string", "description": when}, "end": {"type": "string", "description": when},
+                                               "offset": {"type": "integer", "minimum": 0,
+                                                          "description": "the offset the last answer gave, to read the next events (default 0)"},
                                                "query": {"type": "array", "items": {"type": "string"},
                                                          "description": "words to look for; an event whose title, place, notes or guests contain "
                                                                         "any one of them is shown (any case)"},

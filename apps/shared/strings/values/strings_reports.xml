@@ -10,6 +10,9 @@
     <string name="report_reason_privacy">Exposes personal information</string>
     <string name="report_reason_other">Something else</string>
     <string name="report_comment_hint">Anything else to add? (optional)</string>
+    <string name="report_reply_cut">Only the first %1$d characters of the reply are sent with the report.</string>
+    <string name="report_asked_cut">Only the first %1$d characters of your question are sent with the report.</string>
+    <string name="report_comment_cut">Only the first %1$d characters of the comment are sent with the report.</string>
     <string name="report_include_asked">Also send the message I sent just before</string>
     <string name="report_sent_title">What goes to the Kelo developer</string>
     <string name="report_bullet">• %1$s</string>

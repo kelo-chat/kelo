@@ -19,7 +19,7 @@ final class ShareViewController: SLComposeServiceViewController {
 
     override func didSelectPost() {
         let text = String(((contentText ?? "") + (sharedText.isEmpty || (contentText ?? "").contains(sharedText) ? "" : "\n" + sharedText))
-            .trimmingCharacters(in: .whitespacesAndNewlines).prefix(20_000))
+            .trimmingCharacters(in: .whitespacesAndNewlines))
         if let base = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Self.appGroup) {
             let dir = base.appendingPathComponent("ShareInbox", isDirectory: true)
             try? FileManager.default.removeItem(at: dir)

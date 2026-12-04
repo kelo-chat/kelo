@@ -3,68 +3,103 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from pathlib import Path
 from collections.abc import Callable
 from typing import Any
 
-from ..agent import Ours, Tool, ToolOutput
-from ..agent.fence import data, marked
+from ..agent import Ours, OursError, Tool, ToolOutput
+from ..agent.fence import LEFT_OUT, MAX_TOOL_OUTPUT_CHARS, data, fence, marked
+from ..tool_output import PREFIX, ToolOutputStore
 from .. import data_trail
 from ..data_trail import note_item
 from ..deliverables import DIR as LIBRARY_DIR
 from ..deliverables import TEXT_SUFFIXES, Deliverables
-from ..home import DOCUMENT_SUFFIXES, Home, HomeError, Skills
+from ..home import DOCUMENT_SUFFIXES, MAX_READ, Home, HomeError, Skills
 from ..photos import PhotoError, is_image, view_copy
+from ..tool_error import ToolError
 
 NO_VISION = ("[The model you are running on cannot look at pictures, so the photo was NOT seen. Do not guess what it shows. Tell the user "
              "plainly, and that they can pick a model that sees images (for example Claude) in settings, or describe the photo in words.]")
 
 
-READ_CAP = 12_000      # characters returned by one read
 # where text from outside lives in the agent's area: the user's uploads, results saved from sites and programs, text read from uploads
 EXTERNAL_DIRS = ("uploads/", "files/", "notes/extracted/")
 
 
+_PAGE_FOOTER = re.compile(r"\n\[showing lines \d+-\d+ of \d+; call again with offset=\d+ for the rest\]\Z")
+
+
 def external_page(text: str) -> str:
     """A page of a file from outside (page() above): its text marked as external data, the pointer to the rest ours."""
-    body, _, more = text.rpartition("\n[showing lines ")
-    if body and more.endswith("for the rest]"):
-        return data(body) + "\n[showing lines " + more
+    m = _PAGE_FOOTER.search(text)   # only the footer page() itself writes (numbers only): a text that ends with words of this shape stays inside
+    if m and m.start() > 0:
+        return data(text[:m.start()]) + text[m.start():]
     return data(text)
-LIST_LINES = 80        # rows returned by one listing
-LIST_CHARS = 4_500
+LIST_LINES = 80        # rows returned by one listing (a page size: bookkeeping; the listing says how many are left and the offset)
 
 
-def page(text: str, offset: Any = None, cap: int = READ_CAP) -> str:
-    """Return `cap` characters starting at line `offset` (1-based), with a pointer to the rest.
+def _more_lines(start: int, last: int, total: int) -> str:
+    return f"[showing lines {start}-{last} of {total}; call again with offset={last + 1} for the rest]"
 
-    Long tool results are spilled to a private file by some CLIs, which the model then cannot open here; short ones stay in
-    the conversation. `offset` is a line number so it matches what CLIs send as StartLine.
+
+def _more_entries(offset: int, total: int) -> str:
+    return f"\n[{total} more entries; call again with offset={offset} for them, or narrow it with path, name or type]"
+
+
+def page(text: str, offset: Any = None, cap: int | None = None) -> str:
+    """Return the lines from `offset` (1-based) that fit one result, with a pointer to the rest.
+
+    The page leaves room for its own pointer and for the fence around a file's text (the loop never cuts a page, so the next offset
+    is always visible): one result's size (MAX_TOOL_OUTPUT_CHARS) less those, all computed from this text. A line longer than the room
+    is wrapped into pieces that fit, each its own line for the offset. Long tool results are spilled to a private file by some CLIs,
+    which the model then cannot open here; `offset` is a line number so it matches what CLIs send as StartLine.
     """
+    cap = MAX_TOOL_OUTPUT_CHARS if cap is None else cap
     lines = text.split("\n")
+    total = len(lines)
     try:
         start = max(1, int(offset)) if offset not in (None, "") else 1
     except (TypeError, ValueError):
         start = 1
+    frame = len(fence("", source="file")) + len(LEFT_OUT) + 1                  # the fence and the room the loop keeps for words
+    worst_pointer = len(_more_lines(total + 1, total + 1, total + 1)) + 1       # the longest pointer this text can need
+    room = cap - frame - worst_pointer
+    if any(len(ln) > room for ln in lines):
+        lines = [piece for ln in lines for piece in (ln[k:k + room] for k in range(0, max(len(ln), 1), room))]
+        total = len(lines)
     out, used, i = [], 0, start - 1
-    while i < len(lines) and (used + len(lines[i]) + 1 <= cap or not out):
-        out.append(lines[i][:cap])
-        used += len(lines[i]) + 1
+    while i < total:
+        ln = lines[i]
+        grown = used + len(ln) + (1 if out else 0)
+        last = i + 1
+        pointer = len(_more_lines(start, last, total)) + 1 if last < total else 0
+        if out and grown + pointer + frame > cap:
+            break
+        out.append(ln)
+        used = grown
         i += 1
-    if i < len(lines):
-        out.append(f"[showing lines {start}-{i} of {len(lines)}; call again with offset={i + 1} for the rest]")
-    return "\n".join(out)
+    body = "\n".join(out)
+    if i < total:
+        body += "\n" + _more_lines(start, i, total)
+    return body
 
 
-def clip_listing(lines: list[str]) -> str:
+def clip_listing(lines: list[str], offset: int = 0, cap: int | None = None) -> str:
+    """One page of a listing from `offset` (0-based entry): up to LIST_LINES entries that fit one result with the pointer to the rest."""
+    cap = MAX_TOOL_OUTPUT_CHARS if cap is None else cap
+    offset = max(0, int(offset or 0))
+    room = cap - len(_more_entries(len(lines) + 1, len(lines) + 1)) - 1
     shown, used = [], 0
-    for ln in lines[:LIST_LINES]:
-        if used + len(ln) + 1 > LIST_CHARS:
+    for ln in lines[offset:offset + LIST_LINES]:
+        grown = used + len(ln) + (1 if shown else 0)
+        if shown and grown > room:
             break
         shown.append(ln)
-        used += len(ln) + 1
-    more = len(lines) - len(shown)
-    return "\n".join(shown) + (f"\n[{more} more entries not shown; narrow it with path, name or type]" if more > 0 else "")
+        used = grown
+    more = len(lines) - offset - len(shown)
+    tail = _more_entries(offset + len(shown), more) if more > 0 else ""
+    return "\n".join(shown) + tail
 
 
 HOW_TO = ("Call list_files with no path to see what you can read. Documents the user uploaded are under uploads/ and are read "
@@ -85,9 +120,22 @@ def home_tools(home: Home, skills: Skills | None, extractor: Any = None, catalog
         rel = home.relativize(raw)
         return bool(owner_file) and _is_upload(raw, rel) and owner_file(rel)
 
+    # The write guard's state: the paths whose last read was cut (their text is not the whole file). Lifetime: this set is made once in
+    # create_app with the tool list, so it lives for the whole app process and is shared by every run, per path. A path leaves it when
+    # a whole read of that path comes back, or when this tool writes it. Nothing else clears it, and a restart empties it (not kept
+    # across restarts: OPEN, no source, owner question); until the next read of a path after a restart, a conversation that still holds
+    # an earlier cut read can save that cut text.
+    cut_reads: set[str] = set()
+
     async def read_file(args: dict[str, Any]) -> str:
         try:
             raw = str(args.get("path", ""))
+            if raw.startswith(PREFIX):   # a long tool output kept by the server (tool_output.py): not a file of the owner's
+                try:
+                    stored = ToolOutputStore(home.tool_output_dir).read(raw)
+                except (FileNotFoundError, OSError):
+                    return OursError(f"error: there is no stored output {raw}; read the tool's own result again")
+                return external_page(page(stored, args.get("offset")))
             rel = home.relativize(raw)
             is_upload = _is_upload(raw, rel)
             if is_upload and is_image(raw):
@@ -100,7 +148,11 @@ def home_tools(home: Home, skills: Skills | None, extractor: Any = None, catalog
             if raw.replace("\\", "/").rsplit("/", 1)[-1] in CLI_FILES and not in_home:
                 return Ours("That is the rules file your command-line tool loads; its content is already in your context (your instructions). "
                             "Nothing to read there. " + HOW_TO + (f"\n\n{catalog()}" if catalog else ""))
-            text = page(home.read(rel), args.get("offset"))
+            text = page(home.read(rel, whole=True, lax=True), args.get("offset"))   # all of it: the page's pointer reads on
+            if home.read_was_cut(rel):
+                cut_reads.add(rel)      # a write of this file from this text would save the cut text as the file: refused (write_file)
+            else:
+                cut_reads.discard(rel)
             note_item(rel, title=rel.rsplit("/", 1)[-1], kind="memory" if rel in ("MEMORY.md", "user.md") or rel.startswith("memory/") else
                       "notes" if rel.startswith("notes/") else "file")
             carry = data_trail.carried(home.root / rel)   # labels the file took when it was written (user.kelo_trail)
@@ -111,18 +163,23 @@ def home_tools(home: Home, skills: Skills | None, extractor: Any = None, catalog
             # the agent's own files are not
             return external_page(text) if is_upload or rel.startswith(EXTERNAL_DIRS) or any(c.get("outside") for c in carry) else Ours(text)
         except HomeError as e:
-            return Ours(f"error: {e}. {HOW_TO}")
+            return OursError(f"error: {e}. {HOW_TO}")
 
     async def write_file(args: dict[str, Any]) -> str:
         try:
             rel = home.relativize(str(args.get("path", "")))
             if rel.replace("\\", "/").lstrip("./").split("/")[0] == LIBRARY_DIR:
                 return keep_for_user(rel, args.get("content", ""))
+            if rel in cut_reads and home.read_was_cut(rel):
+                return (f"error: not saved: the last read of {rel} was cut at {MAX_READ} bytes, so the text you have is not the whole file, "
+                        "and saving it would lose the rest. Write other content under another name; the owner can change the whole file "
+                        "in the file editor.")
             saved = home.write(rel, args.get("content", ""))
+            cut_reads.discard(rel)
             data_trail.mark_written(home.root / rel, str(args.get("content", "")))
             return f"saved {saved}"
         except HomeError as e:
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
 
     def keep_for_user(rel: str, content: Any) -> str:
         """A text file written to files/ is a result for the user (their library), kept like one the work room made: never over an
@@ -146,11 +203,12 @@ def home_tools(home: Home, skills: Skills | None, extractor: Any = None, catalog
                 kind = args.get("type") if args.get("type") in ("f", "d") else None
                 name = args["name"] if isinstance(args.get("name"), (str, list)) and args.get("name") else None
                 depth = int(args.get("max_depth") or 4)
-                rows = home.walk(rel, depth, kind, name)
+                offset = max(0, int(args.get("offset") or 0))
+                rows = home.walk(rel, depth, kind, name, limit=offset + LIST_LINES + 1)   # one entry more: says whether there are more
             else:
                 rows = home.list(rel)
         except HomeError as e:
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
         lines = [f"{'d' if r['type'] == 'dir' else '-'} {r['path']}" + (f" ({r['bytes']} bytes)" if r["bytes"] is not None else "")
                  for r in rows]
         if rel == "" and not args.get("name") and args.get("type") != "f":
@@ -160,18 +218,18 @@ def home_tools(home: Home, skills: Skills | None, extractor: Any = None, catalog
                 lines[at + 1:at + 1] = [f"- {u['path']} ({u['bytes']} bytes)  <- " + (f"photo from the user: view_image {u['path']}" if u["kind"] == "image"
                                         else f"{u['kind']} from the user (to watch or play in the app; no text)" if u["kind"] in ("video", "audio")
                                         else f"document from the user: read_file {u['path']}") for u in ups[:20]]
-        out = clip_listing(lines) or "(empty)"
+        out = clip_listing(lines, args.get("offset")) or "(empty)"
         # a model that lists its CLI's own workspace folder is looking for what it can do: say so
         return out + (f"\n\n{catalog()}" if catalog and raw.strip().startswith("/") else "")
 
     async def read_skill(args: dict[str, Any]) -> str:
         try:
             if not skills:
-                return Ours("error: no skills available")
+                return OursError("error: no skills available")
             text = page(skills.read(str(args.get("name", "")), args.get("file") or None), args.get("offset"))
             return text if marked(text) else Ours(text)   # an installed package's text comes marked (fenced); a built-in skill is ours
         except HomeError as e:
-            return Ours(f"error: {e}")
+            return OursError(f"error: {e}")
 
     obj = lambda props, req: {"type": "object", "properties": props, "required": req}
     tools = [
@@ -186,22 +244,24 @@ def home_tools(home: Home, skills: Skills | None, extractor: Any = None, catalog
         Tool("list_files", "List your files (empty path: the top level).",
              obj({"path": {"type": "string"}, "recursive": {"type": "boolean"},
                   "max_depth": {"type": "integer", "description": "up to 6"}, "type": {"type": "string", "description": "f or d"},
-                  "name": {"type": "string", "description": "glob"}}, []), list_files, read_only=True),
+                  "name": {"type": "string", "description": "glob"},
+                  "offset": {"type": "integer", "description": "entries to skip"}}, []),
+             list_files, read_only=True),
     ]
     async def view_image(args: dict[str, Any]) -> Any:
         try:
             path = home.upload_path(str(args.get("name") or args.get("path") or ""))
         except HomeError as e:
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
         note_item(f"uploads/{path.name}", title=path.name)
         if not is_image(path.name):
             if path.suffix.lower() not in DOCUMENT_SUFFIXES:
-                return f"error: {path.name} is a video or sound file, not a photo: it cannot be looked at"
-            return f"error: {path.name} is a document, not a photo: read it with read_file uploads/{path.name}"
+                return ToolError(f"error: {path.name} is a video or sound file, not a photo: it cannot be looked at")
+            return ToolError(f"error: {path.name} is a document, not a photo: read it with read_file uploads/{path.name}")
         try:
             url, w, h, sw, sh = await asyncio.to_thread(view_copy, path)
         except PhotoError as e:
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
         return ToolOutput(f"uploads/{path.name}: a photo the user uploaded, {w}x{h} pixels (shown to you at {sw}x{sh}). The picture follows.",
                           [url], no_vision=NO_VISION)
 
@@ -210,7 +270,7 @@ def home_tools(home: Home, skills: Skills | None, extractor: Any = None, catalog
 
     async def search_skills(args: dict[str, Any]) -> str:
         if not skills:
-            return "error: no skills available"
+            return ToolError("error: no skills available")
         found = skills.search(str(args.get("query", "")))
         own = "\n".join(f"- {e['id']}: {e['description']}" for e in found if e.get("source") != "installed")
         theirs = "\n".join(f"- {e['id']}: {e['description']}" for e in found if e.get("source") == "installed")

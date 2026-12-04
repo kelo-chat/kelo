@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- es text for strings_multi_account.xml (edit freely, keep the names) -->
+<!-- es text for strings_multi_account.xml (generated from values/strings_multi_account.xml by tools/strings_sync.py; edit freely, keep the names) -->
 <resources>
     <string name="device_add_account">Añadir otra cuenta de %1$s</string>
     <string name="device_account_problem">El inicio de sesión de esta cuenta dejó de funcionar. Vuelve a iniciar sesión.</string>

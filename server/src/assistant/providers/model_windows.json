@@ -12,6 +12,12 @@
   },
   "rules": [
     {
+      "match": "minimax-m3",
+      "context": 1000000,
+      "max_output": null,
+      "note": "MiniMax-M3 and MiniMax-M3.1-Flash: 1M context per MiniMax's own docs (platform.minimax.io/docs/guides/models-intro.md and platform.minimax.io/docs/api-reference/text-anthropic-api.md). Neither page states a maximum output for any model, so none is given here (the cap is then the adapter default, logged)."
+    },
+    {
       "match": "^(opus|sonnet|haiku)$",
       "context": 200000,
       "max_output": 32000,

@@ -67,8 +67,9 @@ extension ChatModel {
         Task { [weak self] in
             guard let self else { return }
             let sig: String?
-            switch await ApprovalSignFlow.sign(id: id, issuedAt: item.issuedAt) {
-            case .ready(let s): sig = s
+            var sigV = 1
+            switch await ApprovalSignFlow.sign(id: id, issuedAt: item.issuedAt, sigV: item.sigV, cardHash: item.cardHash) {
+            case .ready(let s, let v): sig = s; sigV = v
             case .cancelled:
                 self.items = ChatReducer.cardSend(self.items, id, .idle)
                 return
@@ -80,7 +81,7 @@ extension ChatModel {
             guard let api = self.api() else { self.items = ChatReducer.cardSend(self.items, id, .idle); return }
             let rem: String? = rememberSite ? "site" : (rememberSchedule ? "schedule" : nil)
             do {
-                _ = try await api.answerApproval(id, approve: true, remember: rem, sig: sig)
+                _ = try await api.answerApproval(id, approve: true, remember: rem, sig: sig, sigV: sigV)
                 self.items = ChatReducer.answer(ChatReducer.cardSend(self.items, id, .idle), id, true)
                 if self.busy { self.phase = Phase(.waiting, since: self.clock()) }
                 ApprovalHooks.itemSettled(id)
@@ -186,9 +187,10 @@ extension ChatModel {
             let mode: String? = recipient ? "recipient" : (approve && rememberSite && a.canRemember ? "site" : (approve && rememberSchedule && a.canRememberSchedule ? "schedule" : nil))
             // a signed payment Allow: the owner's check and this phone's signature first (a cancelled one sends nothing)
             var sig: String?
+            var sigV = 1
             if approve && a.event.signable {
-                switch await ApprovalSignFlow.sign(id: id, issuedAt: a.event.issuedAt) {
-                case .ready(let s): sig = s
+                switch await ApprovalSignFlow.sign(id: id, issuedAt: a.event.issuedAt, sigV: a.event.sigV, cardHash: a.event.cardHash) {
+                case .ready(let s, let v): sig = s; sigV = v
                 case .cancelled:
                     self.asks = ChatAsks.working(self.asks, id, on: false)
                     return
@@ -199,7 +201,7 @@ extension ChatModel {
                 }
             }
             do {
-                _ = try await api.answerApproval(id, approve: approve, remember: mode, sig: sig, edited: edited)
+                _ = try await api.answerApproval(id, approve: approve, remember: mode, sig: sig, sigV: sigV, edited: edited)
                 ApprovalHooks.itemSettled(id)
                 if approve { ApprovalHooks.afterAllow() }
                 let end = ChatAsks.answerEnd(a, approve: approve, rememberSite: rememberSite, rememberSchedule: rememberSchedule, rememberRecipient: rememberRecipient)

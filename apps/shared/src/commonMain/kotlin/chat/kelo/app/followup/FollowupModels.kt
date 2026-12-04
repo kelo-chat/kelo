@@ -131,8 +131,6 @@ enum class StepResult { DONE, GONE, FAILED }
 object FollowupRules {
     /** Snooze when the server names no time */
     const val DEFAULT_SNOOZE_MINUTES = 60
-    /** The most buttons under one message or card */
-    const val MAX_BUTTONS = 4
     val FIRST_CHOICES = listOf(5, 15, 30, 60, 120, 240)
     val SECOND_CHOICES = listOf(30, 60, 120, 180, 360, 720, 1440)
 
@@ -154,9 +152,9 @@ object FollowupRules {
         }
     }
 
-    /** The buttons to show: the usable actions, each step once, at most [MAX_BUTTONS]. */
+    /** The buttons to show: the usable actions, each step once; every one the server sent is shown. */
     fun buttons(actions: List<FollowupAction>, ownId: String = ""): List<Pair<FollowupAction, FollowupStep>> =
-        actions.mapNotNull { a -> step(a, ownId)?.let { a to it } }.distinctBy { it.second }.take(MAX_BUTTONS)
+        actions.mapNotNull { a -> step(a, ownId)?.let { a to it } }.distinctBy { it.second }
 
     /** The buttons of a card in 답이 필요해요: exactly the actions the server sent (resume / retry / snooze / drop …). */
     fun holdButtons(f: Followup): List<Pair<FollowupAction, FollowupStep>> = buttons(f.actions, f.id)

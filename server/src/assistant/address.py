@@ -36,8 +36,6 @@ FIELDS = ("name", "organization", "address_line1", "address_line2", "dependent_l
 AUTOCOMPLETE = {"name": "name", "organization": "organization", "address_line1": "address-line1", "address_line2": "address-line2",
                 "dependent_locality": "address-level3", "locality": "address-level2", "admin_area": "address-level1",
                 "postal_code": "postal-code", "sorting_code": "postal-code"}
-MAX_LEN = {"name": 100, "organization": 100, "postal_code": 20, "sorting_code": 20}
-FIELD_MAX = 200
 
 # The label of each kind of field, by the metadata's name types (and address_local.json's own few).
 LABELS = {
@@ -239,8 +237,6 @@ def _text(value: Any, key: str) -> str:
     if not isinstance(value, str):
         raise AddressError(f"{key} must be text", key)
     v = " ".join(value.split())
-    if len(v) > MAX_LEN.get(key, FIELD_MAX):
-        raise AddressError(f"{key} is too long", key)
     if CARD_NUMBER.search(v) and key != "phone":
         raise AddressError(f"{key} must not contain a card number", key)
     return v

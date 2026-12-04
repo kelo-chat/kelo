@@ -8,6 +8,7 @@ import time
 
 import pytest
 
+from assistant.agent.textcalls import TextCallFilter, read_blocks
 from assistant.providers import ChatRequest, TextDelta, ToolCall, agy_pool, cli_agents
 from assistant.providers.types import TURN_NOTE
 
@@ -107,7 +108,12 @@ async def run(messages, tools=TOOLS, model="gemini-test-low"):
     events = [e async for e in cli_agents.stream(cli_agents.AGY, ChatRequest(model=model, messages=messages, tools=tools))]
     text = "".join(e.text for e in events if isinstance(e, TextDelta))
     calls = [e for e in events if isinstance(e, ToolCall)]
-    return text, calls
+    # calls written into the text are read by the loop's reader (agent/textcalls.py), not by the plugin: read them the way the loop does
+    f = TextCallFilter()
+    shown = f.feed(text) + f.finish()
+    read = read_blocks(f.blocks, frozenset(t["function"]["name"] for t in tools))
+    calls += [ToolCall(ident or f"text_call_{k}", name, args) for k, (ident, name, args) in enumerate(read.calls, 1)]
+    return shown, calls
 
 
 def tool_round(messages, calls, n):

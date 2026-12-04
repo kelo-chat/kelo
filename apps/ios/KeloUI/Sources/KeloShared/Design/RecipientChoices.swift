@@ -24,7 +24,7 @@ import KeloCore
 
 /// The recipient as the user reads it; the public link has its own words.
 @MainActor public func trailRecipientWord(_ recipient: String) -> String {
-    RecipientRules.shown(recipient).map { TokenText.fit($0, max: 40) } ?? L(R.string.trail_recipient_link)
+    RecipientRules.shown(recipient) ?? L(R.string.trail_recipient_link)
 }
 
 /// What the data-trail card says: which kind of data goes to which recipient, with the titles of the items (never their content).
@@ -38,11 +38,11 @@ public struct RecipientOffers: View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(offers.enumerated()), id: \.offset) { _, o in
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(L(R.string.trail_goes_to, trailKindWord(o.kind), trailRecipientWord(o.recipient)))
+                    ApprovalValueText(L(R.string.trail_goes_to, trailKindWord(o.kind), trailRecipientWord(o.recipient)))
                         .font(KeloFont.body).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
                     if !o.titles.isEmpty {
-                        Text(o.titles.map { TokenText.fit($0, max: 40) }.joined(separator: " · "))
-                            .font(KeloFont.small).foregroundStyle(c.muted).lineLimit(3)
+                        ApprovalValueText(o.titles.joined(separator: " · "))
+                            .font(KeloFont.small).foregroundStyle(c.muted)
                     }
                 }
             }

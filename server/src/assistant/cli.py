@@ -169,6 +169,7 @@ def setup(
     resources: str | None = None,
     run: Callable[..., Any] | None = None,
 ) -> str:
+    fresh = not env_file.exists()   # before anything is written: an install that is already there keeps its .env as it is
     asked_browser = browser is None
     if browser is None:
         browser = choose_browser(ask, out) if interactive else "chromium"
@@ -184,6 +185,14 @@ def setup(
         out(f"Created CLI_RUNNER_TOKEN in {env_file} (shared secret between the server and the CLI containers).")
     if ensure_keyring_token(env_file):
         out(f"Created KEYRING_TOKEN in {env_file} (shared secret between the server and the key container).")
+    from .host_locale import apply_locale_defaults
+    outcome = apply_locale_defaults(env_file, fresh=fresh)
+    if outcome.written:
+        out(f"Browser language and time zone: {', '.join(f'{k}={v}' for k, v in outcome.written.items())} "
+            f"(from this computer; change them any time by editing {env_file.name}).")
+    if outcome.unset:
+        out(f"Browser language and time zone: not changed, this Kelo already existed. {', '.join(outcome.unset)} are not in "
+            f"{env_file}; add them there to choose (until then the compose defaults ko-KR and Asia/Seoul apply).")
     _choose_resources(env_file, resources, asked=asked_browser and interactive, ask=ask, out=out, run=run)
     out("Add model keys in the app (Settings), or put one in .env (e.g. OPENROUTER_API_KEY=...).")
     out("")

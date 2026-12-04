@@ -224,7 +224,7 @@ async def test_group_log_keeps_20_lines(rig):
             r.mgr._log_line("telegram", str(GROUP), str(GROUP), "Bob", f"line {i} " + "x" * 600, bot=i % 2 == 1, mid=str(i))
         log = r.mgr.state("telegram")["group_log"][str(GROUP)]
         assert len(log) == 20 and log[0]["text"].startswith("line 5 ") and log[-1]["text"].startswith("line 24 ")
-        assert all(len(x["text"]) == 500 for x in log) and set(log[0]) >= {"name", "text", "bot", "at"}
+        assert all(x["text"].endswith("x" * 600) for x in log) and set(log[0]) >= {"name", "text", "bot", "at"}   # R7: whole, not cut
         r.fake.push(said("now you", update_id=4, mid=99))
         await until(lambda: "ok" in to_chat(r, GROUP))
         users = [m for m in r.seen[0].messages if m["role"] != "system"]

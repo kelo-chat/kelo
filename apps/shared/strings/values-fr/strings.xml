@@ -89,6 +89,8 @@
     <string name="chat_error_step_limit">Arrêt : limite d’étapes atteinte.</string>
     <string name="chat_error_pick_model">Aucun modèle d\'IA n\'est encore choisi. Touchez le bouton du modèle sous la zone de saisie, choisissez-en un, puis renvoyez.</string>
     <string name="chat_error_network">La connexion a été coupée (erreur réseau). L’écran s’est peut-être éteint ou le signal a sauté un instant. Renvoyez votre message.</string>
+    <string name="chat_error_maybe_sent">Impossible de confirmer que le message est bien arrivé sur votre serveur Kelo. Il y est peut-être déjà, donc il n’a pas été renvoyé.</string>
+    <string name="chat_error_stored_no_reply">Kelo a bien reçu votre message, mais la réponse n\'a pas pu démarrer. Appuyez sur Réessayer.</string>
     <string name="chat_approval_deny">Refuser</string>
     <string name="chat_approval_allow">Autoriser</string>
     <string name="chat_model_none">Choisir un modèle</string>
@@ -229,6 +231,7 @@
     <string name="key_note_checked">Kelo l’essaie d’abord une fois et n’enregistre que si ça marche. La valeur est stockée chiffrée et cachée à l’agent.</string>
     <string name="key_note_unchecked">Ce service facture même les requêtes de test : vous saurez si c’est correct à la première utilisation. La valeur est stockée chiffrée et cachée à l’agent.</string>
     <string name="key_file_failed">Impossible de lire le fichier.</string>
+    <string name="key_file_too_large">Le fichier fait %1$d Ko, trop grand pour être un fichier de clé.</string>
     <string name="browser_saved">Identifiants enregistrés dans le Trousseau · %1$s</string>
     <string name="browser_saved_default">Enregistré</string>
     <string name="browser_ask">Confier vos identifiants à Kelo (facultatif)</string>

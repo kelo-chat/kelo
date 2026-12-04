@@ -37,9 +37,9 @@ private struct ReplyCardRow: View {
             HStack(spacing: 12) {
                 ReplyCardThumb(image: card.image)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(option).font(KeloFont.body).foregroundStyle(c.ink).lineLimit(3)
+                    ApprovalValueText(option).font(KeloFont.body).foregroundStyle(c.ink)
                     if !detail.isEmpty {
-                        Text(detail).font(KeloFont.small).foregroundStyle(c.muted).lineLimit(2)
+                        ApprovalValueText(detail).font(KeloFont.small).foregroundStyle(c.muted)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

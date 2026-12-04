@@ -133,9 +133,13 @@ async def ctx(shop_server):
 
 class KeyedJudge:
     """The click judge's verdict by the control (a test fake: the real judge is a model reading the control and its handler)."""
-    async def web(self, info):
+    async def web(self, info, **kw):
         text = str((info or {}).get("text") or "")
         return StepVerdict(text.startswith("Buy") or text == "OK", False, False, False, False)
+
+    async def order_step(self, info, order, question):
+        """The order judge (a test fake): no verdict for a control, so the confirmation it may be stays open for the run to name."""
+        return None
 
 
 def scripted(steps):
@@ -338,13 +342,16 @@ async def test_gap2_another_pay_control_inside_the_window_after_the_press(ctx, t
 
 
 async def test_gap2_the_confirmation_the_press_opens_still_goes_through(ctx, tmp_path):
-    """Must stay green after a fix: the control the press itself brought up (the 'are you sure' layer) rides the approval."""
+    """The confirmation the press itself brought up (the 'are you sure' layer) is never answered by a plain click (Revision 1, RQ2: refused,
+    the way named); the approved payment is paid once by checkout_submit, with no card. Changed from the 67e9dcf5 form, where the plain
+    click went through (intent kept: one charge, no card)."""
     c, shop = ctx
     env, s, _, _ = await make_env(c, tmp_path, cap=DUE)
     cards, results = await run(env, [*OPEN, review(DUE, THREE_LINES), SUBMIT, ("browser_click", {"selector": "#confirm"})],
                                turn=sched_turn(s))
     paid = await charges(shop, 1)
-    assert paid == [DUE] and cards == [], (paid, cards, [(n, o[:100]) for n, o in results])
+    assert paid == [DUE] and cards == [], (paid, cards)
+    assert "never by a plain click" in dict(results)["browser_click"]   # the plain click on the confirmation is refused (Revision 1, RQ2)
 
 
 async def _pressed_then(c, shop, tmp_path, click, before=(), monkeypatch=None):

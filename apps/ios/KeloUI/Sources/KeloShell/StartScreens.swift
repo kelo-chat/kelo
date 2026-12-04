@@ -247,9 +247,9 @@ struct OnboardingScreen: View {
             Text(L(R.string.onboarding_hello)).font(KeloFont.headline).foregroundStyle(c.ink).accessibilityAddTraits(.isHeader)
             MutedText(L(R.string.onboarding_intro))
             FieldLabel(L(R.string.onboarding_name_label))
-            KeloTextField(L(R.string.onboarding_name_placeholder), text: $userName, maxLength: 60)
+            KeloTextField(L(R.string.onboarding_name_placeholder), text: $userName)
             FieldLabel(L(R.string.onboarding_agent_label))
-            KeloTextField(L(R.string.onboarding_agent_placeholder), text: $agentName, maxLength: 60) { finish() }
+            KeloTextField(L(R.string.onboarding_agent_placeholder), text: $agentName) { finish() }
             MutedText(L(R.string.onboarding_agent_question), small: true)
             if let error { ErrorText(error, small: true) }
             PrimaryButton(L(R.string.onboarding_start), enabled: ready, busy: busy) { finish() }

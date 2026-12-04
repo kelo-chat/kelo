@@ -69,8 +69,6 @@ public enum AddressRules {
     public static let fieldKeys = ["name", "organization", "address_line1", "address_line2", "dependent_locality", "locality", "admin_area",
                                    "postal_code", "sorting_code"]
     public static let phoneKey = "phone"
-    /// Longest nickname and note the server takes (shipping.py MAX_LABEL, MAX_NOTE).
-    public static let maxLabel = 40, maxNote = 200, maxField = 200
 
     /// The row's label: a field that is not required says so ("Address line 2 (optional)").
     public static func label(_ text: String, required: Bool, optional: String) -> String {
@@ -183,7 +181,7 @@ public enum AddressRules {
             for k in fieldKeys where !shown.contains(k) { out[k] = .string("") }
         }
         out[phoneKey] = .string(d.phone.trimmingCharacters(in: .whitespaces))
-        out["note"] = .string(String(d.note.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxNote)))
+        out["note"] = .string(d.note.trimmingCharacters(in: .whitespacesAndNewlines))
         return out
     }
 
@@ -214,7 +212,7 @@ public enum AddressRules {
     /// The nickname a new address starts with: the given one, else the app's word for home.
     public static func startLabel(_ given: String, fallback: String) -> String {
         let g = given.trimmingCharacters(in: .whitespaces)
-        return g.isEmpty ? fallback : String(g.prefix(maxLabel))
+        return g.isEmpty ? fallback : g
     }
 }
 
@@ -226,7 +224,7 @@ public enum ShippingFormRules {
     public static func body(address: [String: JSON], save: Bool, label: String, payment: String?) -> JSON {
         var out: [String: JSON] = ["address": .object(address), "save": .bool(save), "payment": payment.map { .string($0) } ?? .null]
         let l = label.trimmingCharacters(in: .whitespaces)
-        if save { out["label"] = .string(String(l.prefix(AddressRules.maxLabel))) }
+        if save { out["label"] = .string(l) }
         return .object(out)
     }
 

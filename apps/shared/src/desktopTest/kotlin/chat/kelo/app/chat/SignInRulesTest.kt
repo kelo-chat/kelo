@@ -45,7 +45,8 @@ class SignInRulesTest {
         assertTrue(SignInRules.pasteReady("https://antigravity.google/oauth-callback?code=4/0A&scope=x"))
         assertFalse(SignInRules.pasteReady(""))
         assertFalse(SignInRules.pasteReady("two words"))
-        assertFalse(SignInRules.pasteReady("x".repeat(5000)))
+        // whole: a long code is sent as it is (the server answers if it is too long), never refused by a count here
+        assertTrue(SignInRules.pasteReady("x".repeat(5000)))
     }
 
     @Test

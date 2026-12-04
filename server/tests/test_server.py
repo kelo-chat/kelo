@@ -11,6 +11,10 @@ from assistant.agent import Tool
 from assistant.providers import Done, TextDelta, ToolCall, Usage
 from assistant.server import Settings, create_app
 
+import server_time
+
+server_time.install()   # a client of a Running server waits in the server's own time (server_time.py)
+
 TOKEN = "t" * 32
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
@@ -44,9 +48,11 @@ class Running:
         self.task = asyncio.create_task(self.server.serve())
         while not self.server.started:
             await asyncio.sleep(0.01)
+        server_time.IN_PROCESS.add(self.port)
         return self
 
     async def __aexit__(self, *exc):
+        server_time.IN_PROCESS.discard(self.port)
         self.server.should_exit = True
         await self.task
 
@@ -103,7 +109,7 @@ async def test_chat_streams_text_and_done_and_adds_system_prompt():
             assert r.headers["content-type"].startswith("text/event-stream")
             events = await read_events(r)
     assert [e["type"] for e in events] == ["text", "text", "done"]
-    assert events[-1] == {"type": "done", "input_tokens": 3, "output_tokens": 2, "steps": 1}
+    assert events[-1] == {"type": "done", "input_tokens": 3, "output_tokens": 2, "steps": 1, "end": "words"}
     assert (seen["provider"], seen["model"]) == ("p", "m")
     assert seen["messages"][0]["role"] == "system" and "UNTRUSTED CONTENT" in seen["messages"][0]["content"]
 
@@ -261,13 +267,16 @@ def test_store_file_is_private(tmp_path):
 
 async def test_failed_auth_is_rate_limited_per_client(monkeypatch):
     monkeypatch.setattr("assistant.api.auth.AUTH_FAIL_LIMIT", 3)
-    async with Running(create_app(settings(), tools=[], stream_fn=scripted())) as srv, httpx.AsyncClient(base_url=srv.url) as c:
+    # the header is believed only from a trusted tunnel connector: here the test client (127.0.0.1) is declared one
+    key = "k" * 60   # as long as a generated key: only such a key is let through while the address is blocked
+    async with Running(create_app(Settings(token=key, provider="p", model="m", cdp_host=None, trusted_proxies=("127.0.0.1",)), tools=[],
+                                  stream_fn=scripted())) as srv, httpx.AsyncClient(base_url=srv.url) as c:
         bad = {"Authorization": "Bearer nope"}
         codes = [(await c.get("/api/goals", headers={**bad, "CF-Connecting-IP": "1.1.1.1"})).status_code for _ in range(5)]
         assert codes == [401, 401, 401, 429, 429]
-        # the locked-out client is refused even with the right token; others are unaffected
-        assert (await c.get("/api/goals", headers={**AUTH, "CF-Connecting-IP": "1.1.1.1"})).status_code == 429
-        assert (await c.get("/api/goals", headers={**AUTH, "CF-Connecting-IP": "2.2.2.2"})).status_code == 200
+        # a right token is never refused for failures (it was 429 here before); others have their own budget
+        assert (await c.get("/api/goals", headers={"Authorization": f"Bearer {key}", "CF-Connecting-IP": "1.1.1.1"})).status_code == 200
+        assert (await c.get("/api/goals", headers={**bad, "CF-Connecting-IP": "2.2.2.2"})).status_code == 401
 
 
 async def test_models_listing_uses_configured_credentials_and_degrades_gracefully(monkeypatch):
@@ -829,8 +838,10 @@ async def follow(c, turn_id, after=0, wait=5, reactions=False):
     """Ask again and again until the reply is over; returns every event (the reactions on the user's message only when asked:
     test_reactions.py covers those)."""
     events = []
+    t = c.timeout   # the server holds each ask up to `wait` s by design: the client's read timeout counts from the end of that hold
+    hold = t if t.read is None else httpx.Timeout(connect=t.connect, read=t.read + wait, write=t.write, pool=t.pool)
     for _ in range(200):
-        r = (await c.get(f"/api/turns/{turn_id}", params={"after": after, "wait": wait})).json()
+        r = (await c.get(f"/api/turns/{turn_id}", params={"after": after, "wait": wait}, timeout=hold)).json()
         events += [e for e in r["events"] if reactions or e.get("type") != "reaction"]
         after = r["next"]
         if r["done"]:

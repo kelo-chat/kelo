@@ -90,9 +90,10 @@ internal class ChatCardActions(private val host: ChatHost, private val sync: Cha
         val id = item.id
         host.state.update { it.copy(items = ChatReducer.cardSend(it.items, id, CardSend.Working)) }
         host.scope.launch {
-            val signed = try { signPaymentAllow(host.platform.approvalSigner, id, item.issuedAt) } catch (e: CancellationException) { throw e } catch (e: Exception) { ApprovalSignOutcome.Failed(ChatError.Localized(Res.string.approval_sign_failed)) }
+            var signV = 1
+            val signed = try { signPaymentAllow(host.platform.approvalSigner, id, item.issuedAt, item.sigV, item.cardHash) } catch (e: CancellationException) { throw e } catch (e: Exception) { ApprovalSignOutcome.Failed(ChatError.Localized(Res.string.approval_sign_failed)) }
             val sig = when (signed) {
-                is ApprovalSignOutcome.Ready -> signed.sig
+                is ApprovalSignOutcome.Ready -> { signV = signed.sigV; signed.sig }
                 ApprovalSignOutcome.Cancelled -> { host.state.update { it.copy(items = ChatReducer.cardSend(it.items, id, CardSend.Idle)) }; return@launch }
                 is ApprovalSignOutcome.Failed -> {
                     host.state.update { it.copy(items = ChatReducer.cardSend(it.items, id, CardSend.Idle)) }
@@ -103,7 +104,7 @@ internal class ChatCardActions(private val host: ChatHost, private val sync: Cha
             try {
                 host.api().post<JsonElement>("/api/approvals/${KeloApi.segment(id)}", buildJsonObject {
                     put("approve", true)
-                    sig?.let { put("sig", it) }
+                    sig?.let { put("sig", it); if (signV == 2) put("sig_v", 2) }
                     if (rememberSite) put("remember", "site")
                     else if (rememberSchedule) put("remember", "schedule")
                 })
@@ -155,8 +156,9 @@ internal class ChatCardActions(private val host: ChatHost, private val sync: Cha
                     }
                 }
                 // a signed payment Allow: the owner's check and the phone's signature (approval/ApprovalSigning.kt)
-                val sig = if (approve && a.event.signable) when (val signed = signPaymentAllow(host.platform.approvalSigner, id, a.event.issuedAt)) {
-                    is ApprovalSignOutcome.Ready -> signed.sig
+                var signV = 1
+                val sig = if (approve && a.event.signable) when (val signed = signPaymentAllow(host.platform.approvalSigner, id, a.event.issuedAt, a.event.sigV, a.event.cardHash)) {
+                    is ApprovalSignOutcome.Ready -> { signV = signed.sigV; signed.sig }
                     ApprovalSignOutcome.Cancelled -> { host.state.update { s -> s.copy(asks = ChatAsks.working(s.asks, id, false)) }; return@launch }
                     is ApprovalSignOutcome.Failed -> {
                         host.state.update { s -> s.copy(asks = ChatAsks.working(s.asks, id, false)) }
@@ -166,7 +168,7 @@ internal class ChatCardActions(private val host: ChatHost, private val sync: Cha
                 } else null
                 host.api().post<JsonElement>("/api/approvals/${KeloApi.segment(id)}", buildJsonObject {
                     put("approve", approve)
-                    sig?.let { put("sig", it) }
+                    sig?.let { put("sig", it); if (signV == 2) put("sig_v", 2) }
                     if (approve && rememberRecipient && RecipientRules.canAlways(a.event.offers)) put("remember", "recipient")
                     else if (approve && rememberSite && a.canRemember) put("remember", "site")
                     else if (approve && rememberSchedule && a.canRememberSchedule) put("remember", "schedule")

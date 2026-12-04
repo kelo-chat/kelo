@@ -8,6 +8,7 @@ import json
 import logging
 import time
 from collections import deque
+from collections.abc import Callable
 from typing import Any
 from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -62,23 +63,19 @@ PUSH_BODY_MAX = 64_000                          # a relayed push: POST /broker/p
 BROKER_REPORT_MAX = REPORT_MAX_BODY + 1000      # a relayed report: POST /broker/reports (the app's own POST /api/reports: REPORT_MAX_BODY)
 BETA_BODY_MAX = 4000                            # a beta request or status ask: POST /api/google/beta, /broker/beta, /broker/beta/status
 
-def claim_ip(request: Request) -> str:
-    """The client address a claim counts against. Cloudflare's CF-Connecting-IP is believed only when the request reached this server
-    from the same machine or the local network (the tunnel's connector, a reverse proxy there); a request straight from the internet
-    counts by its own address, so the header cannot be made up to get past the cap. An IPv6 address counts by its /64."""
-    peer = request.client.host if request.client else ""
+def claim_ip(request: Request, client_key: Callable[[Request], str] | None = None) -> str:
+    """The client address a claim counts against: the one the sign-in limit uses (api/auth.py ClientAddress): Cloudflare's CF-Connecting-IP
+    is believed only when the request came from the copy's own tunnel connector; from any other peer the peer's own address counts, so
+    the header cannot be made up to get past the cap. An IPv6 address counts by its /64."""
+    if client_key is None:
+        from ..settings import TRUSTED_TUNNELS
+        from .auth import ClientAddress
+        client_key = ClientAddress(TRUSTED_TUNNELS).of
+    key = client_key(request)
     try:
-        addr = ipaddress.ip_address(peer)
+        addr = ipaddress.ip_address(key)
     except ValueError:
-        addr = None
-    header = (request.headers.get("cf-connecting-ip") or "").strip()
-    if header and (addr is None or addr.is_loopback or addr.is_private):
-        try:
-            addr = ipaddress.ip_address(header)
-        except ValueError:
-            pass
-    if addr is None:
-        return peer or "?"
+        return key or "?"
     return str(ipaddress.ip_network(f"{addr}/64", strict=False)) if addr.version == 6 else str(addr)
 
 
@@ -207,7 +204,7 @@ def router(ctx: AppContext) -> APIRouter:
             raise HTTPException(404, "this server does not hand out Kelo addresses")
         tunnel_gate(request, "claim", 10, 600)
         try:
-            out = await kelo_names.claim(body.name, body.install_id, claim_ip(request))
+            out = await kelo_names.claim(body.name, body.install_id, claim_ip(request, ctx.client_key))
         except KeloNameError as e:
             raise name_refusal(e) from None
         maybe_reclaim()

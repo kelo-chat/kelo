@@ -87,7 +87,7 @@ fun FollowItemRow(item: FollowItem, onClick: () -> Unit) {
                 )
             }
 
-            // One line of what Kelo does ("출발 하루 전 알림 · 체크인 열리면 준비")
+            // One line of what Kelo does ("출발 하루 전 알림 · 예약 확인서 준비")
             val summary = followPlanSummary(item)
             if (summary.isNotBlank()) {
                 Text(

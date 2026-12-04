@@ -42,11 +42,14 @@ CREATE TABLE IF NOT EXISTS buy_ready (
 """
 KEEP_MINUTES = 15
 SPREAD = (0.8, 1.2)
-FAST_STEPS = 25
+# (no step number for the ready-to-buy run: owner 2026-11-29 item 36, Q-C9. It runs like any unattended run, in windows of the existing stretch;
+#  a run that goes in circles makes no new progress and the loop's check ends it, nothing is paid, and the owner gets the "Could not buy right away"
+#  notice and the report. The guards that stay: the repeat note, the cut-call and refusal guards, the stretch no-progress check, the purchase
+#  permission's own caps (count, amount, month) and the step judge / order check on every submit.)
 FAST_TOOLS = ("browser_read", "browser_click", "browser_type", "browser_fill_shipping", "browser_fill_card", "browser_login",
               "confirm_purchase", "checkout_review", "checkout_submit", "end_order")
 LOGIN_TOOLS = ("browser_read", "browser_click", "browser_login")   # the tiny sign-in run (BuyReady.login_for in server.py)
-LOGIN_STEPS = 8
+# (the sign-in run has no step number either: it ends the same way, and the keep-alive then still sees the page signed out and lists the problem)
 
 PROBLEMS = {
     "card_needs_phone": N_("The card for this purchase has no copy on the server, so paying waits for your phone and is slower"),

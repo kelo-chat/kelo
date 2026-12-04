@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- nl text for strings_multi_account.xml (edit freely, keep the names) -->
+<!-- nl text for strings_multi_account.xml (generated from values/strings_multi_account.xml by tools/strings_sync.py; edit freely, keep the names) -->
 <resources>
     <string name="device_add_account">Ander %1$s-account toevoegen</string>
     <string name="device_account_problem">De aanmelding van dit account werkt niet meer. Meld je opnieuw aan.</string>

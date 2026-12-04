@@ -35,6 +35,11 @@ class SettingsRulesTest {
         assertEquals(listOf("우산", "택배 확인"), NotifySettingsRules.added(listOf("우산"), "  택배\n 확인 "))
         assertEquals(listOf("우산"), NotifySettingsRules.added(listOf("우산"), " 우산 "))
         assertEquals(listOf("우산"), NotifySettingsRules.added(listOf("우산"), "   "))
+        // round 4: the server keeps a checklist of any length and count (no 30 / 300 cut on either side)
+        val long = "가".repeat(400)
+        val many = NotifySettingsRules.added(List(40) { "항목 $it" }, long)
+        assertEquals(41, many.size)
+        assertEquals(long, many.last())
     }
 
     @Test fun theNewsAlertsSayHowOftenTheyLookFromTheServersSetting() {

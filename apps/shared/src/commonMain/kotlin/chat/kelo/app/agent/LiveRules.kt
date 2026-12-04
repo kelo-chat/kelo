@@ -287,7 +287,7 @@ object ClipboardRules {
     const val MAX_OFFER = 10_000
 
     /** The phone's clipboard text to type into the page: null when there is none (the paste key stays off), cut at what one entry takes. */
-    fun pasteText(clip: String?): String? = clip?.takeIf { it.isNotEmpty() }?.take(LiveMessages.MAX_TEXT)
+    fun pasteText(clip: String?): String? = clip?.takeIf { it.isNotEmpty() }
 
     /** The browser's clipboard text offered to the owner: null for nothing worth offering, cut at [MAX_OFFER]. */
     fun offer(text: String?): String? = text?.takeIf { it.isNotBlank() }?.take(MAX_OFFER)

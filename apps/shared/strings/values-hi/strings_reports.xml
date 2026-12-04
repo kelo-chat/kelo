@@ -10,6 +10,9 @@
     <string name="report_reason_privacy">निजी जानकारी उजागर करता है</string>
     <string name="report_reason_other">कुछ और</string>
     <string name="report_comment_hint">कुछ और जोड़ना है? (वैकल्पिक)</string>
+    <string name="report_reply_cut">रिपोर्ट के साथ जवाब के केवल पहले %1$d अक्षर भेजे जाएँगे।</string>
+    <string name="report_asked_cut">रिपोर्ट के साथ आपके सवाल के केवल पहले %1$d अक्षर भेजे जाते हैं।</string>
+    <string name="report_comment_cut">रिपोर्ट के साथ टिप्पणी के केवल पहले %1$d अक्षर भेजे जाते हैं।</string>
     <string name="report_include_asked">इससे ठीक पहले भेजा मेरा मैसेज भी भेजें</string>
     <string name="report_sent_title">Kelo डेवलपर को क्या जाता है</string>
     <string name="report_sent_reply">जिस जवाब की आप रिपोर्ट कर रहे हैं</string>

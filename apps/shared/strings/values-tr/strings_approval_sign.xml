@@ -5,5 +5,7 @@
     <string name="approval_sign_subtitle">Parmak iziniz veya yüzünüzle doğrulayın</string>
     <string name="approval_sign_failed">Bu ödeme bu telefonda onaylanamadı. Tekrar deneyin.</string>
     <string name="approval_sign_key_lost">Bu telefonun onay anahtarı yok. Bu telefonu sunucuyla yeniden eşleştirin.</string>
+    <string name="approval_key_pair_again">Bu telefonda ödemeler onaylanamıyor: sunucuda bu telefon için başka bir onay anahtarı kayıtlı. Bu telefonu Cihazlar bölümünden kaldırın ve yeniden eşleştirin.</string>
+    <string name="approval_key_not_registered">Bu telefonun ödeme onay anahtarı sunucuya kaydedilemedi. Kelo daha sonra yeniden deneyecek.</string>
     <string name="approval_pay_on_phone">Ödemeleri telefondaki Kelo uygulamasında onaylayın.</string>
 </resources>

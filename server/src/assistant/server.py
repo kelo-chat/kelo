@@ -3,11 +3,16 @@
 The routes live in api/ (one router per domain, map in api/__init__.py); create_app() below builds the services and the turn engine
 and includes them. The list here stays the overview of the API.
 
-POST /api/chat                 stream (SSE) one stateless agent turn
+POST /api/chat                 stream (SSE) one stateless agent turn: {"messages": [{"role", "content", ...}]}, each content is text
+                               (a number, list, object or null is refused: 422 invalid_field, "messages.content is not valid.")
 POST /api/talk                 stream (SSE) a turn of the stored conversation: {"text": "...", "answers"?: [{"question", "value"}]}
                                (answers: the values of the quick-reply fields the text answers, checked: see goals.py "Quick replies")
                                "attachments"?: [{"path": "uploads/<name>"}], "auto_text"?: bool (files sent with the message and
                                whether the text is the app's own sentence: chat_attachments.py)
+                               "client_message_id"?: the app's own id for the message (8-64 letters, digits, dashes; talk_once.py): an id
+                               already stored makes no second message or turn: POST /api/turns answers {"id": the running turn or "",
+                               "again": true, "message_id", "state": "running"|"done"}, POST /api/talk streams one {"type": "already_sent",
+                               "message_id", "turn_id", "state"} event
 POST /api/approvals/{id}       answer an approval_request seen on a stream
 (no routes) an Android device Kelo drives over adb: the tools android_look/tap/type/swipe/key/open/apps, on with ANDROID_DEVICE,
                                ANDROID_BRIDGE_URL and ANDROID_BRIDGE_TOKEN (the bridge container; android/, docs/android-device.md)
@@ -15,12 +20,18 @@ GET/PUT /api/language          the owner's language for background jobs (i18n.py
                                PUT {"language"} from the app's language pick, the only thing that changes it
 GET/PUT /api/profile           user_name, agent_name, provider, model, fallback_provider, fallback_model, background_provider,
                                background_model (background jobs only, empty = the main model; usage.py), tone ("friendly" | "polite",
-                               default polite: how Kelo talks to the user, prompt.tone_line; the agent's set_tone changes it too); min_app_version (the oldest
+                               default polite: how Kelo talks to the user, prompt.tone_line; the agent's set_tone changes it too), timezone (an IANA name, 422 if
+                               unknown; goes the way the phone's zone goes: zone_follow.moved, schedules move, the owner is told once); min_app_version (the oldest
                                app build per platform: ASSISTANT_MIN_APP_ANDROID / _IOS / _DESKTOP, see MIN APP VERSION; also in /api/about)
 GET/DELETE /api/messages       stored conversation (DELETE clears the chat history and what was made from it: see chat_clear.py)
                                each row: id, role, content, created_at, reaction (an emoji on a user message, "" none; reactions.py)
 GET /api/messages/search       ?q=&limit=(1-50, default 20)&before=<id>: matches over the whole conversation, newest first, [{id, role, snippet
                                (the match in « »), created_at}]; 3+ characters use the trigram index, shorter ones scan (chat_search.py)
+GET /api/messages/by-client-id/{id}   what became of the message sent with this client_message_id (never 404; an older server has no
+                               route, which is how an app tells): {"stored": bool, "pending": bool, "message_id": int|null, "turn_id": str,
+                               "started": bool, "state": "running"|"done"|"not_started"|""}: three states: not stored / stored, no turn ever started (state not_started: a POST
+                               with the same id starts it) / stored, turn started; 422 for a bad id; no content. GET /api/messages gives every user message
+                               "client_message_id" (the id it was sent with, else null)
 GET /api/messages/around       ?id=&n=(1-50, default 10): n messages either side of a hit, oldest first, shaped like GET /api/messages; 404 if unknown
 GET/DELETE /api/conversation/summary   the rolling summary of the older conversation and the context numbers (see CONVERSATION
                                COMPACTION next to serialize())
@@ -32,7 +43,7 @@ POST /api/connectors/{id}/forget    delete that data (files go to the library's 
 DELETE /api/credentials/{name}      disconnect a connector (a service, mail, MCP server): the response also carries "data": the summary above, taken after
                                     the disconnect, so the app can ask whether to forget it too (the data is kept until POST .../forget)
 GET  /api/connectors, /api/providers, /api/models?provider=, /api/usage (+ "jobs", "background", "subscriptions", "accounts" with role)
-GET  /api/usage/summary?days=30   token use by day, by kind of job and by model, with the cached share (see usage.py)
+GET  /api/usage/summary?days=30   token use by day, by kind of job and by model, with the cached share and reasoning tokens (see usage.py)
 PUT/DELETE /api/providers/{name}/key   API key entered in the app (write-only)
 DELETE /api/providers/{name}/login     sign out of a sign-in provider (409 while it runs the main model; a fallback on it is emptied)
 POST /api/providers/{name}/login/start|finish|cancel, GET .../login/status   sign in from the phone (device code or pasted code)
@@ -98,6 +109,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from functools import partial
 import logging
 import os
 import shutil
@@ -122,7 +134,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .agent import (
-    AgentDone, AgentThinking, ApprovalRequest, AssistantText, REPEAT_NOTE, StepLimit, Tool, ToolResult, ToolStarted, approval_timeout,
+    AgentDone, AgentReasoning, AgentThinking, ApprovalRequest, AssistantText, REPEAT_NOTE, StepLimit, Tool, ToolResult, ToolStarted, approval_timeout,
     current_approval, current_call, current_box, emit_ui, handover, run_agent, ui_sink,
 )
 from .agent.loop import outside_seen
@@ -130,7 +142,7 @@ from .agent.fence import fence
 from .big_events import AHEAD_DAYS, WEEK_DAYS
 from .agent.toolbox import CORE_TOOLS, SCHEDULE_RUN_TOOLS, ToolBox, ToolScopes, find_tools_tool
 from .agent.toolbox import tool_catalog as _tool_catalog
-from .activity import Activity, host_of, rule_kind, schedule_rule_ok, title_from
+from .activity import TASK_TITLE_CHARS, Activity, host_of, rule_kind, schedule_rule_ok, told, title_from
 from .avatar import Avatar
 from .journal import Journal, journal_tools
 from . import approval_edit, i18n
@@ -146,8 +158,8 @@ from .memory_upkeep import MemoryUpkeep
 from .forget import Forget, Tombstones, forget_tools
 from .recall import Recall, TurnRecall, search_tool
 from .nightly_review import NightlyReview
-from .reflection import Reflection
-from . import review
+from .reflection import Reflection, clear_no_room, tell_no_room
+from . import reach, review
 from .quiet_hours import NightlyRunner, QuietHours
 from .day_types import country_for, day_type
 from .server_updates import ServerUpdates, UpdaterClient
@@ -158,15 +170,15 @@ from .update_work import routes as update_work_routes
 from .cli_downloads import CliDownloads, routes as cli_download_routes
 from .notices import NoticesFeed, REFRESH_SECONDS as NOTICES_REFRESH_SECONDS, netguard_notices_fetcher
 from .compaction import (
-    MIN_KEEP, NEXT_TURN_MARGIN, NO_REPLY, Compactor, ContextOverflow, est_tokens, message_tokens,
-    request_tokens, summary_message,
+    FOLD_FAILED_NOTICE, FOLD_FAILED_TITLE, FOLD_TOLD, LEFT_OUT_NOTE, MIN_KEEP, NEXT_TURN_MARGIN, NO_REPLY, SUMMARY_CUT_NOTE, Compactor,
+    ContextOverflow, est_tokens, message_tokens, request_tokens, summary_message,
 )
 from . import windows
 from . import version as release_version
 from .schedules import MAX_FAILURES, SCHEDULE_MARK, TICK_SECONDS, ScheduleError, Scheduler, Schedules, schedule_check_text, schedule_tools
 from .checklist import CHECKLIST_MARK, NOTE as CHECKLIST_NOTE, Checklist, JobKind, checklist_routes, checklist_tools, setup_text as checklist_setup_text
 from .event_reminders import EventReminders, event_reminder_tools
-from .buy_ready import FAST_STEPS, FAST_TOOLS, LOGIN_PROMPT, LOGIN_STEPS, LOGIN_TOOLS, BuyReady
+from .buy_ready import FAST_TOOLS, LOGIN_PROMPT, LOGIN_TOOLS, BuyReady
 from .buy_replay import Plans, Recorder, ReplayStream
 from .watchers import WATCH_MARK, Page as WatchPage, WatchError, Watchers, handoff_text as watch_handoff_text, watch_tools, watcher_routes
 from .ha_events import HaEvents, handoff_text as ha_handoff_text
@@ -174,7 +186,12 @@ from .task_names import TaskNamer
 from .tools.ha_tools import ha_watch_tools
 from .first_chat import FirstChat, settings_tool as first_chat_settings
 from .proactive import Proactive, proactive_routes
+from .outages import LookOutage, LookTurnFailed
 from .situation import LinesSource, PhoneSharingSource, SituationResearch, situation_routes
+from .button_text import button_text
+from .situation_offers import NOTES, OVER, OfferBook
+from .asking_runs import AskingRuns, Carried
+from .taps import Tap, TapAnswers
 from .situation_reads import SourceReader, declared as declared_reads
 from .phone_data import declared_items as phone_declared_items
 from .offers import build_offers, offer_routes
@@ -186,9 +203,11 @@ from . import tool_roles
 from .recheck import RECHECK_MARK, retire_rechecks
 from .corrections import CorrectionCheck
 from .briefing import Briefing, briefing_routes
-from .owner_messages import OWNER, OwnerMessages, author_for
+from .owner_messages import OWNER, TAPPED, OwnerMessages, author_for
 from .briefing_sources import Sources, sources_routes
-from .follow import AeroApiFlights, FollowRunner, FollowStore, IncheonFlights, ItemFinder, PageSource, ParcelSource, Planner, WeatherSource, follow_routes, follow_tools
+from .follow import AeroApiFlights, FlightStatusPage, FollowRunner, FollowStore, IncheonFlights, ItemFinder, PageSource, ParcelSource, Planner, WeatherSource, follow_routes, follow_tools
+from .follow.api import follow_day
+from .zone_follow import ZoneFollow
 from .follow.upcoming import UpcomingExtractor
 from .carried import CarriedLinks, carried_routes
 from .calendars import Calendars
@@ -204,7 +223,7 @@ from .run_progress import RunProgress
 from . import tool_labels
 from .model_json import ModelJson
 from .pay_preapprovals import Preapprovals
-from .pay_terms import PayLedger
+from .pay_terms import APPROVAL_SECONDS, PayLedger
 from .page_judge import PageJudge
 from .step_judge import StepJudge
 from .notify_block import NotifyBlock
@@ -216,6 +235,7 @@ from . import code_shelf
 from .code_judge import CodeJudge
 from .secret_judge import SecretJudge
 from .event_kinds import EventKinds, MailBookings
+from .mail_plans import MailPlans
 from .tools.preapprove import preapprove_tools
 from . import scheduled_runs
 from .tools.purchase import purchase_tools
@@ -231,17 +251,17 @@ from .permissions import PHONE_NAME, Gate, Permissions, connected_by_family
 from .shipping import ShippingBook
 from .tools.card_request import card_request_tools
 from .tools.payment_step import payment_step_tools, request_pin_tools
-from .tools.web import web_tools
+from .tools.web import WebTools, web_tools
 from .tools.places import places_tool
 from .providers.login_flows import LoginFlows
 from .oauth_connect import DeviceFlows, GetJson, PostForm
 from .mail import Mail, MailError
-from .mcp_oauth import (McpConnections, Fetcher as McpFetcher)
+from .mcp_oauth import (RENEWERS, McpConnections, Fetcher as McpFetcher)
 from .connect_ways import ways as connect_ways
 from . import run_blocks
 from .deliveries import Deliveries
 from .stop_reports import StopReports
-from .github_web import GitHubWeb
+from .github_web import GitHubWeb, TOKEN as GITHUB_TOKEN
 from .kelo_names import TICK_SECONDS as KELO_TICK_SECONDS, KeloNames
 from . import ddns
 from .google_web import GoogleWeb
@@ -285,6 +305,7 @@ from .storage_watch import DISK_FULL_CODE, StorageWatch, disk_full, disk_full_te
 from . import model_limits
 from .model_limits import LIMIT_CODE, QuotaGuard, limit_of
 from .tools.image_tools import ImageStore, image_tools
+from .mail_attachments import MailFiles
 from .tools.mail_tools import mail_tools
 from .tools.oauth_tools import oauth_tools
 from .tools.extract import extract_tool, extractor_for
@@ -301,7 +322,7 @@ from .effort import listed as effort_listed, request_extra as effort_extra
 from .effort import restore as effort_restore
 from .resume import (CONTINUE_LABEL, MAX_RESTART_RESUMES, MODEL_DOWN_LINE, MODEL_NOTE, MODEL_WAIT_GIVE_UP, MODEL_WAIT_NOTIFY_AFTER,
                      RESTART_LINE, RESTART_NOTE, continue_buttons, is_outage, next_wait, with_language)
-from .providers import ChatRequest, Done, TextDelta
+from .providers import ChatRequest, Done, TextDelta, whole_text   # turn_resume reads TextDelta from this module
 from .providers import get_provider, list_providers, stream_chat as default_stream_chat
 from .providers.client import stall_seconds
 from .providers.registry import (
@@ -312,10 +333,12 @@ from .providers.registry import (
     set_user_endpoints,
     stored_base_url,
 )
-from .providers import refused as refused_fields
-from .store import Store
+from .providers import reasoning_ask, refused as refused_fields
+from .store import OnceTaken, Store  # noqa: F401 - OnceTaken is answered by api/chat.py
+from .talk_once import TalkOnce
 from .goals import GOAL_MARK, GOAL_TURN_TOOLS, GUIDE_SKILL, SUMMARY_PROMPT, GoalBook, GoalError
 from .comparison import Comparisons, comparison_tools
+from .trip_card import TripCards, trip_tools
 from .repeats import RepeatGuard, collapse_repeat  # collapse_repeat: read by the other turn modules through this module
 from .reply_text import ReplyText
 from .channels import ChannelManager, Discord, Slack, Telegram
@@ -341,7 +364,7 @@ from .workers import HANDOFF_MARK, PAUSED as WORKER_PAUSED, Limits as WorkerLimi
 from .nest_drafts import NEST_SHARE_MARK
 from .tools.task_permission import COVERED as GRANT_COVERED, TaskGrants, task_permission_tools
 from .followups import Followups, followup_routes
-from .api.auth import AuthGuard
+from .api.auth import AuthGuard, ClientAddress
 from .api.auth_first import AuthBeforeBody
 from .api import include_api, module_router
 from .api.context import AppContext
@@ -354,7 +377,8 @@ from .operator_notices import render as render_operator_notice
 from .operator_site import OperatorSite, OperatorSiteWatch
 from .site_only import SiteOnlyGate, SiteRoutes
 from .api.e2e_keys import load_key as load_e2e_key
-from .api.errors import http_error, locked_error
+from fastapi.exceptions import RequestValidationError
+from .api.errors import field_error, http_error, locked_error
 from .keyguard import Locked as KeyGuardLocked
 from .keyring_client import PLACEHOLDER, KeyringClient, ring_key_from, start_up as keyring_up
 from .e2e import E2EServer
@@ -362,6 +386,7 @@ from .api.versioning import VersionMiddleware
 from .app_releases import AppReleases, report as report_ignored_minimums
 from .app_updates import AppUpdates
 from .api.provider_policy import ProviderPolicy
+from .tool_error import ToolError
 
 MODEL_REQUIRED = N_("No AI model is chosen yet. Choose one in the Kelo app, then send again.")
 log = logging.getLogger("uvicorn.error")   # shown with the server's own lines
@@ -409,10 +434,11 @@ def _show_browser_logs() -> None:
         h.setFormatter(logging.Formatter("%(levelname)s:     %(name)s %(message)s"))
         own.addHandler(h)
     own.setLevel(logging.INFO)
-APPROVAL_TIMEOUT_SECONDS = 300.0
-UNATTENDED_APPROVAL_SECONDS = 1800.0   # a run nobody watches (a schedule, a background task) waits this long for an approval, then skips the step
+# Approval waits are the card's own validity (owner 2026-11-29 Q-C13): a card that can still be allowed is waited for, then it expires.
+APPROVAL_TIMEOUT_SECONDS = APPROVAL_SECONDS
+UNATTENDED_APPROVAL_SECONDS = APPROVAL_SECONDS   # a run nobody watches (a schedule, a background task) waits this long for an approval, then skips the step
                                        # (and a follow-up of kind approval_expired offers to try it again, followups.py)
-HANDOVER_SECONDS = 600.0               # a human check handed to the user in a chat reply waits this long (they follow it, or come back from the notification)
+HANDOVER_SECONDS = APPROVAL_SECONDS    # a human check handed to the user in a chat reply waits this long (owner 2026-11-29 Q-C13: the card's validity)
 HANDOVER_UNATTENDED_SECONDS = UNATTENDED_APPROVAL_SECONDS   # ...in a run nobody watches (a job, a schedule); a job has no deadline, so this is its wait
 HANDOVER_PER_SITE = 2                  # a site's human check is handed over at most this often in one task (then the agent goes on without it)
 HANDOVER_RESOLVED_KEEP = 900.0         # how long GET /api/approvals/pending lists a hand-over that ended (the card folds to its outcome)
@@ -474,7 +500,9 @@ LONG_THINKING = N_("Thinking for a long time")
 
 def chat_error_text(e: BaseException) -> str:
     """What the chat says for a reply that failed: the user's words, never the exception's (that goes to the log)."""
-    from .providers.types import ProviderError, ProviderStalled
+    from .providers.types import OUTPUT_LIMIT_CODE, ProviderError, ProviderStalled
+    if isinstance(e, ProviderError) and getattr(e, "code", "") == OUTPUT_LIMIT_CODE:   # the provider refused the reply's length
+        return i18n.t("The AI model refused the reply length this request asked for, so the reply could not be made.")
     if isinstance(e, KeyGuardLocked):   # a provider key is under Keyguard and no phone unlocked it since the restart
         return i18n.t(LOCKED_LINE)
     if isinstance(e, ProviderStalled):
@@ -531,8 +559,8 @@ from .settings import (  # noqa: E402,F401
 
 
 class AnswerIn(BaseModel):
-    question: int = Field(ge=0, lt=20)            # the question's place in the open quick replies
-    value: str = Field(max_length=300)            # its plain form (goals.py check_answer)
+    question: int = Field(ge=0)                   # the question's place in the open quick replies
+    value: str                                    # its plain form (goals.py check_answer); whole, never cut
 
 
 class AttachmentIn(BaseModel):
@@ -540,9 +568,9 @@ class AttachmentIn(BaseModel):
 
 
 class TalkIn(BaseModel):
-    text: str = Field(min_length=1, max_length=20000)
+    text: str = Field(min_length=1)              # whole: the model's room decides, not a count here
     timezone: str | None = Field(default=None, max_length=64)  # the client's IANA zone, for the time the agent sees
-    answers: list[AnswerIn] | None = Field(default=None, max_length=8)   # the quick-reply fields this message answers
+    answers: list[AnswerIn] | None = Field(default=None)   # the quick-reply fields this message answers
     # a key, password or card in the text is held back (409 secret_in_message, secret_guard.py) unless the owner chose after the
     # warning: "allow" sends it as written (the message is marked so lasting summaries leave the secret out), "mask" replaces it
     secrets: str | None = Field(default=None, pattern="^(allow|mask)$")
@@ -561,6 +589,9 @@ class TalkIn(BaseModel):
     # these words replace the call's last words that nothing answered yet (the owner went on talking: the app took them back and
     # sends them again with the rest, calls.py); only with `call`. Older servers ignore it.
     amend: bool = False
+    # the app's own id for this message (a UUID made on the phone): the same id never makes a second message or turn (talk_once.py).
+    # Older servers ignore it; older apps do not send it.
+    client_message_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9-]{8,64}$")
     # the app sending this can show a call screen (it has call mode and a microphone): call_tools.py may ring it
     can_call: bool = False
 
@@ -579,14 +610,16 @@ from .turn_log import INTERRUPTED, TurnLog  # noqa: E402
 # What a reply sends to the app, in order (SSE `data:` lines on /api/chat and /api/talk; `events` of GET /api/turns/{id}):
 #   {"type": "reaction", "message_id", "emoji"}           the owner's message of this reply: 👀 first, its emoji right before "done" (⚠️ before "error") (reactions.py)
 #   {"type": "thinking"}                                   the model is reasoning (no text)
+#   {"type": "reasoning", "text"}                          the provider's reasoning text for the step that follows (a private record, masked; only when the
+#                                                          provider gives text; never sent to a model; apps ignore it)
 #   {"type": "call_offer", "id", "call_id", "topic"}       the reply asked the app to show its incoming-call screen (tools/call_tools.py)
 #   {"type": "text", "text": "..."}                        a piece of the answer
 #   {"type": "tool_started", "id", "name", "arguments", "label", "hidden"}
 #   {"type": "approval_request", "approval_id", "id", "name", "arguments", "detail", "label", "site", "can_remember", "task_id", "expires_at"}
 #        answer: POST /api/approvals/{approval_id}. `site`: the host it acts on ("" when none); `can_remember`: the card may offer
 #        "allow on this site" (never for payments, schedules or the final pay click); `expires_at`: unix time it stops waiting.
-#        `ask`: the card's title as a whole question in the user's language ("Sign in?" -> "로그인할까요?", tool_labels.ASKS); "" for a
-#        tool without one (build it from `label`, as before).
+#        `ask`: the card's title as a whole question in the user's language ("Sign in?" -> "로그인할까요?", tool_labels.ASKS); never ""
+#        (a tool without an entry gets the common question; an older server sent "" and the apps built it from `label`).
 #        "mail" (only a designed email_send: {"designed": true, "preview": "/api/approvals/<id>/mail-preview", "pictures", "links"}) and
 #        "lines" (From, To, Also to, Subject, Message: the whole plain text): the HTML itself is never in the event; the apps fetch its preview
 #        from that route (api/approvals.py). "notice_body" is never in the event (the notification's text only).
@@ -596,6 +629,8 @@ from .turn_log import INTERRUPTED, TurnLog  # noqa: E402
 #        Also "schedule_id" (the scheduled job this run belongs to, else null) and "can_remember_schedule": the card may offer
 #        "keep allowing in this scheduled job" (remember "schedule": the same step on the same site in that job's runs; never for payments,
 #        card filling, the wallet, schedule changes or the final pay click).
+#        A payment card (confirm_purchase, checkout_review, a paying click) also carries "sig_v": 2: the server checks the phone's signature over
+#        the card hash too (approval_sign.card_hash; the answer names "sig_v": 2).
 #        for confirm_purchase it also carries
 #          "payment": {"site", "summary", "amount", "currency", "amount_text", "items": [{"name", "options", "quantity", "price_text"}],
 #                      "shipping": {"source": profile|once|site, "label", "name", "phone" (E.164), "formatted" (the address in its
@@ -641,7 +676,7 @@ from .turn_log import INTERRUPTED, TurnLog  # noqa: E402
 #   {"type": "human_check", "approval_id", "state": "waiting", "site", "tab", "check": {"vendor", "name", "kind"}, "label", "ask",
 #        "detail", "task_id", "expires_at", ...}   a human check on the tab this reply works in, which the agent could not do itself in
 #        its tries, was handed to the user: the browser step
-#        waits (a chat reply 10 min, a job or a schedule 30 min, never past a job's deadline). The same item is in GET /api/approvals/
+#        waits (a chat reply or a job or a schedule 20 min, the card's validity; never past a job's deadline). The same item is in GET /api/approvals/
 #        pending with "kind": "human_check" (the chat's live card, the Work page) and an approval_waiting Notification is left (one).
 #        "Solve it": open the live view of `tab` and take control; the server re-reads the tab every 3 s and when it is handed back,
 #        and ends the item by itself once the check is gone. "Skip this site": POST /api/approvals/{id} {"approve": false}
@@ -668,7 +703,7 @@ from .turn_log import INTERRUPTED, TurnLog  # noqa: E402
 #        awaiting the user's reply (await_reply), or put off / dropped a follow-up (see FOLLOW-UPS API)
 #   {"type": "replies", "questions", "goal_id"}: tap-to-answer buttons were attached; the app loads the messages again when the reply ends.
 #        A choice question may have "cards": one per option, same order: {"image"?: {"image_id", "url": "/api/chat-images/{id}", "width",
-#        "height"} (thumbnail, longest side 480), "detail"?: str (<= 80 chars, "price · arrival"), "recommended"?: true (at most one)}; {} =
+#        "height"} (thumbnail, longest side 480), "detail"?: str (one line: "price · arrival"), "recommended"?: true (at most one)}; {} =
 #        an option with nothing to show. Same shape in GET /api/messages "replies". Apps that ignore "cards" show plain buttons (see goals.py).
 #   {"type": "comparison"}: a comparison card was attached; the app loads the messages again when the reply ends
 #   {"type": "worker", "id", "status", "title"}   a background job (see WORKERS API) was started by this reply (status "running") or one
@@ -679,7 +714,8 @@ from .turn_log import INTERRUPTED, TurnLog  # noqa: E402
 #        stopped = the last steps went in circles (Continue button follows). A plain text line saying so follows. A job's runs send
 #        {"type": "step_limit", "steps", "progress"} and chain their chunks (workers.py).
 #   {"type": "error", "message" (always the user's words, translated), "code"?, "detail"? (the exception, for logs; never shown)}
-#   {"type": "done", "input_tokens", "output_tokens", "steps"}
+#   {"type": "done", "input_tokens", "output_tokens", "steps", "end", "kept"?}   "end": how the run ended (loop.py END_VALUES, a fixed list);
+#        "kept": the closing tools kept and never run (only when some were; closing_calls.py)
 #   {"type": "interrupted", "reason": "restart"}   the last event of a reply the server stopped under (written at start-up, turn_log.py);
 #        the reply's status is then "interrupted", and the resume offer (resume.py) is what carries on.
 #   Following a reply (turns.py): GET /api/turns/{id}?after=N&wait=20 (long-poll, the fallback) and the WebSocket GET /api/turns/{id}/ws?after=N
@@ -1032,7 +1068,8 @@ from .turn_log import INTERRUPTED, TurnLog  # noqa: E402
 #   phone notification's "Clean up" action opens the cleanup screen.
 #   followup: a reminder about something waiting for the user (title: the agent's name, body: the message, also in the chat;
 #   followup_id: the item, see FOLLOW-UPS API; task_id / approval_id when it has one).
-# GET    /api/notifications?after=<id>&limit=50   {"items": [Notification] newest first, "unseen": n, "last_id": int}
+# GET    /api/notifications?after=<id>&limit=50[&order=asc]   {"items": [Notification] newest first (oldest first with order=asc,
+#          the phones' paging loop), "unseen": n, "last_id": int}
 # POST   /api/notifications/seen {"up_to": id}    {"ok", "marked", "unseen"}  (auto payments are marked seen in the wallet too)
 #   task_* only for replies nobody watched to the end (automatic runs, background tasks, a chat the phone left); approval_waiting only
 #   for unattended runs, marked seen once answered or expired.
@@ -1153,7 +1190,7 @@ from .turn_log import INTERRUPTED, TurnLog  # noqa: E402
 # ---- FOLLOW-UPS API: reminders about what waits for the user (followups.py, full text in its docstring) ------------------------
 # Items: login (request_login with no value yet), worker (a job in needs_input), approval (an unattended card unanswered),
 # approval_expired (such a card ran out after UNATTENDED_APPROVAL_SECONDS: offers to try again), reply (the agent called await_reply).
-# First follow-up 30 min after the stall (approval_expired: right when the card runs out), second 3 h after that, then on_hold; one
+# First follow-up 30 min after the stall (approval_expired: right when the card runs out, 20 min), second 3 h after that, then on_hold; one
 # more ~1 h before a known deadline; waking hours only (PUT /api/proactive wake_start/wake_end). Followup: {"id", "kind", "title",
 # "detail", "stage": first|second|on_hold, "sent", "next_at", "began_at", "deadline", "deadline_sent", "snoozed_until", "suppressed",
 # "last_sent_at", "message_id", "task_id", "worker_id", "approval_id", "login", "topic", "waiting_for", "origin": worker|schedule|
@@ -1220,7 +1257,7 @@ def _short(v: Any) -> str:
     if t.startswith(("http://", "https://")):
         from urllib.parse import urlsplit
         t = urlsplit(t).hostname or t
-    return t[:120]
+    return t                         # whole: an approval card shows what it asks to allow (a web address keeps its host only, as before)
 
 
 def arg_lines(args: Any) -> list[dict[str, str]]:
@@ -1248,6 +1285,8 @@ def serialize(ev: Any) -> dict[str, Any]:
     match ev:
         case AgentThinking():
             return {"type": "thinking"}  # status only; the reasoning text is never sent
+        case AgentReasoning():
+            return {"type": "reasoning", "text": ev.text}   # a private record (already masked): stored with the turn, never sent to a model
         case AssistantText():
             return {"type": "text", "text": ev.text}
         case ToolStarted():
@@ -1262,7 +1301,8 @@ def serialize(ev: Any) -> dict[str, Any]:
         case StepLimit():
             return {"type": "step_limit", "steps": ev.steps, "progress": ev.progress}
         case AgentDone():
-            return {"type": "done", "input_tokens": ev.input_tokens, "output_tokens": ev.output_tokens, "steps": ev.steps}
+            return {"type": "done", "input_tokens": ev.input_tokens, "output_tokens": ev.output_tokens, "steps": ev.steps,
+                    "end": ev.end, **({"kept": list(ev.kept)} if ev.kept else {})}
     raise TypeError(type(ev))
 
 
@@ -1284,6 +1324,33 @@ def _zh_hant_converter():
         return None
     cc = OpenCC("s2twp")
     return cc.convert
+
+
+async def deliver_proactive_item(item: dict[str, Any], *, store: Any, activity: Any, delivery_log: Any, offer_book: Any,
+                                 wait_for_reply: Callable[[], Awaitable[Any]], trip_cards: Any = None) -> int | None:
+    """The proactive owner message's delivery (one place, so a test can drive the real path): its chat row, task and notification."""
+    await wait_for_reply()   # Kelo's own message: after the chat reply that is running (owner 2026-11-20)
+    text = item["message"]
+    once = str(item.get("once_key") or "")
+    extra = {k: item[k] for k in ("replies", "offer_item", "trip") if item.get(k) is not None}   # the buttons of a notice (deliver_chat attaches them)
+    shown = str(item.get("shown_title") or "")   # the original title for the owner's task list (the title is the label a model reads)
+    body = str(item.get("notify_body") or text)   # the push shows the original words; the chat text keeps the label (Kelo Bot option 3)
+    if once:   # the message, its task and its notification are one delivery; its log rows go in the same write (deliveries.py)
+        notice = (item.get("notice") or store.profile().get("agent_name") or "Kelo")
+        title = item["title"] or i18n.t("Heads-up")
+        delivery_log.put(once, "chat", "proactive", {
+            "text": text, "task": {"title": title, "source": "proactive", "answer": text, "shown_title": shown},
+            "notify": {"type": "proactive", "title": notice, "body": body}, **extra}, also=item.get("also") or ())
+        await delivery_log.send(once)
+        got = store._all("SELECT id FROM tasks WHERE once_key = ?", (once,))
+        return int(got[0]["id"]) if got else None
+    offer_book.post(text, extra.get("replies"), int(extra["offer_item"]) if extra.get("offer_item") is not None else None,
+                    trip=extra.get("trip"), trip_cards=trip_cards)
+    tid = activity.start_task(item["title"] or i18n.t("Heads-up"), "proactive", shown_title=shown)
+    activity.finish_task(tid, "done", answer=text)
+    # a mail says what it is ("New mail · sender · subject"); everything else comes from the agent by name
+    activity.notify("proactive", (item.get("notice") or store.profile().get("agent_name") or "Kelo"), body, task_id=tid)
+    return tid
 
 
 def create_app(
@@ -1360,6 +1427,7 @@ def create_app(
         boot_at = time.time()   # what this process started after; a step started before it was cut off by a restart (job_cuts.py)
         action_ledger.cut_open(boot_at)   # a send / change / delete started and never answered: marked cut, still unknown until checked
         payment_pay_ledger.attempts.cut_open(boot_at)   # a press reserved and never pressed: unknown until the shop's page says
+        tell_cut_presses(boot_at)   # a press that went through, of a job this start cuts: told once, unknown until the shop's page says (before workers.startup)
         if session is not None and not site:   # the tab book: a job's tab is the same page again when the browser kept running (tools/tab_book.py)
             try:
                 await asyncio.wait_for(session.adopt_after_restart(), 20)
@@ -1444,6 +1512,7 @@ def create_app(
         await app.state.close_models_http()
         if channels is not None:
             await channels.stop_all()
+        drop_reach()
         await push.close()
         await live_activities.close()
         if updater:
@@ -1470,8 +1539,12 @@ def create_app(
     app.add_middleware(VersionMiddleware, enforcement=enforcement)   # X-Kelo-Server on every answer; 426 for a too old app
     app_updates = AppUpdates(app_releases or AppReleases.load(), lambda: release_version.current().version, fetcher=app_list_fetcher)
     app.add_exception_handler(StarletteHTTPException, http_error)   # errors carry "code" at the top level too (api/errors.py)
+    app.add_exception_handler(RequestValidationError, field_error)   # a refused field is one plain sentence (api/errors.py)
     app.add_exception_handler(KeyGuardLocked, locked_error)          # a secret needed while Keyguard is locked: 423 (keyguard.py)
     appctx = AppContext(app=app, settings=settings, app_updates=app_updates)   # the services the routers in api/ are built from (api/context.py)
+    talk_once = TalkOnce()   # the app's own message ids (talk_once.py)
+    appctx.add(talk_once=talk_once)
+    app.state.talk_once = talk_once
     broker = ApprovalBroker()
     store = Store(settings.db_path, settings.secret_key or None)
     notices_feed = NoticesFeed(
@@ -1526,6 +1599,13 @@ def create_app(
     except ValueError:
         pass
     refused_fields.on_change = lambda seen: store.set_meta("effort_refused", json.dumps(seen))
+    reasoning_ask.on_change = None   # models seen thinking and hiding the text: asked for the summary from then on (providers/reasoning_ask.py)
+    reasoning_ask.forget()
+    try:
+        reasoning_ask.restore(json.loads(store.meta("reasoning_ask") or "{}"))
+    except ValueError:
+        pass
+    reasoning_ask.on_change = lambda seen: store.set_meta("reasoning_ask", json.dumps(seen))
     i18n.set_fallback(lambda: store.meta("ui_lang") or None)   # background jobs speak the owner's language (i18n.py: the rule)
     if not store.meta("ui_lang") and (lang := guess_language(store)):
         store.set_meta("ui_lang", lang)
@@ -1579,7 +1659,7 @@ def create_app(
         site = str(ev.get("site") or "")
         title = (i18n.t("Enter your payment PIN: {site}", site=site) if ev.get("kind") == "pin_pad"
                  else i18n.t("Approve the payment: {site}", site=site))
-        activity.notify("approval_waiting", title, str(ev.get("instruction") or "")[:300], task_id=ev.get("task_id"),
+        activity.notify("approval_waiting", title, str(ev.get("instruction") or ""), task_id=ev.get("task_id"),
                         approval_id=ev["step_id"], urgent=True)
 
     payment_steps.on_open = payment_step_opened
@@ -1626,6 +1706,9 @@ def create_app(
                 renew=google_web.refresh)   # mailboxes with an app password or a Google sign-in
     gcal = GoogleCalendar(store, google_web, **({"fetcher": mcp_fetcher} if mcp_fetcher else {}))   # Google Calendar with the same sign-in
     phone_cals = PhoneCalendars(store)   # the phones' own calendars, as snapshots the app sends (phone_calendar.py)
+    zone_follow = ZoneFollow(store, schedules, activity.notify)   # the owner's zone follows the owner (zone_follow.py)
+    phone_cals.on_zone = zone_follow.moved                        # a phone whose own zone changed
+    appctx.add(zone_follow=zone_follow)                           # PUT /api/profile with a timezone goes the same way
     outlook_cal = MicrosoftCalendar(store)
     # every connected mailbox behind one interface: IMAP (app passwords, Gmail by Google sign-in), Outlook by Graph, Nest connectors
     # that provide mail (mailboxes.py); the email tools, the briefing, the heads-ups and sign-in codes all read through it
@@ -1651,6 +1734,7 @@ def create_app(
     store.set_meta("onepassword_state", "")
     github_web = GitHubWeb(store, device_flows, relay=settings.oauth_relay, broker=settings.oauth_broker,
                            **({"fetcher": mcp_fetcher} if mcp_fetcher else {}))   # GitHub with a sign-in button (secret only on the operator's server)
+    RENEWERS[GITHUB_TOKEN] = github_web.refresh   # a GitHub sign-in token renews with the app secret, here or through the broker (mcp_oauth.open_token)
     broker_hits: dict[str, deque[float]] = {}   # keys and tokens made on the service, checked before saving
     # what the operator hears of on this server: kept for the site copy's feed (operator_events.py) and notified here now (operator_notices.py words)
     operator_events = OperatorEvents(store)
@@ -1676,13 +1760,19 @@ def create_app(
     channels: ChannelManager | None = None   # built after the chat helpers below; a notification before that goes to the phones only
 
     def on_notify(n: dict[str, Any]) -> None:
-        push.notify(n)
-        if channels is not None:
-            channels.notify(n)   # also to the owner's messenger, when they asked for that (channels/manager.py)
+        try:
+            push.notify(n)   # a refusal is raised on: activity.notify logs it
+        finally:             # a push problem never keeps the row from the owner's messenger (channels/manager.py)
+            if channels is not None:
+                try:
+                    channels.notify(n)
+                except Exception:  # noqa: BLE001
+                    log.warning("messenger: could not send a %s notice", n.get("type"), exc_info=True)
     activity.on_settled = push.settle   # a waiting item answered, run out or cancelled: the phones take its notification down (ids only)
     activity.on_notify = on_notify   # every notification nobody saw arrive wakes this copy's phones (ids only)
     phone_data.on_task = push.wake     # a text, call or calendar change waiting for a phone wakes it (the task's id only)
     app.state.push, app.state.fcm, app.state.apns, app.state.push_broker = push, fcm, apns, push_broker
+    drop_reach = reach.on_reached(push.reached)   # an outside service answered: the wake-ups parked while none could be reached go now
     report_box = ReportBox(store)                                             # reports other copies sent (only filled on the operator's server)
     # a new report: the operator hears at once (notification and push), and the site feed keeps it (report_box.on_add)
     report_box.on_add = lambda r, rid: tell_operator("report", {"id": rid, "reason": r.get("reason") or ""})
@@ -1727,9 +1817,13 @@ def create_app(
     appctx.add(home_relativize=home.relativize if home else None)   # turn_engine: a sandbox path of the model in a reply -> Kelo's file (reply_paths.py)
     appctx.add(connector_data=ConnectorData(store, home))   # what came from a connector, counted and forgotten on the owner's word (connector_data.py)
     goal_book = GoalBook(store, home)   # each goal's facts, plan, numbers, log, documents; suggestions; quick replies (goals.py)
+    offer_book = OfferBook(store, goal_book, clock=time.time)   # the owner's taps on Kelo's offers (situation_offers.py)
     goal_book.guides_dir = (content / "skills" / GUIDE_SKILL) if content else None   # the goal-coaching skill's guides (start.md, area files)
     app.state.goal_book = goal_book   # the tests and the apps' helpers reach the book through the app
     comparisons = Comparisons(store, hidden_marks=(HANDOFF_MARK, WATCH_MARK, GOAL_MARK, SCHEDULE_MARK, RECHECK_MARK, NEST_SHARE_MARK, CHECKLIST_MARK))
+    app.state.comparisons = comparisons   # the tests and the apps' helpers reach the cards through the app
+    owner_messages = OwnerMessages(store)   # which rows are the owner's own words (owner_messages.py)
+    tap_answers = TapAnswers(goal_book, comparisons, owner_messages)   # a tapped quick reply or comparison choice (taps.py)
     images = ImageStore(Path(settings.home_dir) / ".tryon") if settings.home_dir else None
     state_root = Path(settings.db_path).parent if settings.db_path != ":memory:" else (Path(settings.home_dir).parent if settings.home_dir else None)
     # KE2E (api/e2e_gate.py): the server key at <state>/e2e/server.key; /e2e and /e2e/ws are opened in the outermost layer
@@ -1793,9 +1887,13 @@ def create_app(
 
     orders.on_use = order_step_used
 
+    def unchecked_items_notice(title: str, body: str, task_id: int | None) -> None:
+        """purchase_result could not compare the receipt's items with the approval (the judge had no answer; the amount is within it): one quiet notice."""
+        activity.notify("purchase_unchecked", title, body, task_id=task_id, urgent=False)
+
     def wrong_charge_notice(title: str, body: str, task_id: int | None) -> None:
         """purchase_result found the charge differs from what was approved: the owner is told right away (Kelo never cancels it on its own)."""
-        activity.notify("purchase_mismatch", title[:120], body[:400], task_id=task_id, urgent=True)
+        activity.notify("purchase_mismatch", title, body, task_id=task_id, urgent=True)
 
     app.state.orders, app.state.shipping, app.state.shipping_forms = orders, shipping, shipping_forms
     app.state.task_grants = task_grants
@@ -1816,13 +1914,20 @@ def create_app(
     appctx.add(forget=forget, tombstones=tombstones)
     payment_pay_ledger = PayLedger(store)   # order terms, payment approvals and the attempt journal (pay_terms.py)
     code_shelf.SHELF.judge = CodeJudge(judge_model.ask)   # which number-like tokens in a message are one-time codes (code_judge.py)
-    run_closer = scheduled_runs.Closer(judge_model.ask)           # the closing phase of a scheduled run (scheduled_runs.py)
+    async def closer_ask(system: str, user: str) -> dict[str, Any] | None:   # a request the model refuses for its size is raised (scheduled_runs)
+        return await judge_model.ask(system, user, context_errors=True)
+    async def order_ask(system: str, user: str) -> dict[str, Any] | None:   # the order check: a size refusal is told as too large (order_check.py)
+        return await judge_model.ask(system, user, context_errors=True)
+    run_closer = scheduled_runs.Closer(closer_ask)           # the closing phase of a scheduled run (scheduled_runs.py)
     promise_judge = scheduled_runs.PromiseJudge(judge_model.ask)  # the promise rule: a reply that promises a later action nothing will do
     call_book = CallBook()   # how Kelo said it will respond for the rest of each call (call_keep.py)
     appctx.add(promise_judge=promise_judge, call_book=call_book)   # turn_engine: the promise rule (scheduled_runs.py), call_keep.py
     mcp_conn.picker = ScopePick(judge_model.ask)   # which listed OAuth scopes are this app's own (scope_pick.py)
     effects.JUDGE = ToolJudge(judge_model.ask)   # what an MCP tool / REST call of a connector does when nothing declares it (tool_judge.py)
-    step_judge = StepJudge(judge_model.ask)   # what a control does when structure cannot tell: web submits, phone taps (step_judge.py)
+    def order_room() -> int | None:   # the order judge's whole input must fit the judge model's own window (step_judge.judge: every judge of the step judge)
+        chosen = journal_model()
+        return window_for(chosen[0], chosen[1]).context if chosen else None
+    step_judge = StepJudge(judge_model.ask, room=order_room)   # what a control does when structure cannot tell: web submits, phone taps (step_judge.py)
     schedule_grants.judge = step_judge   # reads the words of a standing permission at setup: sign-ups and account steps are refused (schedule_grants.py)
     android_session: AndroidSession | None = None   # the phone app's screen per owner (android/tools.py); None = no device set up
     android_live: DeviceLive | None = None   # the device as a live source for the apps' phone card (android/live.py); None = no device set up
@@ -1850,8 +1955,8 @@ def create_app(
                      *point_tools(session, approve_actions=settings.approve_browser_actions, grants=task_grants, orders=orders),
                      *purchase_tools(session, wallet, deliveries, grants=schedule_grants, orders=orders, pins=payment_pins,
                                      pin_deliveries=pin_deliveries, ledger=payment_ledger, paths=payment_paths,
-                                     notify=wrong_charge_notice, timezone=lambda: store.profile().get("timezone") or "",
-                                     pay_ledger=payment_pay_ledger, ask=judge_model.ask, preapprovals=preapprovals),
+                                     notify=wrong_charge_notice, notify_unchecked=unchecked_items_notice, timezone=lambda: store.profile().get("timezone") or "",
+                                     pay_ledger=payment_pay_ledger, ask=order_ask, preapprovals=preapprovals),
                      *preapprove_tools(preapprovals, schedule_exists=lambda sid: schedules.get(sid) is not None,
                                        tz=lambda: store.profile().get("timezone") or ""),
                      *payment_step_tools(session, payment_steps, payment_ledger, pins=payment_pins, pin_deliveries=pin_deliveries,
@@ -1876,10 +1981,10 @@ def create_app(
                  *card_request_tools(), *request_pin_tools(payment_pins), *connect_tools(store, home, **({'fetcher': mcp_fetcher} if mcp_fetcher else {}), keyring=keyring), *channel_tools(lambda: channels), *[_phone_gated(x, phone_use) if x.name == "android_login" else x for x in vault_tools(store, session, transient, on_request=lambda n, lb, h, d: followups.login_requested(
                      n, lb, h, d, task=current_turn.get(), worker=current_worker.get()), grants=schedule_grants, orders=orders,
                                                                                                      android=android_session)],
-                 *oauth_tools(lambda: connect_ways(store, mail, browser=session is not None, google_open=google_web.open_here(), registry=packages, relay=settings.oauth_relay, vpn=vpn), device_flows, mail, packages), *mail_tools(mailboxes),
+                 *oauth_tools(lambda: connect_ways(store, mail, browser=session is not None, google_open=google_web.open_here(), registry=packages, relay=settings.oauth_relay, vpn=vpn), device_flows, mail, packages), *mail_tools(mailboxes, MailFiles(home, deliverables) if home else None),
                  *calendar_tools(gcal), *phone_calendar_tools(phone_cals, lambda: store.profile().get("timezone")),
                  *phone_calendar_write_tools(phone_data, phone_cals, lambda: store.profile().get("timezone")), sources.tool(), sources.calendar_tool(lambda: store.profile().get("timezone")),
-                 *phone_tools(phone_data, lambda: store.profile().get("timezone")), weather.tool(), weather.location_tool(), *call_tools(current_turn.get), places_tool(weather), help_docs.tool(), earlier_messages_tool(store)]
+                 *phone_tools(phone_data, lambda: store.profile().get("timezone")), weather.tool(), weather.location_tool(), *call_tools(current_turn.get), places_tool(weather), help_docs.tool(), earlier_messages_tool(store, lambda: compactor.readable_before)]
         if session is not None:   # downloads, uploads, PDFs, private tabs, sign-in states, codes from mail, run pictures (browser_more.py)
             browser_more = BrowserExtras(
                 session, home=home, files=deliverables, mail=mailboxes, locale=settings.browser_lang, download_dir=settings.browser_download_dir,
@@ -1975,7 +2080,7 @@ def create_app(
 
     async def reminder_events(start: datetime, end: datetime) -> tuple[list[dict[str, Any]], list[str]]:
         """Every calendar Kelo reads between two times, for the reminders before events (event_reminders.py), and the ids of the
-        calendars that could not be read."""
+        calendars that could not be read in full (a partly read one too: its reminders are kept, see briefing_sources.events)."""
         evs, _read, _left, failed = await sources.events(start, end, tool="event_reminders")
         return evs, [a.id for a in failed]
 
@@ -1995,7 +2100,8 @@ def create_app(
     # the journal (written each night with the main model) and the agent's read-only search of it
     journal = Journal(store, job_stream("journal"), lambda: journal_model(), lambda p: key_args(p))
     # the nightly run that learns the user's preferences (reflection.py), also with the main model
-    reflection = (Reflection(store, home, activity, job_stream("reflection"), lambda: journal_model(), lambda p: key_args(p), last_use=lambda: last_use[0])
+    reflection = (Reflection(store, home, activity, job_stream("reflection"), lambda: journal_model(), lambda p: key_args(p), last_use=lambda: last_use[0],
+                             window_for=lambda p, m: window_for(p, m))
                   if home else None)
     if prompts and reflection:
         prompts.learned = reflection.prompt_section
@@ -2011,7 +2117,8 @@ def create_app(
                      if home and reflection else None)
     # the nightly review of Kelo's own work (nightly_review.py): corrections kept open until fixed, reviews/, WORKING_TOGETHER.md
     nightly_review = (NightlyReview(store, home, activity, job_stream("reflection"), lambda: journal_model(), lambda p: key_args(p),
-                                    last_use=lambda: last_use[0], reflection=reflection) if home and reflection else None)
+                                    last_use=lambda: last_use[0], reflection=reflection,
+                                    window_for=lambda p, m: window_for(p, m)) if home and reflection else None)
     if prompts and nightly_review:
         prompts.corrections = nightly_review.prompt_section
     # the few sections of the people pages, memory pages and journal that match each message, in the turn's note (recall.py)
@@ -2167,13 +2274,21 @@ def create_app(
                 and isinstance(m.get("content"), str)]
         return [m["content"] for m in rows][-6:]
 
+    def saved_read_sites() -> set[str]:
+        """The sites the owner said "always" for: a recipient allow of a site (data trail) and a saved web-read rule. Reading them is
+        named by him (outside_rule); sending to them is not."""
+        out = {str(a["recipient"]) for a in trail_store.allows() if str(a.get("recipient") or "").startswith("site:")}
+        out |= {"site:" + effects.site_target(r["site"]) for r in activity.rules() if r.get("kind") == "web_read" and r.get("site")}
+        return out
+
     outside_review = OutsideReview(   # a send, change or delete after outside text asks unless the owner named the target (outside_rule.py)
         OutsideTextRule(is_own=privacy.is_own), OwnerWords(PeopleBook(owner_copies), granted=schedule_grants.covered_targets, recent=owner_recent_words),
         seen=outside_now, turn=lambda: current_turn.get() or {}, ordered_site=lambda: (o.site if (o := orders.current()) else ""),
         derive=lambda targets, text: data_trail_guard.derive(targets, text),
         given=lambda url: data_trail_guard.given_link(url),   # the precise rule: what of a step comes from outside text (data_trail.py)
         sources=lambda: data_trail_guard.outside_sources(),   # what kinds of outside text this run read: the card says so
-        found=lambda url: data_trail_guard.found_link(url))   # an address a search of this run listed: reading it asks no card
+        found=lambda url: data_trail_guard.found_link(url),   # an address a search of this run listed: reading it asks no card
+        saved_reads=lambda: saved_read_sites())
 
     async def browser_step(tool: str, args: dict[str, Any]) -> tuple[str, str]:
         """(commit kind, site) of a browser click or typing step, for the privacy guard; ("", "") without a browser. A phone app's
@@ -2225,9 +2340,12 @@ def create_app(
     first_chat = FirstChat(store, home)   # the first conversation (first_chat.py): decided once here for a server that is not new
     first_chat.migrate()
     permission_gate = Gate(permissions, privacy, browser_step=browser_step, apply_covers=schedule_grants.apply_covers,
-                           outside=outside_review, on_stopped=injection_watch.step_stopped, flagged=injection_watch.flagged, once=done_once, trail=data_trail_guard,
+                           outside=outside_review, on_stopped=injection_watch.step_stopped, flagged=injection_watch.flagged, verdicts=injection_watch.verdicts, once=done_once, trail=data_trail_guard,
                            form_field=lambda sel: session.judged_info(sel) if session is not None else None, site_named=outside_review.names_site,
                            first_chat=first_chat)
+    asking_runs = AskingRuns(store, data_trail_guard, injection_watch, window=RECENT_WORDS_SECONDS)   # what a question hands to its tap
+    hold_asker.stamp = asking_runs.stamp
+    appctx.add(asking_runs=asking_runs)
     appctx.add(trail_store=trail_store, permissions=permissions, permission_gate=permission_gate, ways_table=ways_table, vpn=vpn,
                injection_watch=injection_watch, injection_log=injection_log, done_once=done_once, action_ledger=action_ledger)
     app.state.permissions = permissions
@@ -2267,7 +2385,8 @@ def create_app(
                 if not store.keyguard.locked:   # locked (Keyguard): the briefing waits for the unlock like every background job
                     b.app_opened(last_use[0], prev_use)   # the morning's first open may bring the briefing early (briefing.py)
 
-    auth = AuthGuard(settings.token, store, note_use, review_mode=settings.review_mode, link_sha256=settings.operator_link_sha256)   # api/auth.py: tokens, the brute-force guard, and where KE2E's check plugs in
+    auth = AuthGuard(settings.token, store, note_use, review_mode=settings.review_mode, link_sha256=settings.operator_link_sha256,
+                     client_address=ClientAddress(settings.trusted_proxies))   # api/auth.py: tokens, the brute-force guard, and where KE2E's check plugs in
     client_key, failures, device_of = auth.client_key, auth.failures, auth.device_of
     require_auth, require_owner, require_master = auth.require_auth, auth.require_owner, auth.require_master
     auth_failed, auth_blocked = auth.auth_failed, auth.auth_blocked
@@ -2368,6 +2487,9 @@ def create_app(
         return windows.lookup(pk, model, overrides=settings.context_overrides, stored=meta_json(f"model_windows:{pk}"),
                               learned=meta_json(f"learned_window:{pk}/{model}") if learned else None)
 
+    if stream_fn is default_stream_chat:   # this app's windows (overrides, learned windows) bound the output cap of every request
+        stream_fn = partial(default_stream_chat, window_of=lambda p, m: window_for(p, m).context)
+
     def learn_window(provider: str, model: str, tokens: int) -> windows.Window:
         """A request of about `tokens` was too long for this model: remember a lower window (never raised by later successes)."""
         pk, cur = provider_key(provider), window_for(provider, model)
@@ -2380,8 +2502,22 @@ def create_app(
         return window_for(provider, model)
 
     compactor = Compactor(store, job_stream("compaction"), key_args, threshold=settings.compact_at)   # no memory step: the memory pass reads the messages themselves
+    app.state.compactor = compactor   # tests reach the compactor through it
     compactor.forgotten = tombstones.block   # a summary or memory flush never mentions a forgotten topic (docs/forget.md)
     background_folds: set[asyncio.Task] = set()
+
+    def fold_outcome(result: dict[str, Any]) -> dict[str, Any]:
+        """A fold that failed (NoRoom included) leaves older messages out of the chat with no summary: the owner is told once while it
+        lasts (the look_failed notice, as for the night passes), cleared when a fold or a check finds nothing wrong."""
+        if result.get("status") == "failed":
+            reason = str(result.get("reason") or "")
+            tell_no_room(store, activity, i18n.t(FOLD_FAILED_TITLE), i18n.t(FOLD_FAILED_NOTICE, reason=reason), key=FOLD_TOLD)
+        elif result.get("status") in ("done", "partial", "nothing"):
+            clear_no_room(store, FOLD_TOLD)
+        return result
+
+    async def told_fold(fold: Awaitable[dict[str, Any]]) -> dict[str, Any]:
+        return fold_outcome(await fold)
     schema_tokens: list[tuple[tuple[str, ...], int]] = []
 
     def tools_tokens() -> int:
@@ -2425,7 +2561,7 @@ def create_app(
             now = time.time()
             rows = [i for i in follow_store.list_items() if i.get("state") not in ("done", "stopped")
                     and float(i.get("starts_at") or 0) >= now - 86400]
-            return [{**i, "all_day": bool((i.get("refs") or {}).get("all_day"))} for i in rows]
+            return [{**i, "all_day": bool((i.get("refs") or {}).get("all_day")), "day": follow_day(i)} for i in rows]
         except Exception:  # noqa: BLE001 - a turn never fails over this line
             log.exception("could not list follow items for the prompt")
             return []
@@ -2446,6 +2582,20 @@ def create_app(
         """The whole system text in one piece (stable part, then the turn's lines), for runs that send no conversation of their own."""
         stable, turn = system_parts(provider, model, tz_name)
         return f"{stable}\n\n{turn}" if turn else stable
+
+    def window_refusal(prompt: str) -> str:
+        """A text a background run or a saved schedule would send (a schedule's instruction, a browser task, an import piece) that cannot
+        fit the window of the model the server runs, with the room a reply needs (the same measure as the chat's: the text, the system
+        text and the tool definitions, NEXT_TURN_MARGIN): the sentence that refuses it at save, "" when it fits. Never cut, never sent."""
+        provider, model = resolve_model(None, None)
+        fits = window_for(provider, model).context
+        tokens = est_tokens(prompt) + est_tokens(system_text(provider, model, store.profile()["timezone"])) + tools_tokens()
+        if tokens + NEXT_TURN_MARGIN <= fits:
+            return ""
+        return i18n.t("This message is too long for this model ({n} of {max} tokens).", n=tokens, max=fits - NEXT_TURN_MARGIN)
+
+    schedules.prompt_check = window_refusal
+    appctx.add(window_refusal=window_refusal)   # the routers refuse a text that cannot fit before they start a run (api/browser.py, api/data.py)
 
     async def warm_chat_session(tries: tuple[int, ...] = (0, 10, 30)) -> None:
         """When the main model runs on the agy CLI, start its session for the chat's system prompt now (no model request, no tokens),
@@ -2486,12 +2636,27 @@ def create_app(
         if main_loop:   # note_use may run in a worker thread
             main_loop[0].call_soon_threadsafe(start)
 
+    def turn_parts(provider: str, model: str, tz_name: str) -> tuple[str, list[dict[str, Any]]]:
+        """(the stable system text, this turn's lines as a user message or none): what every request carries before the history."""
+        system, turn = system_parts(provider, model, tz_name)
+        notes = memory_note()   # the fresh inbox notes: per turn, after the cached part
+        turn = "\n\n".join(x for x in (turn, jobs_note(), notes) if x)
+        return system, ([{"role": "user", "content": TURN_NOTE + turn + TURN_NOTE_END}] if turn else [])
+
+    def fixed_tokens(provider: str, model: str, tz_name: str, tail: list[dict[str, Any]]) -> int:
+        """The tokens of everything a request carries except the history: the system prompt, the turn's lines, the tool definitions and the tail."""
+        system, note = turn_parts(provider, model, tz_name)
+        return est_tokens(system) + request_tokens(note + tail) + tools_tokens()
+    app.state.fixed_tokens = fixed_tokens
+    appctx.add(window_for=window_for, tools_tokens=tools_tokens)   # the tool definitions a chat request carries (turn_engine, api/chat.py)
+
     class TurnContext:
         """One turn's conversation, built for whichever model runs it: system prompt, head, summary, history, then `tail` (this turn's
         message). Built again for the fallback model, and again after a context-length error."""
 
         def __init__(self, tz_name: str, tail: list[dict[str, Any]], before_id: int | None):
             self.tz_name, self.tail, self.before_id = tz_name, tail, before_id
+            self.talk_only = False   # a turn that may only talk: no tool at all (a no, an ended or unclear offer; run_turn)
             self.provider = self.model = ""
             self.window: windows.Window | None = None
             self.fixed = 0
@@ -2502,18 +2667,21 @@ def create_app(
             """[stable system text, summary, history, this turn's lines, this turn's message(s)]: everything before the turn's lines
             is the same as in the previous turn, so providers that cache the start of a request reuse it."""
             self.provider, self.model, self.window = provider, model, window_for(provider, model)
-            system, turn = system_parts(provider, model, self.tz_name)
-            notes = memory_note()   # the fresh inbox notes: per turn, after the cached part
-            turn = "\n\n".join(x for x in (turn, jobs_note(), notes) if x)
-            note = [{"role": "user", "content": TURN_NOTE + turn + TURN_NOTE_END}] if turn else []
+            system, note = turn_parts(provider, model, self.tz_name)
             self.fixed = est_tokens(system) + request_tokens(note + self.tail) + tools_tokens()
             a = compactor.assemble(self.window, self.fixed, self.before_id)
             if a.over:   # it would reach the threshold: fold before sending (waits for a background fold that is running)
                 self.on_status(i18n.t("Tidying up the conversation"))
-                await compactor.compact(provider, model, self.window, self.fixed, self.before_id)
+                await told_fold(compactor.compact(provider, model, self.window, self.fixed, self.before_id))
                 a = compactor.assemble(self.window, self.fixed, self.before_id)
+            else:
+                clear_no_room(store, FOLD_TOLD)
             self.assembled = a
-            return [{"role": "system", "content": system}, *a.messages, *note, *self.tail]
+            compactor.readable_before = a.readable_before   # read_earlier_messages reaches what this request leaves out
+            # what is outside the request is told to the model: messages no summary covers, a summary cut short (both: how to read them)
+            told = [{"role": "system", "content": t} for t in (LEFT_OUT_NOTE.format(n=a.left_out) if a.left_out else "",
+                                                               SUMMARY_CUT_NOTE if a.info.get("summary_shortened") else "") if t]
+            return [{"role": "system", "content": system}, *a.messages, *told, *note, *self.tail]
 
         async def compact_in_turn(self, history: list[dict[str, Any]], target: int) -> list[dict[str, Any]] | None:
             """Inside the turn, after the tool digests: fold the oldest history messages of this request into the summary and take
@@ -2532,8 +2700,13 @@ def create_app(
                 if freed >= over:
                     break
             self.on_status(i18n.t("Tidying up the conversation"))
-            await compactor.fold_through(self.provider, self.model, self.window, row_of[id(history[chosen[-1]])]["id"])
-            summary = store.conversation_summary()["summary"]
+            await told_fold(compactor.fold_through(self.provider, self.model, self.window, row_of[id(history[chosen[-1]])]["id"]))
+            now = store.conversation_summary()
+            summary = now["summary"]
+            lost = [row_of[id(history[i])]["id"] for i in chosen if row_of[id(history[i])]["id"] > now["up_to_message_id"]]
+            lost_note = {"role": "system", "content": LEFT_OUT_NOTE.format(n=len(lost))} if lost else None   # a failed fold: no summary covers them
+            if lost:
+                compactor.readable_before = max(compactor.readable_before or 0, lost[-1] + 1)
             old = a.summary_msgs[0] if a.summary_msgs else None
             new_msg = summary_message(summary) if summary.strip() else None
             drop, out, placed = set(chosen), [], False
@@ -2548,6 +2721,9 @@ def create_app(
                 if not placed and new_msg and id(m) in row_of:   # no summary before: it goes right before the history
                     out.append(new_msg)
                     placed = True
+                if lost_note is not None and id(m) in row_of:   # right before the history that stays
+                    out.append(lost_note)
+                    lost_note = None
                 out.append(m)
             a.summary_msgs = [new_msg] if new_msg else []
             return out
@@ -2565,12 +2741,13 @@ def create_app(
         except Exception:  # noqa: BLE001
             log.exception("compaction check failed")
             return
-        task = asyncio.ensure_future(compactor.compact(provider, model, window, fixed))
+        task = asyncio.ensure_future(told_fold(compactor.compact(provider, model, window, fixed, background=True)))
         background_folds.add(task)
         task.add_done_callback(background_folds.discard)
 
     pending_replies: dict[str, tuple[list[dict[str, Any]], int | None]] = {}   # turn id -> the quick replies its message gets
     pending_comparisons: dict[str, dict[str, Any]] = {}   # turn id -> the comparison card its message gets
+    pending_trips: dict[str, dict[str, Any]] = {}   # turn id -> the trip card its message gets (trip_card.py)
     pending_approvals: dict[str, dict[str, Any]] = {}   # approval id -> its approval_request event (+ turn_id, task_id, asked_at, expires_at)
     # (turn id, tool call id) -> (grant, label, what) of a message or change a task's setup permission covered: the user is told
     # right after it ran (schedule_grants.py)
@@ -2590,8 +2767,8 @@ def create_app(
         g, label, what = hit
         followed = not turn.unattended and time.monotonic() - turn.touched < WATCHED_SECONDS
         name = g.get("task_name") or turn.title
-        activity.notify("task_done", i18n.t("Done as you allowed: {label}", label=label)[:120],
-                        f"{name} · {what}"[:400] if name else what[:400], task_id=turn.task_id, push=not followed)
+        activity.notify("task_done", i18n.t("Done as you allowed: {label}", label=label),
+                        f"{name} · {what}" if name else what, task_id=turn.task_id, push=not followed)
     resolved_checks: dict[str, dict[str, Any]] = {}     # approval id -> how a human check hand-over ended, for HANDOVER_RESOLVED_KEEP
     handover_seen: dict[str, dict[str, int]] = {}       # task scope (job id or turn id) -> site -> hand-overs solved (-1 = skipped / ran out)
     tab_failed: dict[str, bool] = {}                     # browser owner -> its last browser step failed
@@ -2630,7 +2807,7 @@ def create_app(
         r = schedules._row(int(str(turn.source)[9:] or 0))
         return bool(r) and not r.get("archived_at")
 
-    def task_closed(turn: Turn, status: str, answer: str, error: str, result_from: str = "") -> None:
+    def task_closed(turn: Turn, status: str, answer: str, error: str, result_from: str = "", whole_reply: str = "") -> None:
         """The reply is over: its task record, and a notification when nobody was there to see the end."""
         if status == "waiting_model":   # the AI model is down: the task waits and goes on once it is back (model_wait_tick)
             activity.finish_task(turn.task_id, status, answer=answer, error=error, seen=True, result_from=result_from)
@@ -2650,11 +2827,14 @@ def create_app(
             activity.set_steps(turn.task_id, steps)   # the tool steps, for the nightly look-back's lessons (skill_lessons.py); no model call here
         if watched or task is None or status not in ("done", "failed"):
             return
-        if status == "done":
-            activity.notify("task_done", f"{turn.note_head or i18n.t('Finished')}: {turn.title}"[:120], task["result"], task_id=turn.task_id,
+        # the reply as the chat showed it, every part whole (lead-ins left out, as in the chat): the owner gets all of it, not only the last part
+        final = (whole_reply or result_from or answer) if status == "done" else ""
+        whole = "\n\n".join(x for x in (final, error) if x and x.strip()).replace("<message_break/>", "\n")
+        if status == "done":   # the whole answer is the notification's body (the task row keeps its one-line result)
+            activity.notify("task_done", f"{turn.note_head or i18n.t('Finished')}: {turn.title}", whole, task_id=turn.task_id,
                             schedule_id=task["schedule_id"])
         else:
-            activity.notify("task_failed", f"{i18n.t('It did not work out')}: {turn.title}"[:120], task["result"], task_id=turn.task_id,
+            activity.notify("task_failed", f"{i18n.t('It did not work out')}: {turn.title}", whole, task_id=turn.task_id,
                             schedule_id=task["schedule_id"])
 
     def store_reply(said: ReplyText, *, via: str = "", steps: str = "", call_id: str = "") -> list[int]:
@@ -2670,6 +2850,7 @@ def create_app(
         return "chat" if source in ("chat", "api", "handoff", "background", "offer") else source
 
     situation_scopes: dict[str, list[str]] = {}   # the tool names of each situation turn's scope (set by run_situation_turn)
+    situation_stops: dict[str, str] = {}   # scope -> how a situation turn was stopped (its step limit, its time, or the loop check), read once by its pass
 
     def turn_toolbox(scope: str) -> ToolBox:
         """The run's ToolBox: the core tools, then what this scope loaded before. An automatic run of a schedule also gets, up front,
@@ -2707,7 +2888,7 @@ def create_app(
             what += "; the service accepted it on a test request"
         note = (f"[Not from the user: the user just saved {what} in the fill-in card you asked for. Go on with what you were doing; do "
                 "not ask for it again.]")
-        rows = store._all("SELECT worker_id, run_source, owner FROM secret_requests WHERE id = ?", (req["id"],))
+        rows = store._all("SELECT worker_id, run_source, run_asked, owner FROM secret_requests WHERE id = ?", (req["id"],))
         row = rows[0] if rows else {}
         if row.get("worker_id"):
             r = workers._row(row["worker_id"])
@@ -2750,7 +2931,9 @@ def create_app(
 
             title = i18n.t("Carrying on: {label}", label=req.get("label") or req.get("name") or "")
             t = start_turn(provider, model, ctx.tail, observe, source="chat", title=title, owner=row.get("owner") or None, context=ctx)
+            t.carried = asking_runs.resumed(cut) if asked is not None else Carried.unknown()   # what the asking reply read still counts
             t.handing += 1   # not stopped for want of a reader: the save may have come from the Keychain page or another phone
+            t.owner_tap = bool(row.get("run_asked"))   # it continues the run that asked: a run he asked for stays one (recorded when the card was made)
             if offer is not None and asked is not None:   # the cut-off reply's Continue button is used up by this reply
                 use_offer(int(offer["message_id"]))
                 keep_resume(t, spec or {"kind": "chat"}, int((cut or {}).get("restarts") or 0), asked)
@@ -2777,7 +2960,7 @@ def create_app(
             if not await store.keyguard.wait_unlocked(LOCKED_WAIT_SECONDS):
                 tid = activity.start_task(s["name"], f"schedule:{s['id']}")
                 activity.finish_task(tid, "failed", error=i18n.t(LOCKED_LINE))
-                activity.notify("task_failed", f"{i18n.t('It did not work out')}: {s['name']}"[:120], i18n.t(LOCKED_LINE), task_id=tid,
+                activity.notify("task_failed", f"{i18n.t('It did not work out')}: {s['name']}", i18n.t(LOCKED_LINE), task_id=tid,
                                 schedule_id=s["id"])
                 return {"task_id": tid, "status": "failed", "error": "locked"}
             minutes = max(1, round((time.monotonic() - since) / 60))
@@ -2792,10 +2975,11 @@ def create_app(
                                     note=SCHEDULE_NOTE.format(name=s["name"]), saved_as=i18n.t("[Automatic run · {name}]", name=s['name']),
                                     extra_note=allowed, two_phase=True)
             turn.retry_kind = str(s.get("retry_kind") or "")   # "" for a regular run (first_try_pending)
+            turn.schedule_run = s.get("run_id")                 # this run's row: a job of an earlier run is not resumed by it (workers.resume_allowed)
         except HTTPException as e:
             tid = activity.start_task(s["name"], f"schedule:{s['id']}")
             activity.finish_task(tid, "failed", error=str(e.detail))
-            activity.notify("task_failed", f"{i18n.t('It did not work out')}: {s['name']}"[:120], str(e.detail), task_id=tid, schedule_id=s["id"])
+            activity.notify("task_failed", f"{i18n.t('It did not work out')}: {s['name']}", str(e.detail), task_id=tid, schedule_id=s["id"])
             return {"task_id": tid, "status": "failed", "error": str(e.detail)}
         await turn.ended.wait()
         status = "stopped" if turn.final_status == "waiting_model" else turn.final_status   # it goes on once the model is back
@@ -2843,14 +3027,16 @@ def create_app(
                 schedules.hold_result(run_id, None)
             return {"task_id": tid, "status": run_status, "error": error, "quiet": True, "result": "", "clean": evidence.clean}
         text = decision.text or i18n.t("It did not work out")
+        if decision.by == scheduled_runs.TOO_BIG:   # the closing request did not fit the report: one line, the report stays in the task
+            text = i18n.t(scheduled_runs.TOO_BIG_LINE, title=held.get("title") or s["name"])
         saved_as = i18n.t("[Automatic run · {name}]", name=s["name"])
-        title = f"{held.get('note_head') or i18n.t('Finished')}: {held.get('title') or s['name']}"[:120]
+        title = f"{held.get('note_head') or i18n.t('Finished')}: {held.get('title') or s['name']}"
         key = f"schedule-run:{run_id}" if run_id else f"schedule-run:task:{tid}"
         also = ((("UPDATE schedule_runs SET held_result = NULL, finished_at = ?, status = ?, result = ? WHERE id = ?",
-                  (time.time(), run_status, text[:300], run_id)),) if run_id else ())
+                  (time.time(), run_status, text, run_id)),) if run_id else ())
         delivery_log.put(key, "chat", f"schedule:{s['id']}", {
             "text": f"{saved_as}\n{text}", "task_id": tid, "outcome": {"task_id": tid, "text": text},
-            "notify": {"type": "task_done", "title": title, "schedule_id": s["id"]}}, also=also)
+            "notify": {"type": "task_done", "title": title, "body": text, "schedule_id": s["id"]}}, also=also)
         await wait_for_reply()
         await delivery_log.send(key)
         task = activity.task(tid) or {}
@@ -2880,14 +3066,16 @@ def create_app(
         p = t.payload
         tid = p.get("task_id")
         if task_p := p.get("task"):   # a delivery that has no task yet (a proactive message)
-            tid = activity.start_task(task_p["title"], task_p["source"], once_key=t.once_key)
+            tid = activity.start_task(task_p["title"], task_p["source"], once_key=t.once_key, shown_title=str(task_p.get("shown_title") or ""))
             activity.finish_task(tid, "done", answer=task_p["answer"])
-        store.add_message("assistant", p["text"], once_key=t.once_key)
+        # a notice's buttons (an offer or a question) go in the same write as its message (situation_offers.OfferBook.post)
+        mid = offer_book.post(p["text"], p.get("replies"), int(p["offer_item"]) if p.get("offer_item") is not None else None, once_key=t.once_key,
+                              trip=p.get("trip"), trip_cards=trip_cards)   # the message, its buttons and its trip card: one write
         task: dict[str, Any] = {}
         if o := p.get("outcome"):
             task = activity.set_outcome(o["task_id"], o["text"]) or {}
         if n := p.get("notify"):
-            activity.notify(n["type"], n["title"], n.get("body") or str(task.get("result") or ""), task_id=tid,
+            activity.notify(n["type"], n["title"], n.get("body") or "", task_id=tid,
                             schedule_id=n.get("schedule_id"), once_key=t.once_key, push_again=t.again)
 
     delivery_log = Deliveries(store)
@@ -2909,7 +3097,7 @@ def create_app(
         key = f"schedule-asks:{job['id']}:{job.get('last_task_id') or 0}"
         delivery_log.put(key, "chat", f"schedule:{job['id']}", {
             "text": text, "task_id": None,
-            "notify": {"type": "task_failed", "title": f"{i18n.t('It did not work out')}: {name}"[:120], "body": text[:400],
+            "notify": {"type": "task_failed", "title": f"{i18n.t('It did not work out')}: {name}", "body": text,
                        "schedule_id": job["id"]}})
         try:
             asyncio.ensure_future(delivery_log.send(key))
@@ -2926,11 +3114,11 @@ def create_app(
             log.exception("could not finish what a restart left open")
 
     def schedule_off(s: dict[str, Any]) -> None:
-        activity.notify("schedule_disabled", i18n.t("Turned off the automatic run: {name}", name=s['name'])[:120], s.get("disabled_reason") or "", schedule_id=s["id"])
+        activity.notify("schedule_disabled", i18n.t("Turned off the automatic run: {name}", name=s['name']), s.get("disabled_reason") or "", schedule_id=s["id"])
 
     def schedule_paused(s: dict[str, Any]) -> None:
         if s.get("paused_by") != "user":   # the user's own pause needs no notification
-            activity.notify("schedule_paused", i18n.t("Paused the automatic run: {name}", name=s['name'])[:120], s.get("paused_reason") or "", schedule_id=s["id"])
+            activity.notify("schedule_paused", i18n.t("Paused the automatic run: {name}", name=s['name']), s.get("paused_reason") or "", schedule_id=s["id"])
 
     scheduler.run_fn, scheduler.on_disabled = run_schedule, schedule_off
     schedules.on_paused = schedule_paused
@@ -3011,7 +3199,7 @@ def create_app(
         activity.rename_task(task_id, name)
         for live in turns.values():   # the running list (GET /api/agent/status) shows the new name too
             if live.task_id == task_id:
-                live.title = name[:80]
+                live.title = told(name, TASK_TITLE_CHARS)   # OPEN p-caps-owner-texts (activity.py)
 
     task_namer = TaskNamer(job_stream("task_name"), rename_task, journal_model, lambda p: key_args(p))   # a short task name (task_names.py)
 
@@ -3025,8 +3213,7 @@ def create_app(
                 f"New entry: {entry.get('title') or '-'} | {entry.get('outcome') or '-'} | {entry.get('text') or '-'}")
         req = ChatRequest(model=model, messages=[{"role": "system", "content": SUMMARY_PROMPT}, {"role": "user", "content": user}],
                           tools=[], extra={})
-        parts = [ev.text async for ev in counted("goal_summary")(provider, req, **key_args(provider)) if isinstance(ev, TextDelta)]
-        out = "".join(parts).strip()
+        out = (await whole_text(counted("goal_summary")(provider, req, **key_args(provider)))).strip()   # a cut line raises: the old whole line stays
         return out[4:].strip() if out.upper().startswith("NEW:") else None
 
     goal_book.summarize = goal_summary
@@ -3110,18 +3297,19 @@ def create_app(
     def open_checkout_notice(row: dict[str, Any], name: str) -> None:
         """A run nobody watches could not start its purchase because an older checkout job of the shop is open: one urgent notice per
         job and run (once_key), naming the job, on the existing urgent path (a failed task's notice), whatever the run's summary says."""
-        from .workers import OPEN_CHECKOUT_NOTICE
+        from .workers import open_checkout_text
         turn = current_turn.get() or {}
         src = str(turn.get("source") or "")
         sid = int(src[9:]) if src.startswith("schedule:") and src[9:].isdigit() else None
         title = f"{i18n.t('It did not work out')}: {name}" if name else i18n.t("It did not work out")
-        activity.notify("task_failed", title[:120], i18n.t(OPEN_CHECKOUT_NOTICE, job=row["id"], site=host_of(str(row.get("url") or "")))[:400],
+        activity.notify("task_failed", title, open_checkout_text(row),
                         task_id=turn.get("task_id"), schedule_id=sid, urgent=True, once_key=f"checkout-open:{row['id']}:{turn.get('task_id') or ''}")
 
     workers = Workers(store, WorkerHost(
         start_turn=start_worker_turn, cancel_turn=cancel_turn, handoff=worker_handoff, emit=worker_emit, tools=lambda: tools,
         browser=session is not None, pay_split=settings.payment_specialist, phone_split=settings.phone_worker, browser_split=settings.browser_worker, tab_open=lambda k: session is not None and session.has_tab(k),
         ordered_site=lambda url: schedule_grants.purchase_cover(host_of(url)) if schedule_grants.ordered_purchase(host_of(url)) else "",   # a schedule's ordered purchase is a checkout job from the start
+        occurrence_done=lambda url: schedule_grants.occurrence_done(host_of(url)),   # an earlier try of this run already bought: nothing is handed over
         pay_settled=lambda tab: payment_pay_ledger.attempts.settled_unpaid(tab),   # a waiting job of the same schedule that never paid is closed
         open_checkout_notice=lambda row, name: open_checkout_notice(row, name),
         has_picture=lambda k: session is not None and (session.has_tab(k) or k in ended_tabs),
@@ -3139,9 +3327,93 @@ def create_app(
         tab_state=lambda k: session.tab_state(k) if session is not None else "none",
         adopt_records=lambda ids, task: action_ledger.move_run(ids, str(task or ""), task),
         step_busy=lambda: done_once.busy() or payment_pay_ledger.attempts.busy(),
-        on_state=lambda wid: job_state_changed(wid), started_by=started_by),
+        on_state=lambda wid: job_state_changed(wid), started_by=started_by,
+        run_occurrence=lambda run: schedules.occurrence(run), job_run=lambda wid, task: schedules.run_of_job(wid, task)),
         WorkerLimits(settings.worker_steps), resume_on_start=settings.worker_resume_on_start, enabled=settings.workers_on)
     workers.chat_views = chat_views   # a job's hand-off says whether its tab is shown in the chat (chat_views.py)
+
+    def run_of_task(task_id: Any, root: int | None, current: int | None) -> int | None:
+        """The schedule run a task belongs to: walk up tasks.parent_id from the task (a job's task, the task of the job that started it, ...) to
+        the first one a run row names (schedules.run_of_job), or to the root task of the run going on (that run has no task on its row yet)."""
+        seen: set[int] = set()
+        cur = int(task_id) if str(task_id or "").isdigit() else None
+        while cur and cur not in seen:
+            seen.add(cur)
+            if (found := schedules.run_of_job("", cur)) is not None:
+                return found
+            if root is not None and cur == root:
+                return current
+            up = store._all("SELECT parent_id FROM tasks WHERE id = ?", (cur,))
+            cur = int(up[0]["parent_id"]) if up and up[0]["parent_id"] else None
+        return None
+
+    def occurrence_tabs(sid: int, occ: int, root: int | None = None, current: int | None = None) -> list[str]:
+        """The tab of every job started (at any depth) in any try of this schedule occurrence."""
+        runs = {int(r["id"]) for r in store._all("SELECT id FROM schedule_runs WHERE schedule_id = ? AND (id = ? OR try_of = ?)", (sid, occ, occ))}
+        return [w["tab"] for w in store._all("SELECT tab, parent_task_id FROM workers WHERE parent_task_id IS NOT NULL")
+                if run_of_task(w["parent_task_id"], root, current) in runs]
+
+    def attempts_of(tabs: list[str]) -> list[dict[str, Any]]:
+        """The payment journal's rows of those tabs, with what a model and the owner are told about each (the shop, the approved total, when)."""
+        from .order_checks import local_time
+        from .pay_terms import money_minor
+        out = []
+        for a in payment_pay_ledger.attempts.of_tabs(tabs):
+            facts = payment_pay_ledger.attempts.facts(a["id"])
+            origin = str(a.get("merchant_origin") or "")
+            out.append({**a, "site": urlsplit(origin).hostname or origin,
+                        "amount_text": money_minor(int(facts["total_minor"]), str(facts.get("currency") or "")) if facts.get("total_minor") is not None else "",
+                        "when": local_time(a.get("pressed_at") or a.get("created_at"), store.profile().get("timezone") or "")})
+        return out
+
+    def occurrence_attempts() -> list[dict[str, Any]]:
+        """Every pay attempt on the job tabs of the schedule occurrence the running turn belongs to: the run (its own turn, or a job it handed
+        work to, at any depth) and every earlier try of it (schedules.occurrence). A job of the run going on has no run row of its own yet: it
+        is the schedule's newest run while that one is running. Jobs of another occurrence (last week's) are never counted."""
+        from .workers import current_turn, current_worker
+        cur = current_turn.get() or {}
+        src = str(cur.get("source") or "")
+        if not src.startswith("schedule:"):
+            src = str(cur.get("parent_source") or "")
+        if not src.startswith("schedule:") or not src.split(":", 1)[1].isdigit():
+            return []
+        sid = int(src.split(":", 1)[1])
+        mine = workers._row(current_worker.get()) if current_worker.get() else None
+        root = int(schedule_grants.run_key()) if schedule_grants.run_key().isdigit() else None
+        newest = store._all("SELECT id, status FROM schedule_runs WHERE schedule_id = ? AND skips = 0 ORDER BY id DESC LIMIT 1", (sid,))
+        current = cur.get("schedule_run") or (newest[0]["id"] if newest and newest[0]["status"] == "running" else None)
+        run = current if cur.get("schedule_run") else (run_of_task(mine["parent_task_id"], root, current) if mine else current)
+        occ = schedules.occurrence(run)
+        return [] if occ is None else attempts_of(occurrence_tabs(sid, occ, root, current))
+    schedule_grants.occurrence_attempts = occurrence_attempts
+
+    def latest_occurrence_open(sid: int, occ: int) -> bool:
+        """The schedule's latest occurrence still has an attempt nobody settled (reserved, pressed, unknown): "run now" joins it."""
+        return any(a["state"] in ("reserved", "pressed", "unknown") for a in payment_pay_ledger.attempts.of_tabs(occurrence_tabs(sid, occ)))
+    scheduler.occurrence_open = latest_occurrence_open
+
+    def tell_cut_presses(boot_at: float) -> None:
+        """At a start: a pressed row of a job this start cuts is told to the owner once, with the press_unconfirmed line (the one that is true
+        in every state), and turns unknown (pay_terms.AttemptJournal.cut_pressed). Nothing is read from a page or a text."""
+        from types import SimpleNamespace
+        from .pay_terms import money_minor
+        from .turn_engine import press_unconfirmed
+        cut = [str(r["tab"]) for r in store._all("SELECT tab FROM workers WHERE status = 'running' OR (status = 'interrupted' AND auto_resume = 1)")]
+
+        def tell(row: dict[str, Any]) -> None:
+            facts = payment_pay_ledger.attempts.facts(row["id"])
+            origin = str(row.get("merchant_origin") or "")
+            host = urlsplit(origin).hostname or origin
+            amount = (money_minor(int(facts["total_minor"]), str(facts.get("currency") or "")) if facts.get("total_minor") is not None else "")
+            with i18n.owner_language():
+                activity.notify("purchase_unchecked", i18n.t("Check the order at {site}", site=host),
+                                press_unconfirmed(SimpleNamespace(amount_text=amount, host=host)),
+                                task_id=int(row["task"]) if str(row.get("task") or "").isdigit() else None, urgent=True,
+                                once_key=f"pay-told:{row['id']}")
+        try:
+            payment_pay_ledger.attempts.cut_pressed(boot_at, cut, tell)
+        except Exception:  # noqa: BLE001 - a row that failed stays pressed and is met again at the next start
+            log.exception("could not tell a press the restart cut off")
     run_reader = RunReader(store, activity, turns, workers)   # what a finished run's skill draft and its worth are read from (skill_worth.py)
     skill_worth = SkillWorth(run_reader, activity, workers, job_stream("skill_worth"), journal_model, lambda p: key_args(p),
                              patterns=lambda: (skill_proposals.key_patterns() or ()) if skill_proposals is not None else (),
@@ -3213,10 +3485,10 @@ def create_app(
     scheduler.add_every("worker_limits", 60, worker_limit_tick)   # jobs paused by the usage limit: one notice, go on after the reset
 
     # ready-to-buy watchers (buy_ready.py, docs/instant-buy.md): a parked tab, a keep-alive, and a short buying run at the hit
-    async def run_small_turn(system: str, user: str, *, source: str, owner: str, title: str, names: tuple[str, ...], steps: int, cond: str,
+    async def run_small_turn(system: str, user: str, *, source: str, owner: str, title: str, names: tuple[str, ...], cond: str, steps: int | None = None,
                              wrap_tools: Callable[[list[Any]], list[Any]] | None = None,
                              stream_wrap: Callable[..., Any] | None = None) -> tuple[Any, str]:
-        """A restricted unattended run (only the named tools, a step budget) on one tab; (the turn, the words it ended with)."""
+        """A restricted unattended run (only the named tools; `steps` None = no step budget, the loop check watches it) on one tab; (the turn, the words it ended with)."""
         provider, model = resolve_model(None, None)   # the main model; run_turn falls back to the fallback model itself
         by_name = {t.name: t for t in tools if t.name in names}
         turn_tools = [by_name[n] for n in names if n in by_name]
@@ -3248,7 +3520,7 @@ def create_app(
         try:
             turn, _ = await run_small_turn(LOGIN_PROMPT.format(site=site, login=grants_here[0]["login"]), i18n.t("Sign in now."),
                                            source=f"buy:{wid}", owner=f"buy:{wid}", title=i18n.t("Signing in to keep a purchase ready"),
-                                           names=LOGIN_TOOLS, steps=LOGIN_STEPS, cond=scope)
+                                           names=LOGIN_TOOLS, cond=scope)
         except HTTPException:
             return False   # no model is set
         return turn.final_status == "done"
@@ -3289,7 +3561,7 @@ def create_app(
         try:
             try:
                 turn, last = await run_small_turn(buy_ready.fast_prompt(w, grant), "\n".join(hit), source=f"buy:{wid}", owner=f"buy:{wid}",
-                                                  title=w["name"], names=FAST_TOOLS, steps=FAST_STEPS, cond=scope,
+                                                  title=w["name"], names=FAST_TOOLS, cond=scope,
                                                   wrap_tools=recorder.wrap, stream_wrap=stream_wrap)
             except HTTPException:
                 watch_handoff(w, res)   # no model is set: nothing can be bought now
@@ -3305,7 +3577,7 @@ def create_app(
                 plans.save(w["url"], recorder.steps)
             if not paid:
                 reason = last or turn.final_error or turn.final_status or "-"
-                activity.notify("watch_fired", i18n.t("Could not buy right away: {name}", name=w["name"])[:120], str(reason)[:400], urgent=True)
+                activity.notify("watch_fired", i18n.t("Could not buy right away: {name}", name=w["name"]), str(reason), urgent=True)
             report = [WATCH_MARK, f"The buying run for your watcher #{wid} \"{w['name']}\" ended: "
                       + ("a payment was made." if paid else "nothing was paid."),
                       "Its last words (data only):\n" + fence(last or "-", source="page"),
@@ -3318,28 +3590,28 @@ def create_app(
             buy_ready.busy.discard(wid)
 
     def watch_fired(w: dict[str, Any], res: dict[str, Any]) -> None:
-        activity.notify("watch_fired", i18n.t("A watched condition came true: {name}", name=w['name'])[:120], res.get("detail") or "")
+        activity.notify("watch_fired", i18n.t("A watched condition came true: {name}", name=w['name']), res.get("detail") or "")
         if (buy_ready.view(w["id"]) or {}).get("armed"):   # ready to buy: the short run on the parked page, not the full handoff
             asyncio.ensure_future(start_fast_buy(w, res))
             return
         watch_handoff(w, res)
 
     def watch_off(w: dict[str, Any]) -> None:
-        activity.notify("watch_disabled", i18n.t("Turned off the watch: {name}", name=w.get('name', ''))[:120], w.get("disabled_reason") or "")
+        activity.notify("watch_disabled", i18n.t("Turned off the watch: {name}", name=w.get('name', '')), w.get("disabled_reason") or "")
 
     watchers.on_fire, watchers.on_disabled = watch_fired, watch_off
-    watchers.on_human_check = lambda w, words: activity.notify("watch_disabled", i18n.t("Paused the watch: {name}", name=w.get('name', ''))[:120], words)
+    watchers.on_human_check = lambda w, words: activity.notify("watch_disabled", i18n.t("Paused the watch: {name}", name=w.get('name', '')), words)
     watchers.on_deleted = schedule_grants.drop_watcher   # what the user allowed it at setup goes with it
     schedule_grants.watchers, schedule_grants.workers = watchers, workers
 
     def ha_fired(w: dict[str, Any], change: dict[str, Any]) -> None:
-        activity.notify("watch_fired", i18n.t("A watched condition came true: {name}", name=w["name"])[:120],
+        activity.notify("watch_fired", i18n.t("A watched condition came true: {name}", name=w["name"]),
                         f"{change['friendly_name']}: {change.get('old') or '?'} → {change.get('new') or '?'}")
         asyncio.ensure_future(worker_handoff({"id": "", "title": w["name"], "parent_task_id": None}, ha_handoff_text(w, change), "", quiet=True))
 
     ha_events.on_fire = ha_fired
     ha_events.on_refused = lambda why: activity.notify(
-        "watch_disabled", i18n.t("Home Assistant refused the token")[:120],
+        "watch_disabled", i18n.t("Home Assistant refused the token"),
         i18n.t("Open Kelo, go to Connectors → {service} and connect again.", service="Home Assistant"))
 
     def task_finished(scope: str, g: dict[str, Any]) -> None:
@@ -3351,10 +3623,10 @@ def create_app(
         if kind == "schedule" and ref.isdigit():
             schedules.finish(int(ref), why)
             scheduler.poke()
-            activity.notify("schedule_disabled", i18n.t("Finished and turned off: {name}", name=name)[:120], why, schedule_id=int(ref))
+            activity.notify("schedule_disabled", i18n.t("Finished and turned off: {name}", name=name), why, schedule_id=int(ref))
         elif kind == "watcher" and ref.isdigit():
             watchers.finish(int(ref), why)
-            activity.notify("watch_disabled", i18n.t("Finished and turned off: {name}", name=name)[:120], why)
+            activity.notify("watch_disabled", i18n.t("Finished and turned off: {name}", name=name), why)
 
     schedule_grants.on_finished = task_finished
     app.include_router(module_router(watcher_routes, watchers, require_auth, buy_check=buy_ready.keep))
@@ -3390,29 +3662,13 @@ def create_app(
 
     # proactive messages (proactive.py): off until the user turns them on
     async def deliver_proactive(item: dict[str, Any]) -> int | None:
-        await wait_for_reply()   # Kelo's own message: after the chat reply that is running (owner 2026-11-20)
-        text = item["message"]
-        once = str(item.get("once_key") or "")
-        if once:   # the message, its task and its notification are one delivery; its log rows go in the same write (deliveries.py)
-            notice = (item.get("notice") or store.profile().get("agent_name") or "Kelo")[:60]
-            title = item["title"][:80] or i18n.t("Heads-up")
-            delivery_log.put(once, "chat", "proactive", {
-                "text": text, "task": {"title": title, "source": "proactive", "answer": text},
-                "notify": {"type": "proactive", "title": notice, "body": text[:400]}}, also=item.get("also") or ())
-            await delivery_log.send(once)
-            got = store._all("SELECT id FROM tasks WHERE once_key = ?", (once,))
-            return int(got[0]["id"]) if got else None
-        store.add_message("assistant", text)
-        tid = activity.start_task(item["title"][:80] or i18n.t("Heads-up"), "proactive")
-        activity.finish_task(tid, "done", answer=text)
-        # a mail says what it is ("New mail · sender · subject"); everything else comes from the agent by name
-        activity.notify("proactive", (item.get("notice") or store.profile().get("agent_name") or "Kelo")[:60], text[:400], task_id=tid)
-        return tid
+        return await deliver_proactive_item(item, store=store, activity=activity, delivery_log=delivery_log, offer_book=offer_book,
+                                            wait_for_reply=wait_for_reply, trip_cards=trip_cards)
 
     def events_ahead(days: int) -> Callable[[], Awaitable[list[dict[str, Any]]]]:
         """One read of the chosen calendars `days` ahead, all-day events included (big trips are often all-day): the proactive pass
         (big events two weeks ahead) and the briefing (this week's "coming up") each keep their one read at their own pace."""
-        return lambda: sources.upcoming_events(days * 24, all_day=True, pages=2)
+        return lambda: sources.upcoming_events(days * 24, all_day=True, strict=True)
 
     proactive = Proactive(store, home, stream_fn=job_stream("proactive"), model=lambda: journal_model(), key_args=lambda p: key_args(p),
                           deliver=deliver_proactive, mail=sources.mail_view(), schedules=schedules, watchers=watchers,
@@ -3421,7 +3677,9 @@ def create_app(
                           owner_marks=(HANDOFF_MARK, WATCH_MARK, GOAL_MARK, SCHEDULE_MARK, RECHECK_MARK, NEST_SHARE_MARK, CHECKLIST_MARK), tone=lambda: store.profile()["tone"])
     notify_block = NotifyBlock(judge_model.ask)   # the owner's don't-tell-me rules read by the main model (notify_block.py)
     proactive.notify_block = notify_block
-    proactive.kinds = EventKinds(judge_model.ask)   # single-day trips and stays named only by words (event_kinds.py)
+    proactive.outage = LookOutage(store, activity.notify, clock=time.time, tz=lambda: store.profile()["timezone"])   # outages.py: the owner hears a failing look
+    event_kinds = EventKinds(judge_model.ask)   # the main model's judgement of calendar events, one instance for proactive and follow-through (event_kinds.py)
+    proactive.kinds = event_kinds
     app.state.proactive, app.state.checklist = proactive, checklist
     scheduler.add_every("proactive", 60, proactive.tick)
     app.include_router(module_router(proactive_routes, proactive, require_auth))
@@ -3434,12 +3692,15 @@ def create_app(
     async def run_situation_turn(system: str, user: str, turn_tools: list[Any], steps: int, seconds: float, title: str, scope: str) -> str:
         provider, model = resolve_model(None, None)
         situation_scopes[scope] = [t.name for t in turn_tools]
-        said, final = ReplyText(), [""]
+        said, final, stopped = ReplyText(), [""], [False]
 
         def observe(item: dict[str, Any] | None) -> None:
             if item is None:
                 final[0] = said.text()
-            else:
+            elif item.get("type") == "step_limit":   # the turn used its steps (or went round): the pass record says so
+                stopped[0] = True
+                situation_stops[scope] = item.get("next") or "stopped"
+            elif not stopped[0]:   # the stop line after a step limit is for a chat reply ("Press Continue"): it is never this turn's words
                 said.feed(item)
 
         turn = start_turn(provider, model, [{"role": "system", "content": system}, {"role": "user", "content": user}], observe, source=scope,
@@ -3447,15 +3708,16 @@ def create_app(
         turn.quiet_end = True   # it tells nobody itself: what reaches the owner goes through Proactive.deliver
         try:
             await asyncio.wait_for(turn.ended.wait(), seconds)
-        except asyncio.TimeoutError:   # out of time: it ends with what it has done so far
+        except asyncio.TimeoutError:   # out of time: it ends with what it has done so far (and the pass record says so)
+            situation_stops[scope] = "time"
             cancel_turn(turn)
             try:
                 await asyncio.wait_for(turn.ended.wait(), 15)
             except asyncio.TimeoutError:
                 pass
             return final[0]
-        if turn.final_status not in ("done", "stopped"):
-            raise RuntimeError(str(turn.final_error or turn.final_status))
+        if turn.final_status not in ("done", "stopped"):   # the turn's reasons travel with the error: the look's record and the owner's notice (outages.py)
+            raise LookTurnFailed(str(turn.final_error or turn.final_status), outage=turn.outage, limited=turn.limited, reset=turn.limit_reset)
         return final[0]
 
     def situation_follow_items() -> list[dict[str, Any]]:
@@ -3479,12 +3741,17 @@ def create_app(
     situation_reader = SourceReader(declared=declared_now, tools=lambda: tools, gate=permission_gate, permissions=permissions,
                                     names=connector_name, store=store, tz=proactive.tz, clock=time.time)
     situation = SituationResearch(proactive, run_turn=run_situation_turn, tools=lambda: tools, follow_items=situation_follow_items,
+                                  stopped=lambda scope: situation_stops.pop(scope, ""),
                                   reader=situation_reader)
     # corrections of what Kelo told the owner (corrections.py): ONE check, used by the hourly look (proactive messages on) and the morning
     # briefing (briefing on); the proactive ledger keeps a correction told by one from being told by the other
     correction_check = CorrectionCheck(proactive, run_turn=run_situation_turn, tools=lambda: tools)
     situation.corrections = correction_check
     situation.checklist = checklist   # the items that ride the send times (checklist.py)
+    mail_plans = MailPlans(store)
+    mail_bookings = MailBookings(judge_model.ask)
+    situation.mail_plans = mail_plans
+    situation.mail_bookings = mail_bookings
     def situation_looked_at() -> list[dict[str, Any]]:
         """What the look covers now, for the app's list: the sections first, then each connected connector (hourly when it has a read),
         then the phone items the owner shares (each is read hourly)."""
@@ -3505,6 +3772,7 @@ def create_app(
                                       note="What Kelo can read for the owner; what is not listed cannot be looked at."),
                           PhoneSharingSource(store, proactive.tz)]
     scheduler.add_daily("situation_cleanup", 4, 35, situation.cleanup, needs_secrets=False)   # the 90-day history, after the other 04:xx purges
+    situation.offers = offer_book   # its goal book hides this server's own hidden rows
     app.state.situation = situation
     app.include_router(module_router(situation_routes, situation, require_auth))
 
@@ -3585,7 +3853,7 @@ def create_app(
     # follow-ups (followups.py): a reminder when a login, a job, an approval or the agent's question waits for the user
     async def deliver_followup(item: dict[str, Any], text: str) -> int:
         mid = store.add_message("assistant", text)
-        activity.notify("followup", (store.profile().get("agent_name") or "Kelo")[:60], text[:400], task_id=item.get("task_id"),
+        activity.notify("followup", (store.profile().get("agent_name") or "Kelo"), text, task_id=item.get("task_id"),
                         approval_id=item.get("approval_id"), followup_id=item["id"])
         return mid
 
@@ -3615,7 +3883,7 @@ def create_app(
             s = schedules.get(sid)
             if s is None:
                 raise ValueError("that automatic run is gone")
-            if not scheduler.start_run(s, note=note):
+            if not scheduler.start_run(s, note=note, manual=True):
                 raise ValueError("this automatic run is running right now")
             for _ in range(20):   # its turn starts on the run's first step
                 await asyncio.sleep(0)
@@ -3701,10 +3969,10 @@ def create_app(
             try:
                 chosen = reaction_emoji(a.get("emoji"))
             except ValueError as e:
-                return f"Error: {e}."
+                return ToolError(f"Error: {e}.")
             turn = turns.get(str((current_turn.get() or {}).get("turn_id") or ""))
             if turn is None or turn.done:
-                return "Error: there is no message of the user's to react to here."
+                return ToolError("Error: there is no message of the user's to react to here.")
             turn.reaction_choice = chosen
             # 2026-11-12: a reply already written got a second closing line after the reaction ("필요한 일 말씀해 주세요." then
             # "필요하실 때 말씀해 주세요")
@@ -3719,7 +3987,7 @@ def create_app(
         async def set_tone(a: dict[str, Any]) -> str:
             tone = str(a.get("tone") or "").strip().lower()
             if tone not in TONES:
-                return f"Error: tone must be one of: {', '.join(TONES)}."
+                return ToolError(f"Error: tone must be one of: {', '.join(TONES)}.")
             store.set_profile(tone=tone)
             return f"Saved: you now talk to the user in the {tone} tone ({TONE_WAYS[tone]}), from this reply on."
         return Tool("set_tone", "Change how you talk to the user, when they ask: friendly (casual, like a close friend; informal forms such "
@@ -3780,7 +4048,7 @@ def create_app(
                 said.clear()
             else:
                 said.feed(item)
-        return start_turn(provider, model, ctx.tail, observe, source="offer", title=text[:80], context=ctx).id
+        return start_turn(provider, model, ctx.tail, observe, source="offer", title=text, context=ctx).id
     app.include_router(module_router(offer_routes, offers.service, require_auth, begin_offer_turn))
     # the morning briefing (briefing.py): weather, today's events and what may have been missed, once a day
     async def deliver_briefing(card: dict[str, Any], text: str, push: bool) -> int:
@@ -3809,28 +4077,35 @@ def create_app(
     carried = CarriedLinks(store, follow_store, goal_book, clock=follow_store.clock)   # the one list: work items and their follow items (carried.py)
     follow_store.on_saved = carried.match_follow      # a new follow item becomes (or joins) a work item (owner 2026-11-20, decision 18)
     follow_store.on_removed = carried.unlink_follow
+    trip_cards = TripCards(store, mail_plans, follow_store, tz=follow_tz, clock=follow_store.clock)   # the trip card under a message (trip_card.py)
+    app.state.trip_cards = trip_cards
+    situation.trip_cards = trip_cards   # the writer of a notice may put a trip card under its message
     goal_book.carried = carried
     carried.migrate()
     upcoming = UpcomingExtractor(follow_store, tz=follow_tz, clock=follow_store.clock)   # chat items from the nightly look-back
     if reflection:
         reflection.upcoming = upcoming
     briefing.looking_after = upcoming.recent_titles
+    follow_web = WebTools(language=lambda: settings.browser_lang or i18n.current(), proxy=vpn.proxy_url)   # the search for a flight's status page
     follow_sources = [
         IncheonFlights(store=store, fetcher=netguard_fetch),
         AeroApiFlights(store=store, follow_store=follow_store, fetcher=netguard_fetch, notify=activity.notify,
                        allowance=lambda: settings.aeroapi_allowance),
+        FlightStatusPage(store=store, watchers=watchers, ask=judge_model.ask, search=follow_web.search),   # no credentialed fetcher: its reads are public (watchers.fetch)
         WeatherSource(fetcher=weather_fetcher or netguard_fetch, language=lambda: store.meta("ui_lang") or i18n.current(),
                       follow_store=follow_store, weather=weather),
         PageSource(watchers=watchers),
         ParcelSource(page=PageSource(watchers=watchers), ask=judge_model.ask),
     ]
-    follow_finder = ItemFinder(calendar=events_ahead(AHEAD_DAYS), tz=follow_tz(), kinds=EventKinds(judge_model.ask),
-                               bookings=MailBookings(judge_model.ask))
+    follow_finder = ItemFinder(calendar=events_ahead(AHEAD_DAYS), mail=mail_plans.upcoming, tz=follow_tz,
+                               kinds=event_kinds, bookings=mail_bookings)
+    event_kinds.off = lambda ev: follow_store.series_off(ev.get("series"))   # a series the owner took off the list is not shown to the judge
     follow_planner = Planner(
         stream_fn=job_stream("follow_plan"),
         model=journal_model,
         key_args=lambda p: key_args(p),
         sources=follow_sources,
+        lead_days=lambda: proactive.config()["ahead_days"],
     )
     follow_runner = FollowRunner(
         follow_store,
@@ -3841,24 +4116,31 @@ def create_app(
         home=home,
         proactive=proactive,
         workers=workers,
-        tz=follow_tz(),
+        tz=follow_tz,
     )
     follow_runner.notify_block = notify_block
+
+    def follow_says(text: str) -> None:   # a message from Kelo about a booking, in the chat and pushed (like a follow-up)
+        store.add_message("assistant", text)
+        activity.notify("followup", (store.profile().get("agent_name") or "Kelo"), text)
+    follow_runner.chat = follow_says
     follow_runner.links = carried
+    follow_runner.outage = proactive.outage   # a look whose judgement failed is told through the failed-look path
     app.state.follow_runner = follow_runner
     app.state.carried = carried
     app.state.follow_store = follow_store
     if with_followup_tools or (with_followup_tools is None and not tools_given):
         tools = [*tools, *followups.tools(current_turn.get), *done_once.tools()]   # action_result: shown only while a result is unknown
     if with_goal_tools or (with_goal_tools is None and not tools_given):
-        tools = [*tools, *goal_tools(), *comparison_tools(pending_comparisons, current_turn.get, emit_ui)]
+        tools = [*tools, *goal_tools(), *comparison_tools(pending_comparisons, current_turn.get, emit_ui),
+                 *trip_tools(trip_cards, pending_trips, current_turn.get, emit_ui)]
     if with_react_tool or (with_react_tool is None and not tools_given):
         tools = [*tools, react_tool()]
     if with_tone_tool or (with_tone_tool is None and not tools_given):
         tools = [*tools, tone_tool(), proactive.ahead_tool(), briefing.tool(), *offers.tools(),
-                 *first_chat_settings(store, proactive, first_chat)]   # the owner's own settings: no card
+                 *first_chat_settings(store, proactive, first_chat, zone_follow.moved)]   # the owner's own settings: no card
     if not tools_given:
-        tools = [*tools, *follow_tools(follow_runner)]
+        tools = [*tools, *follow_tools(follow_runner, mail_plans)]
     scheduled_runs.declare(tools)   # which tools reach the owner / make a later action real (scheduled_runs.py)
     # tools on demand (agent/toolbox.py): the core set plus any tools the caller gave are always shown; the rest load with find_tools
     tool_core = frozenset(CORE_TOOLS | given_tool_names)
@@ -3970,13 +4252,18 @@ def create_app(
     open_steps: dict[str, str] = {}   # "chat" -> the step a stopped chat reply started and never got a result for (told to the next reply)
 
     async def prepare_talk(body: TalkIn, request: Request | None = None, *, owner: str | None = None, via: str = "", note: str = "",
-                           forwarded: bool = False) -> tuple[
+                           forwarded: bool = False, taps: bool = True, tapped_by: bool = False, hidden: bool = False,
+                           button: bool = False) -> tuple[
             str, str, TurnContext, Callable[[dict[str, Any] | None], None], Callable[[Turn], Turn]]:
         """What a reply to the user's message needs: the model, the conversation (built per model when the turn runs), and what
         saves the answer (and then looks whether the conversation should be compacted before the next turn).
         `owner`: whose browser tab it drives (a request's device when not given); `via`: the messenger the message came through
         (stored with it and with the reply: "telegram"); `note`: a line for the model only (never stored), channels.CHANNEL_NOTE;
-        `forwarded`: a messenger message the owner forwarded, someone else's words (its author is not `owner`, owner_messages.py)."""
+        `forwarded`: a messenger message the owner forwarded, someone else's words (its author is not `owner`, owner_messages.py).
+        `taps`: False for a caller that is not the owner's own chat (a package's button): its text never answers an offer.
+        `tapped_by`: the text is wording a package or Kelo wrote, sent by a tap (a Nest button): stored tapped, never the owner's words.
+        `hidden`: the text is an instruction the server wrote (the Nest share turn): its row has no author at all (owner_messages.py).
+        `button`: a messenger's tap button sent it (no answers entry rides a messenger message)."""
         browser_owner.set(owner or str(request.state.device_id or "owner"))   # each phone drives its own browser tab, however many are connected
         if body.call:   # a spoken message of an in-app call (calls.py): stored as the call's words; the model gets the spoken-reply rules
             via = via or "call"
@@ -3985,28 +4272,100 @@ def create_app(
                 note = f"{note}\n\n{kept}"
         provider, model = resolve_model(None, None)
         offer = activity.open_offer(last_user_id())   # a "Continue" button under the newest message (resume.py)
-        held_answer = await hold_asker.answer(last_user_id(), body.text)   # "hand back" / "keep" to the idle question (hold_asks.py), else None
+        held = hold_asker.match(last_user_id(), body.text)   # "hand back" / "keep" to the idle question (hold_asks.py), else None; applied once the message is stored
+        sent_as_tap = button or any(button_text(a.value) == button_text(body.text) for a in body.answers or [])   # sent as a button's answer
+        offer_match = offer_book.match(body.text, tapped=sent_as_tap, forwarded=forwarded, call=bool(body.call), taps=taps)   # read only
         tapped = offer if offer is not None and body.text.strip() == offer["label"].strip() else None
+        tap_owner = None   # a quick reply's label or a comparison card's sentence: the owner's own message it answered (0: none), else None
+        tap = None         # the same tap with what its question's run had read (asking_runs.py): the tapped turn carries it
+        if offer_match is None and taps and not forwarded and not body.call:
+            tap = tap_answers.answered(body.text, marker=sent_as_tap, button=button)
+            tap_owner = tap.owner_msg if tap is not None else None
         if body.ai_consent == "check" and (need := consents.required(store.profile(), settings.provider)):
             raise HTTPException(428, need)   # the app asks the owner first; nothing was stored or sent
         form_note = answers_note(body.answers)   # before anything is saved: a value that does not fit is refused (422)
         body.text = await secret_check(body.text, body.secrets)   # a pasted key or password stops here (409), before it is saved or sent
+        # What the request really sends must leave room for a reply, measured in full for every message (no shortcut): the system prompt, the
+        # turn's lines, the tool definitions, the answers' lines, this text and the history the compactor keeps (what it folds is not counted).
+        # Otherwise the text is refused now, told, never cut and never sent.
+        window = window_for(provider, model)
+        tail = [{"role": "user", "content": body.text + (f"\n\n{form_note}" if form_note else "")}]
+        sized = compactor.assemble(window, fixed_tokens(provider, model, store.profile()["timezone"], tail)).tokens
+        if sized + NEXT_TURN_MARGIN > window.context:
+            raise HTTPException(413, {"code": "message_too_long", "tokens": sized, "window": window.context,
+                                      "message": i18n.t("This message is too long for this model ({n} of {max} tokens).", n=sized, max=window.context - NEXT_TURN_MARGIN)})
         try:   # the files sent with it must be the user's uploads (422 before anything is stored)
             attached = chat_attachments.check([a.path for a in body.attachments or []])
         except AttachmentError as e:
             raise HTTPException(422, str(e)) from None
-        tapped_wording = tapped is not None or briefing.tapped_step(body.text)   # Kelo's own words sent by a tap (not the owner's)
-        author = author_for(tapped=tapped_wording, forwarded=forwarded)
+        tapped_wording = (tapped is not None or briefing.tapped_step(body.text) or offer_match is not None or tap_owner is not None
+                          or tapped_by)   # Kelo's own words (or a package's) sent by a tap: never the owner's
+        author = "" if hidden else author_for(tapped=tapped_wording, forwarded=forwarded)
         if body.call and body.amend:   # the owner went on talking before Kelo answered: their earlier words of this call go (calls.py)
             store.drop_unanswered_call_words(body.call)
-        user_id = store.add_message("user", body.text, via=via, author=author, call_id=body.call or "")
-        first_chat.note_owner_message()   # the first conversation is over by itself after its 30th message
+        settle = (lambda db: offer_book.settle_in(db, offer_match)) if offer_match is not None else None   # the offer's state, in the same write
+        # What was decided before the store (it consumed its inputs: the open offers and questions, the idle question, the first-chat count) is kept
+        # with the stored message, and a repeat of the same client id that has to start the turn builds it from that record only (talk_once.py)
+        def record(m: Any) -> str:
+            return json.dumps({"offer": [m.kind, m.item_id, m.message_id] if m is not None else None, "tapped": tapped,
+                               "tap": {"owner_msg": tap.owner_msg, "carried": tap.carried.as_dict()} if tap is not None else None,
+                               "tap_owner": tap_owner, "held": [held[0], held[2], hold_asker.last_what] if held is not None else None,
+                               "author": author,
+                               # the turn's own inputs: a repeat of this id builds its turn from them alone (api/chat.py stored_repeat)
+                               "timezone": body.timezone, "secrets": body.secrets, "auto_text": body.auto_text,
+                               "answers": [a.model_dump() for a in body.answers or []], "attachments": [a["path"] for a in attached]},
+                              default=str)
+        def keep_taken(**taken: str) -> None:
+            """What this attempt took after its write (the notes, the open chat step) goes into the message's record: a repeat that has to start
+            the turn has them, so a first attempt that failed does not lose them (talk_once.py)."""
+            if not body.client_message_id:
+                return
+            key = TalkOnce.key(body.client_message_id)
+            kept = store.once_state(key)
+            rec = json.loads(kept["note"] or "{}") if kept is not None else None
+            if isinstance(rec, dict):
+                store.set_once_note(key, json.dumps({**rec, **taken}, default=str))
+        resumed_start = False   # the stored message is being started by a repeat: no second count, nothing decided again
+        held_done: tuple[str, str] | None = None
+        taken_plan: dict[str, Any] = {}   # the record of a stored message this repeat starts (what the first attempt took and kept)
+        try:
+            user_id, settled = store.add_message_first("user", body.text, via=via, author=author, call_id=body.call or "", first=settle,
+                                                       once_key=TalkOnce.key(body.client_message_id) if body.client_message_id else "",
+                                                       note=record if body.client_message_id else None)
+        except OnceTaken as taken:   # the app sent this id before: when no turn was ever started for that stored message, it starts now
+            kept = store.once_state(TalkOnce.key(body.client_message_id or ""))
+            if kept is None or kept["started"] or not kept["note"]:
+                raise
+            plan = json.loads(kept["note"])
+            plan = {"offer": plan} if isinstance(plan, list) else plan   # a record written before this one held only the offer's outcome
+            user_id, settled, resumed_start = taken.message_id, None, True
+            taken_plan = plan
+            from .situation_offers import Match
+            offer_match = Match(*plan["offer"]) if plan.get("offer") else None
+            tapped = plan.get("tapped")
+            tap = Tap(int(plan["tap"]["owner_msg"]), Carried.from_dict(plan["tap"]["carried"])) if plan.get("tap") else None
+            tap_owner, author = plan.get("tap_owner"), str(plan.get("author") or "")
+            held = None
+            if plan.get("held"):   # the idle question's answer: applied now when the first attempt did not get to it, else only told
+                key, back, what = plan["held"]
+                hold_asker.last_what = what
+                if key in hold_asker.open:
+                    held = (key, hold_asker.open[key][1], bool(back))
+                else:
+                    held_done = ("back" if back else "keep", what)
+        if offer_match is not None and not resumed_start:
+            offer_match = settled
+        if not resumed_start:
+            first_chat.note_owner_message()   # the first conversation is over by itself after its 30th message
         shown = chat_attachments.attach(user_id, attached, body.auto_text) if attached else []
         if body.secrets == "allow" and await secret_guard.screen(body.text, packages.key_patterns(), judge=secret_judge, chat=True):   # (the judge's answers are cached)
             secret_guard.mark(store, user_id)   # sent as is after the warning: summaries and memory read it without the secret
         tz = valid_timezone(body.timezone)
         if tz:
-            store.set_profile(timezone=tz)
+            try:
+                zone_follow.moved(tz, notify=False)   # a chat message's zone, as always (now schedules with no zone of their own follow it too)
+            except Exception:  # noqa: BLE001 - a turn never fails over the zone: it stays as it was, the next message tries again
+                logging.getLogger("uvicorn.error").exception("could not move the owner's time zone")
         tz_name = tz or store.profile()["timezone"]
         text = body.text
         if body.text.strip().lower() in NEW_SESSION_WORDS:   # /new: the model starts a fresh conversation; the messages stay on screen
@@ -4014,20 +4373,41 @@ def create_app(
             text = NEW_SESSION_NOTE
         elif briefing.tapped_step(body.text):   # a next step from the briefing card, sent as is: the owner said yes
             text = f"{body.text}\n\n{STEP_NOTE}"
+        carried: dict[str, Any] = {}   # the cut-off turn's spec: a turn that was only allowed to talk is still only allowed to talk
         if tapped is not None:   # the user tapped Continue: the turn that was cut off goes on
+            carried = dict((activity.resume_row(int(tapped["task_id"])) or {}).get("spec") or {})
             use_offer(int(tapped["message_id"]))
             text = f"{body.text}\n\n{with_language(RESTART_NOTE if tapped['why'] == 'restart' else MODEL_NOTE, i18n.current())}"
         if note:   # the channel's line goes where the other notes go: the model reads it, the stored message does not
             text = f"{text}\n\n{note}"
         if form_note:
             text = f"{text}\n\n{form_note}"
-        if held_answer is not None:   # the owner's answer to Kelo's question about a held screen: the model's line only (never stored)
+        if held is not None:   # the owner's answer to Kelo's question about a held screen: the screen is released or kept now the message is stored
+            held_answer = await hold_asker.settle(held)   # (a refused message, 428 / 422 / 409, changes nothing); the model's line only (never stored)
             text = f"{text}\n\n{answer_note(held_answer, hold_asker.last_what)}"
-        if entry_note := entries.take_notes():   # a fill-in card the user closed after the reply that asked had ended
+        elif held_done is not None:   # a repeat: the first attempt applied it already, the model is still told
+            text = f"{text}\n\n{answer_note(held_done[0], held_done[1])}"
+        if offer_match is not None:   # the message is Kelo's offer's wording (its state changed in the write that stored it): a yes starts
+            text = f"{text}\n\n{NOTES[offer_match.kind]}"   # the request, every other outcome starts nothing (no tools). The model's line only (never stored)
+        # what the first attempt of this id took (notes, open step) is what a repeat uses; anything else is taken now and kept with the record
+        if "notes" in taken_plan:
+            entry_note = str(taken_plan["notes"] or "")
+        else:
+            entry_note = entries.take_notes()   # a fill-in card the user closed after the reply that asked had ended
+            keep_taken(notes=entry_note)
+        if entry_note:
             text = f"{text}\n\n{entry_note}"
-        if open_step := open_steps.pop("chat", None):   # the last reply was stopped before this step finished: the request is still open
+        if "open_step" in taken_plan:
+            open_step = str(taken_plan["open_step"] or "")
+        else:
+            open_step = open_steps.pop("chat", None) or ""   # the last reply was stopped before this step finished: the request is still open
+            keep_taken(open_step=open_step)
+        if open_step:
             text = f"{text}\n\n[Not from the user: your last reply was stopped before \"{open_step}\" finished; that request is still open.]"
         ctx = TurnContext(tz_name, [{"role": "user", "content": text}], user_id)
+        ctx.talk_only = (offer_match is not None and not offer_match.starts) or bool(carried.get("talk_only"))
+        if carried.get("talk_only") and offer_match is None:
+            ctx.tail[0]["content"] += f"\n\n{carried.get('note') or ''}"
         said = ReplyText()   # a line that only led into a tool step is not kept as the answer of a stopped reply (reply_text.py)
         saved = False
 
@@ -4054,9 +4434,24 @@ def create_app(
         def started(turn: Turn) -> Turn:
             old = activity.resume_row(int(tapped["task_id"])) if tapped is not None else None
             restarts = int(old.get("restarts") or 0) + (1 if tapped and tapped["why"] == "restart" else 0) if old else 0
-            keep_resume(turn, {"kind": "chat", "message_id": user_id}, restarts, old["id"] if old else None)
+            resume_spec: dict[str, Any] = {"kind": "chat", "message_id": user_id}
+            if ctx.talk_only:   # a no, an ended or unclear offer: the turn that goes on after a restart may only talk either (turn_resume.py)
+                resume_spec |= {"talk_only": True, "note": NOTES[offer_match.kind] if offer_match is not None else carried.get("note", "")}
+            if tapped is not None:   # the Continue button: the cut-off run (and every part it went on from), joined with the tap's own state
+                turn.carried = Carried.join(tap.carried if tap is not None else None, asking_runs.resumed(old))
+                resume_spec["carried"] = turn.carried.as_dict()
+            elif tap is not None:   # a tapped answer goes on with what its question's run had read (a typed one is the owner's own: unchanged)
+                turn.carried = tap.carried
+                resume_spec["carried"] = tap.carried.as_dict()
+            elif offer_match is not None and offer_match.starts:   # the yes of an offer made from outside sources (a situation offer): counts as read
+                turn.carried = Carried((), True, False, True)
+            keep_resume(turn, resume_spec, restarts, old["id"] if old else None)
             turn.reaction_msg = user_id
             turn.owner_message = user_id if author == OWNER else 0   # the owner's own message this turn answers (memory: remember)
+            turn.owner_tap = author == TAPPED   # his tap on Kelo's or a package's wording: a run he asked for (outside_rule.asked_by_owner)
+            if tap_owner:   # a tapped answer goes on with the words of the owner's own message the question answered, never the button's
+                turn.owner_message = tap_owner
+                turn.request = (owner_messages.text(tap_owner) or "")[:2000]
             turn.call_id = body.call or ""   # a call's reply: its promise round is spoken in the call (turn_engine.promise_round)
             turn.owner_words = body.text if body.call else ""   # the spoken words alone, for the promise check
             turn.picked = {*(str(x) for x in body.picked or []), *(f"uploads/{a['name']}" for a in attached), *(a['name'] for a in attached)}   # the owner's picks and attachments: this turn's items to use
@@ -4068,10 +4463,11 @@ def create_app(
         return provider, model, ctx, observe, started
 
     def answer_approval(approval_id: str, approve: bool, remember: str | None = None, edited: dict[str, Any] | None = None,
-                        via: str = "app") -> dict[str, Any] | None:
+                        via: str = "app", signed_with: int = 0) -> dict[str, Any] | None:
         """Answers a pending approval card (POST /api/approvals/{id}, and the Telegram buttons). None when it is not waiting any more.
         `edited`: the owner's fixed message ({field: text}, approval_edit.py), taken only with an allow; a refused edit raises
-        approval_edit.EditRefused and the card stays open. `via`: app, notification or messenger (the history says who answered)."""
+        approval_edit.EditRefused and the card stays open. `via`: app, notification or messenger (the history says who answered).
+        `signed_with`: the signature version the server accepted for a payment (1 or 2; 0 = not signed), kept in the approval log."""
         fut = broker.pending.get(approval_id)
         if fut is None or fut.done():
             return None
@@ -4101,7 +4497,7 @@ def create_app(
         if change is not None:   # the arguments are replaced before the waiting step goes on; the log keeps both versions
             did = approval_edit.apply(meta, *change)
             activity.note_edit(approval_id, did["field"], approval_edit.logged(did["before"]), approval_edit.logged(did["after"]))
-        activity.answer_approval(approval_id, decision, via)   # recorded before the waiting step goes on
+        activity.answer_approval(approval_id, decision, via, signed_with)   # recorded before the waiting step goes on
         broker.resolve(approval_id, approve)
         return {"ok": True, "decision": decision, "remembered": rule is not None, "rule": rule, **({"edited": True} if change is not None else {})}
 
@@ -4131,6 +4527,7 @@ def create_app(
                ended_tabs=ended_tabs, goal_book=goal_book, handover_seen=handover_seen, journal_model=journal_model,
                owner_tasks=owner_tasks, pending_approvals=pending_approvals, pending_links=pending_links,
                pending_replies=pending_replies, pending_comparisons=pending_comparisons, comparisons=comparisons,
+               pending_trips=pending_trips, trip_cards=trip_cards,
                resolved_checks=resolved_checks, running_turns=running_turns, session=session,
                state_root=state_root, tab_failed=tab_failed, thumbs=thumbs, tool_scopes=tool_scopes, window_for=window_for,
                workers=workers, goal_queued=goal_queued, goal_task_ids=goal_task_ids, scheduler=scheduler, schedules=schedules,
@@ -4177,7 +4574,7 @@ def create_app(
                goals_of_turn=goals_of_turn, grant_done_note=grant_done_note, handover_seen=handover_seen, key_args=key_args,
                learn_window=learn_window, meta_json=meta_json, orders=orders, owner_tasks=owner_tasks,
                pending_approvals=pending_approvals, pending_replies=pending_replies,
-               pending_comparisons=pending_comparisons, comparisons=comparisons, persona=persona,
+               pending_comparisons=pending_comparisons, comparisons=comparisons, pending_trips=pending_trips, trip_cards=trip_cards, persona=persona,
                pin_deliveries=pin_deliveries, provider_key=provider_key, provider_identity=provider_identity, reactions=reactions, resolved_checks=resolved_checks,
                retire_tab=retire_tab, schedule_grants=schedule_grants, scope_of=scope_of, session=session, settings=settings,
                stopping=stopping, storage_watch=storage_watch, store=store, stream_fn=stream_fn, sweep=sweep,

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The trip card under a message (server trip_card.py; TripCardView, TripCardRules): one word, line or plural per key. -->
+<resources>
+    <plurals name="trip_card_next_day">
+        <item quantity="one">+%1$d दिन</item>
+        <item quantity="other">+%1$d दिन</item>
+    </plurals>
+    <string name="trip_card_duration">%1$d घं %2$d मि</string>
+    <string name="trip_card_reference">बुकिंग %1$s</string>
+    <string name="trip_card_zone_unknown">समय क्षेत्र ज्ञात नहीं</string>
+    <string name="trip_card_status_scheduled">निर्धारित</string>
+    <string name="trip_card_status_delayed">देरी से</string>
+    <string name="trip_card_status_departed">रवाना हुई</string>
+    <string name="trip_card_status_landed">उतरी</string>
+    <string name="trip_card_status_cancelled">रद्द</string>
+    <string name="trip_card_status_diverted">मार्ग बदला</string>
+    <string name="trip_card_gate">गेट %1$s</string>
+    <string name="trip_card_terminal">टर्मिनल %1$s</string>
+    <string name="trip_card_expected">अनुमानित %1$s</string>
+    <string name="trip_card_departed_at">%1$s पर रवाना</string>
+    <string name="trip_card_checked_page">स्थिति पेज %1$s, जाँच %2$s</string>
+    <string name="trip_card_checked">स्थिति जाँची गई %1$s</string>
+    <string name="trip_card_from_mail">%1$s के एक मेल से, %2$s</string>
+    <string name="trip_card_unconfirmed">एक मेल इस यात्रा के बारे में कुछ और कहता है; यह पुष्ट नहीं है</string>
+    <string name="trip_card_kind_flight">उड़ान</string>
+    <string name="trip_card_kind_trip">यात्रा</string>
+    <string name="trip_card_kind_stay">ठहराव</string>
+    <string name="trip_card_kind_train">ट्रेन</string>
+    <string name="trip_card_kind_parcel">पार्सल</string>
+    <string name="trip_card_kind_other">बुकिंग</string>
+</resources>

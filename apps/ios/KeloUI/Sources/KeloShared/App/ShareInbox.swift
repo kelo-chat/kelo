@@ -6,7 +6,6 @@ import Foundation
 public enum ShareInbox {
     public static let appGroup = "group.chat.kelo.app"
     public static let folderName = "ShareInbox"
-    public static let maxText = 20_000
 
     public struct Item: Equatable, Sendable {
         public var text: String
@@ -25,7 +24,7 @@ public enum ShareInbox {
         guard let data = try? Data(contentsOf: index),
               let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         try? FileManager.default.removeItem(at: index)
-        let text = String(((o["text"] as? String) ?? "").prefix(maxText))
+        let text = (o["text"] as? String) ?? ""
         var moved: URL?
         if let name = o["file"] as? String, !name.isEmpty, !name.contains("/") {
             let src = dir.appendingPathComponent(name)

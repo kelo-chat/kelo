@@ -314,7 +314,7 @@ fun ModelPicker(
                 }
             }
             if (custom || !showSelect) {
-                KeloTextField(value.model, { onChange(ModelChoice(value.provider, it)) }, string(Res.string.model_picker_custom_placeholder), maxLength = 200)
+                KeloTextField(value.model, { onChange(ModelChoice(value.provider, it)) }, string(Res.string.model_picker_custom_placeholder))
             }
             l?.error?.let { MutedText(it, small = true) }
             if (l?.stale == true) MutedText(string(Res.string.model_list_stale), small = true)

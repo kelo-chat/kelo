@@ -9,7 +9,9 @@ import chat.kelo.app.core.Session
 import chat.kelo.app.core.Sessions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -50,6 +52,11 @@ class AgentViewModelTest {
     /** When set, the fake server holds every archive DELETE until it is released */
     @Volatile private var deleteGate: java.util.concurrent.CountDownLatch? = null
 
+    /** When set, GET /api/schedules and DELETE /api/schedules/3 wait here (after saying they arrived) until the test lets them go */
+    @Volatile private var listHold: java.util.concurrent.CountDownLatch? = null
+    @Volatile private var listArrived = java.util.concurrent.CountDownLatch(1)
+    @Volatile private var swipeHold: java.util.concurrent.CountDownLatch? = null
+
     /** The fake server's 보관한 예약 */
     private val archived = java.util.concurrent.CopyOnWriteArrayList(listOf(
         """{"id":7,"name":"로또","prompt":"p","kind":"cron","cron":"0 12 * * 1","enabled":false}""",
@@ -81,7 +88,8 @@ class AgentViewModelTest {
                         archived.removeAll { it.contains("\"id\":$id,") }
                         MockResponse().setBody("""{"ok":true}""")
                     }
-                    path == "/api/schedules" && request.method == "GET" -> MockResponse().setBody("""{"items":[$schedule],"timezone":"Asia/Seoul"}""")
+                    path == "/api/schedules" && request.method == "GET" -> { listHold?.let { listArrived.countDown(); it.await() }; MockResponse().setBody("""{"items":[$schedule],"timezone":"Asia/Seoul"}""") }
+                    path == "/api/schedules/3" && request.method == "DELETE" -> { swipeHold?.await(); MockResponse().setBody("""{"ok":true}""") }
                     path.startsWith("/api/schedules") -> MockResponse().setBody(schedule)
                     path == "/api/approvals/pending" -> MockResponse().setBody("""{"items":[{"type":"approval_request","approval_id":"a1","name":"browser_click","site":"x.example","can_remember":true}]}""")
                     path == "/api/approvals/rules" -> MockResponse().setBody("""{"items":[{"id":5,"kind":"login","site":"x.example","uses":2}]}""")
@@ -177,6 +185,30 @@ class AgentViewModelTest {
         until("shown again") { vm.archive.value.data?.items?.size == 2 }
         Thread.sleep(200)
         assertTrue(synchronized(requests) { requests.none { it.first.method == "DELETE" } })
+    }
+
+    /**
+     * A list asked for before the owner swiped a schedule away, answered after the swipe: its old answer (the schedule still in it)
+     * must not bring the schedule back. The latches hold the list answer and the delete; nothing sleeps or times out.
+     */
+    @Test fun aSwipedScheduleStaysGoneWhenAListAskedForBeforeTheSwipeAnswersAfterIt() {
+        val vm = vm()
+        vm.loadSchedules()
+        runBlocking { vm.schedules.first { it.data != null } }
+        val list = java.util.concurrent.CountDownLatch(1).also { listHold = it }
+        val delete = java.util.concurrent.CountDownLatch(1).also { swipeHold = it }
+        try {
+            vm.loadSchedules()   // the server's answer is held: it still has the schedule
+            listArrived.await()
+            vm.archiveSchedule(3)   // gone at once; its delete is held too
+            assertEquals(emptyList<Long>(), vm.schedules.value.data?.items?.map { it.id })
+            list.countDown()
+            runBlocking { vm.schedules.first { !it.loading } }
+            assertEquals("the old answer did not bring it back", emptyList<Long>(), vm.schedules.value.data?.items?.map { it.id })
+        } finally {
+            list.countDown()
+            delete.countDown()
+        }
     }
 
     private fun archiveGets() = synchronized(requests) { requests.count { it.first.method == "GET" && it.first.path == "/api/schedules/archive" } }

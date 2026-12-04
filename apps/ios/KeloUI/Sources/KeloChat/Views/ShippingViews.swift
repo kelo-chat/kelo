@@ -21,7 +21,7 @@ struct ShippingFormCard: View {
         self.model = model
         _editor = State(initialValue: AddressEditor(draft: .prefilled(country: item.form.country, item.form.prefill)))
         _save = State(initialValue: item.form.save)
-        _label = State(initialValue: String(item.form.label.prefix(AddressRules.maxLabel)))
+        _label = State(initialValue: item.form.label)
     }
 
     var body: some View {
@@ -68,11 +68,11 @@ struct ShippingFormCard: View {
                 if !item.form.site.isEmpty {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         KeloIconView(.globe, size: 14, tint: c.muted)
-                        Text(TokenText.fit(item.form.site)).font(KeloFont.small).foregroundStyle(c.muted).lineLimit(2)
+                        ApprovalValueText(TokenText.fit(item.form.site)).font(KeloFont.small).foregroundStyle(c.muted)
                     }
                 }
                 if !item.form.what.isEmpty {
-                    Text(item.form.what).font(KeloFont.body).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
+                    ApprovalValueText(item.form.what).font(KeloFont.body).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
                 }
             }
             .accessibilityElement(children: .combine)
@@ -82,7 +82,7 @@ struct ShippingFormCard: View {
             saveRow
             if save {
                 AddressRow(editor.form?.labels.nickname.nonEmptyText ?? L(R.string.shipping_nickname)) {
-                    KeloTextField(L(R.string.shipping_nickname_hint), text: $label, maxLength: AddressRules.maxLabel)
+                    KeloTextField(L(R.string.shipping_nickname_hint), text: $label)
                         .accessibilityIdentifier("kelo.shipping.nickname")
                 }
             }

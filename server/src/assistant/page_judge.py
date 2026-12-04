@@ -20,7 +20,6 @@ import re
 from typing import Any
 
 MAX_CACHE = 300
-MAX_TEXT = 2400
 STEP_KINDS = ("none", "app", "otp", "passkey")
 VERIFY_KINDS = ("none", "code", "approve")
 FIELD_KINDS = {
@@ -117,7 +116,7 @@ class PageJudge:
         if key in self._cache:
             return self._cache[key]
         try:
-            got = parse(await self.ask(system, json.dumps(payload, ensure_ascii=False)[:9000]))
+            got = parse(await self.ask(system, json.dumps(payload, ensure_ascii=False)))
         except Exception:  # noqa: BLE001 - unavailable: the caller takes the safer side
             got = None
         if got is not None:
@@ -128,17 +127,17 @@ class PageJudge:
 
     async def payment_step(self, read: dict[str, Any]) -> dict[str, Any] | None:
         """`read`: text (page text), codes (marked short codes: strings), controls (marked clickable texts), lines (numbered text lines)."""
-        text = str(read.get("text") or "")[:MAX_TEXT]
+        text = str(read.get("text") or "")
         codes = [str(c)[:20] for c in (read.get("codes") or [])][:6]
         controls = [str(c)[:60] for c in (read.get("controls") or [])][:16]
-        lines = [str(c)[:200] for c in (read.get("lines") or [])][:40]
+        lines = [str(c) for c in (read.get("lines") or [])]
         payload = {"text": text, "codes": codes, "controls": controls, "lines": lines}
         return await self._once(_key("step", shape(text), codes, controls), STEP_SYSTEM, payload,
                                 lambda raw: parse_step(raw, len(codes), len(controls), len(lines)))
 
     async def verification(self, probe: dict[str, Any]) -> str | None:
         """"none" | "code" | "approve" for a short page, or None when the judge cannot tell."""
-        text = str(probe.get("text") or "")[:MAX_TEXT]
+        text = str(probe.get("text") or "")
         payload = {"title": str(probe.get("title") or "")[:160], "text": text, "inputs": int(probe.get("inputs") or 0),
                    "short_inputs": int(probe.get("short_inputs") or 0)}
 

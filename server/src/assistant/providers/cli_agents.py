@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from .cli_manage import claude_env, extend_agy_native_tools, wrap_agy_child_env
-from .types import CONVERSATION_SUMMARY_HEAD, ChatRequest, Done, Event, ProviderError, TextDelta, Thinking, ToolCall, Usage, late_notes_as_user
+from .types import CONVERSATION_SUMMARY_HEAD, CUT_SHORT, ChatRequest, Done, Event, ProviderError, Reasoning, TextDelta, Thinking, ToolCall, Usage, late_notes_as_user
 
 CLAUDE = "claude-subscription-directsdk-experimental"
 AGY = "antigravity-oauth"
@@ -261,6 +261,7 @@ async def stream(provider: str, req: ChatRequest) -> AsyncIterator[Event]:
     finish: str | None = None
     usage = Usage()
     thinking = False
+    why: list[str] = []   # the reasoning text of the run in progress (a private record)
     said: list[str] = []
     ok = False
     try:
@@ -278,18 +279,27 @@ async def stream(provider: str, req: ChatRequest) -> AsyncIterator[Event]:
                 prompt = _g(u, "prompt_tokens", 0) or 0
                 if lease is not None:   # agy reports input WITHOUT the cached part (measured 2026-11-13): count the whole prompt, as for the API
                     prompt += cached
+                reasoning = _g(_g(u, "completion_tokens_details"), "reasoning_tokens", 0) or 0   # of the completion tokens (types.py:34)
                 usage = Usage(prompt, _g(u, "completion_tokens", 0) or 0, cached, _g(u, "cache_creation_input_tokens", 0) or 0,
-                              session=session_note(lease))
+                              reasoning_tokens=int(reasoning), session=session_note(lease))
             for ch in _g(item, "choices", None) or []:
                 d = _g(ch, "delta")
-                if _g(d, "reasoning_content") and not thinking:
+                if (why_text := _g(d, "reasoning_content")) and not thinking:
                     thinking = True
                     yield Thinking()
+                if why_text and isinstance(why_text, str):
+                    why.append(why_text)   # the run's reasoning text: a private record, yielded whole when the run ends
                 if text := _g(d, "content"):
                     thinking = False
+                    if why:
+                        yield Reasoning("".join(why))
+                        why.clear()
                     said.append(text)
                     yield TextDelta(text)
                 for tc in _g(d, "tool_calls", None) or []:
+                    if why:
+                        yield Reasoning("".join(why))
+                        why.clear()
                     idx = _g(tc, "index", 0) or 0
                     key = current.get(idx, idx)
                     named = _g(_g(tc, "function"), "name") or ""
@@ -325,8 +335,16 @@ async def stream(provider: str, req: ChatRequest) -> AsyncIterator[Event]:
         # await here (the web server's cancel scope), which before skipped the release and left the session busy for good.
         await asyncio.shield(loop.run_in_executor(None, settle))
 
+    if why:
+        yield Reasoning("".join(why))
     yield usage
-    out = [ToolCall(c["id"] or f"call_{i + 1}", c["name"], c["arguments"] or "{}") for i, c in sorted(calls.items())]
+    cut_at = max(calls) if finish in CUT_SHORT and calls else None   # a reply that stopped at the output limit: the last call it wrote was still open
+    out = [ToolCall(c["id"] or f"call_{i + 1}", c["name"], c["arguments"] or "{}", i == cut_at) for i, c in sorted(calls.items())]
     for c in out:
         yield c
-    yield Done("tool_calls" if out else "length" if finish == "length" else "stop")  # type: ignore[arg-type]
+    if finish is None and not out:   # the vendor's stream ended with no finish chunk and no call (a call without one is agy's closed native step)
+        if not said:
+            raise ProviderError(f"{provider}: the reply ended before anything arrived")
+        yield Done("dropped")
+        return
+    yield Done("length" if finish == "length" else "tool_calls" if out else "stop")  # type: ignore[arg-type]

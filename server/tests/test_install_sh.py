@@ -573,3 +573,89 @@ def test_install_ps1_has_the_same_options():
                    "was not found", "To go back anyway add -AllowDowngrade", "These files are Kelo"):
         assert needle in ps1, needle
     assert ps1.index("Test-Version\n") < ps1.index("Fetch-Kelo\n  Set-Location")           # checked before any file is fetched
+
+
+def test_install_sh_preserves_host_locale_env(fake_env, releases):
+    env = _fresh(fake_env, releases["base"])
+    env["KELO_HOST_TZ"] = "Europe/Rome"
+    env["KELO_HOST_LANG"] = "it-IT"
+    # Replace uv stub to also dump KELO_HOST_TZ/KELO_HOST_LANG
+    (fake_env["bin_dir"] / "uv").write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then echo "uv 0.5.0"; exit 0; fi\n'
+        'if [ "$1" = "run" ]; then\n'
+        f'  echo "HOST_ENV=$KELO_HOST_TZ/$KELO_HOST_LANG $*" >> "{fake_env["log_file"]}"\n'
+        "  exit 0\n"
+        "fi\n"
+        "exit 0\n"
+    )
+    (fake_env["bin_dir"] / "uv").chmod(0o755)
+    res = _run(fake_env, ["--yes", "--no-start", "--version", "0.10.2"], env)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "HOST_ENV=Europe/Rome/it-IT" in fake_env["log_file"].read_text()
+
+
+def _uv_runs_this_checkout(fake_env):
+    """uv stand-in for the setup step only: `uv run ... assistant ARGS` runs this checkout's real assistant package (same Python as
+    the tests) in the current folder, which is KELO_HOME; every other uv call is logged as before."""
+    import sys
+
+    src = _repo_root() / "server" / "src"
+    (fake_env["bin_dir"] / "uv").write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then echo "uv 0.5.0"; exit 0; fi\n'
+        'if [ "$1" = "sync" ]; then exit 0; fi\n'
+        'if [ "$1" = "run" ]; then\n'
+        "  shift\n"
+        "  while [ $# -gt 0 ]; do\n"
+        '    case "$1" in\n'
+        "      --*) shift ;;\n"
+        "      *) break ;;\n"
+        "    esac\n"
+        "  done\n"
+        '  if [ "$1" = "assistant" ]; then\n'
+        "    shift\n"
+        f'    exec env PYTHONPATH="{src}" "{sys.executable}" -m assistant.cli "$@"\n'
+        "  fi\n"
+        "  exit 0\n"
+        "fi\n"
+        "exit 0\n"
+    )
+    (fake_env["bin_dir"] / "uv").chmod(0o755)
+
+
+def test_install_sh_fresh_install_writes_the_host_browser_defaults_and_says_so(fake_env, releases):
+    env = _fresh(fake_env, releases["base"])
+    env["KELO_HOST_TZ"] = "Europe/Rome"
+    env["KELO_HOST_LANG"] = "it-IT"
+    _uv_runs_this_checkout(fake_env)
+    res = _run(fake_env, ["--yes", "--no-start", "--version", "0.10.2"], env)
+    assert res.returncode == 0, res.stdout + res.stderr
+    text = (fake_env["kelo_home"] / ".env").read_text()
+    assert "BROWSER_LANG=it-IT\n" in text and "BROWSER_TZ=Europe/Rome\n" in text
+    shown = [l for l in res.stdout.splitlines() if "Browser language and time zone" in l]
+    assert len(shown) == 1 and "BROWSER_LANG=it-IT, BROWSER_TZ=Europe/Rome" in shown[0], res.stdout
+
+
+def test_install_sh_existing_install_without_the_keys_is_not_changed_and_says_how(fake_env, releases):
+    env = {**fake_env["env"], "KELO_RELEASES_BASE": releases["base"], "KELO_HOST_TZ": "Europe/Rome", "KELO_HOST_LANG": "it-IT"}
+    before = (fake_env["kelo_home"] / ".env").read_text()
+    assert "BROWSER_" not in before
+    _uv_runs_this_checkout(fake_env)
+    res = _run(fake_env, ["--yes", "--no-start", "--version", "0.10.2"], env)
+    assert res.returncode == 0, res.stdout + res.stderr
+    text = (fake_env["kelo_home"] / ".env").read_text()
+    assert "BROWSER_LANG=" not in text and "BROWSER_TZ=" not in text
+    shown = [l for l in res.stdout.splitlines() if "Browser language and time zone" in l]
+    assert len(shown) == 1 and "BROWSER_LANG" in shown[0] and "BROWSER_TZ" in shown[0] and ".env" in shown[0], res.stdout
+
+
+def test_install_sh_existing_install_with_the_keys_is_untouched(fake_env, releases):
+    (fake_env["kelo_home"] / ".env").write_text("ASSISTANT_TOKEN=fake-token\nBROWSER_LANG=ja-JP\nBROWSER_TZ=Asia/Tokyo\n")
+    env = {**fake_env["env"], "KELO_RELEASES_BASE": releases["base"], "KELO_HOST_TZ": "Europe/Rome", "KELO_HOST_LANG": "it-IT"}
+    _uv_runs_this_checkout(fake_env)
+    res = _run(fake_env, ["--yes", "--no-start", "--version", "0.10.2"], env)
+    assert res.returncode == 0, res.stdout + res.stderr
+    text = (fake_env["kelo_home"] / ".env").read_text()
+    assert "BROWSER_LANG=ja-JP\n" in text and "BROWSER_TZ=Asia/Tokyo\n" in text
+    assert "Browser language and time zone" not in res.stdout

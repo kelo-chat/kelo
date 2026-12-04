@@ -41,6 +41,9 @@ interface AppServices {
     /** A reply started outside the chat (an offer card on the Work page): the chat follows it, then sets this back to null. */
     val chatFollowTurn: MutableStateFlow<String?>
 
+    /** The chat was opened from a notification or a card (the shell emits it): the chat then calls [chat.kelo.app.chat.ChatViewModel.resumed] */
+    val chatReturns: kotlinx.coroutines.flow.MutableSharedFlow<Unit>
+
     // ---- what the My and wallet pages need from the device (one implementation per app; see chat.kelo.app.platform)
 
     /** The agent's picture. */

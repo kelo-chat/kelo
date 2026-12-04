@@ -481,7 +481,7 @@ async def run_identity_check(
     *,
     key: str = "task:identity-check",
     browser: str = "work",
-    profile_tz: str = "Asia/Seoul",
+    profile_tz: str = "",
 ) -> dict[str, Any]:
     """Run the live identity check of the browser's desktop view (its one view)."""
     token = browser_owner.set(key)
@@ -557,6 +557,7 @@ async def main() -> int:
     parser.add_argument("--cdp-port", type=int, default=None, help="CDP port")
     parser.add_argument("--work-host", default=None, help="Work browser CDP host")
     parser.add_argument("--work-port", type=int, default=None, help="Work browser CDP port")
+    parser.add_argument("--timezone", default="", help="the zone every tab should report; empty: only check that all contexts agree")
     args = parser.parse_args()
 
     # Determine CDP hosts / ports
@@ -572,7 +573,7 @@ async def main() -> int:
 
     key = "task:identity-check" if args.browser == "work" else "identity-check"
     try:
-        res = await run_identity_check(session, key=key, browser=args.browser)
+        res = await run_identity_check(session, key=key, browser=args.browser, profile_tz=args.timezone)
         if args.json:
             print(json.dumps(res, indent=2, ensure_ascii=False))
             return 0 if res["all_passed"] else 1

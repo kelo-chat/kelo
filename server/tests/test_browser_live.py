@@ -815,3 +815,22 @@ async def test_the_holder_switches_and_closes_tabs_of_the_held_window_and_nobody
         assert second.is_closed()
         assert (await c.post("/api/browser/sessions/owner/tabs/t1", json={"action": "close"})).status_code == 409
         assert [t.id for t in sess._windows["owner"].tabs] == ["t1"]
+
+
+async def test_live_socket_with_a_valid_ticket_opens_while_blocked_and_a_wrong_one_is_4429(tmp_path, monkeypatch):
+    """A client blocked for failures still opens the live view with a fresh valid ticket; only a wrong ticket meets the 4429."""
+    monkeypatch.setattr("assistant.api.auth.AUTH_FAIL_LIMIT", 3)
+    sess, cdps = make_session()
+    app = create_app(app_settings(tmp_path), tools=[], stream_fn=calling(), browser=sess)
+    async with Running(app) as srv, httpx.AsyncClient(base_url=srv.url) as c:
+        ticket = (await c.post("/api/browser/sessions/owner/live-ticket", headers=AUTH)).json()["ticket"]
+        for _ in range(3):
+            assert (await c.get("/api/goals", headers={"Authorization": "Bearer nope"})).status_code == 401      # the client is now blocked
+        async with websockets.connect(ws_url(srv, f"/api/browser/sessions/owner/live?ticket={ticket}")) as ws:
+            st = json.loads(await asyncio.wait_for(ws.recv(), 2))
+            assert st["type"] == "status"                                                                         # opened: not 4429
+        async with websockets.connect(ws_url(srv, "/api/browser/sessions/owner/live?ticket=wrong")) as ws:
+            with pytest.raises(websockets.exceptions.ConnectionClosed) as closed:
+                while True:
+                    await asyncio.wait_for(ws.recv(), 2)
+            assert closed.value.rcvd.code == 4429

@@ -366,9 +366,20 @@ async def test_an_updater_that_restarts_itself_keeps_the_last_state_and_never_sa
         assert NOT_HERE not in json.dumps((await c.get("/api/providers")).json())
 
 
-async def test_a_silent_updater_costs_one_bounded_wait_per_read(tmp_path):
-    """Point 2: the read in flight is waited for once (COLD_WAIT); every later request during it answers at once."""
+async def test_a_silent_updater_costs_one_bounded_wait_per_read(tmp_path, monkeypatch):
+    """Point 2: the read in flight is waited for once (COLD_WAIT); every later request during it answers at once.
+    The waits are counted, not timed: each wait_for of the updater read is recorded with its bound and cut to a few
+    milliseconds, so the test does not depend on how busy the machine is."""
+    import types
+
+    from assistant import cli_downloads
     from assistant.providers.cli_status_cache import COLD_WAIT
+    waits: list[float] = []
+
+    async def counted(aw, timeout=None):
+        waits.append(timeout)
+        return await asyncio.wait_for(aw, 0.05)
+    monkeypatch.setattr(cli_downloads, "asyncio", types.SimpleNamespace(**{**vars(asyncio), "wait_for": counted}))
     answered = asyncio.Event()
 
     async def silent(request):
@@ -378,14 +389,11 @@ async def test_a_silent_updater_costs_one_bounded_wait_per_read(tmp_path):
                      tools=[], stream_fn=scripted(), updater_transport=httpx.MockTransport(silent))
     async with Running(app) as srv, httpx.AsyncClient(base_url=srv.url, headers=AUTH, timeout=60) as c:
         try:
-            t0 = time.monotonic()
             await c.get("/api/providers")
-            first = time.monotonic() - t0
-            t0 = time.monotonic()
+            first = list(waits)
+            assert first and set(first) == {COLD_WAIT}                  # waited, every wait bounded by COLD_WAIT
             await c.get("/api/providers")
-            second = time.monotonic() - t0
-            assert COLD_WAIT * 0.9 <= first < COLD_WAIT + 0.6          # one wait for both rows, not one per row
-            assert second < 0.5                                         # the same read: no second wait
+            assert waits == first                                       # the same read: no second wait
         finally:
             answered.set()
 
@@ -633,7 +641,7 @@ def _ends_in(make):
     """Claude's stream: it ends in the error `make()` raises (the CLI's own, or one the runner relays)."""
     async def fn(provider, request, **kw):
         raise make()
-        yield   # noqa: unreachable - an async generator
+        yield   # an async generator (unreachable)
     return fn
 
 

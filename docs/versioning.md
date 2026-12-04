@@ -77,7 +77,7 @@ settings), and compiles in `min_server`.
 - **iPhone**: `CFBundleShortVersionString` = `version` and `CFBundleVersion` = the store's rising build number. If App Store
   Connect refuses a version lower than the published `1.0.0`, the short version stays `1.0.0` in the store and the app shows
   `version` from `version.json` in its About screen; the header below still says `0.9.0`.
-- **Desktop (Windows, macOS)**: installers keep their own rising package number `1.0.8`, `1.0.9`, ... (1.0.7 is published; MSI
+- **Desktop (Windows, macOS)**: installers keep their own rising package number (`1.0.17` with release 0.11.0; each desktop release raises it; MSI
   and macOS need major >= 1, and an upgrade needs a higher number). The app shows `version` (`0.9.0`) and sends it in the header;
   `/download/latest.json` keeps the package number for updates.
 

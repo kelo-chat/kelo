@@ -39,13 +39,12 @@ class DevicePrefs(context: Context) {
         get() = p.getStringSet("notif.excluded", emptySet()).orEmpty().toSet()
         set(v) = p.edit().putStringSet("notif.excluded", v).apply()
 
-    /** Apps that posted a notification lately (package to label), so the user can leave one out. At most 60, newest kept. */
+    /** Apps that posted a notification lately (package to label), so the user can leave one out. Newest kept. */
     fun seenApps(): List<Pair<String, String>> =
         p.getString("notif.seen", "").orEmpty().lines().mapNotNull { l -> l.split('\t').takeIf { it.size == 2 }?.let { it[0] to it[1] } }
 
     fun noteSeen(pkg: String, label: String) {
-        val now = seenApps().filter { it.first != pkg }
-        val next = (listOf(pkg to label.replace('\t', ' ').replace('\n', ' ')) + now).take(60)
+        val next = DeviceRules.addSeenApp(seenApps(), pkg, label)
         p.edit().putString("notif.seen", next.joinToString("\n") { "${it.first}\t${it.second}" }).apply()
     }
 

@@ -25,12 +25,12 @@ public struct ComparisonCardView: View {
     public var body: some View {
         CardBox {
             if !card.title.isEmpty {
-                Text(card.title)
+                ApprovalValueText(card.title)
                     .font(KeloFont.titleMedium.weight(.bold))
                     .foregroundStyle(c.ink)
             }
             if !card.basis.isEmpty {
-                Text(card.basis)
+                ApprovalValueText(card.basis)
                     .font(KeloFont.small)
                     .foregroundStyle(c.muted)
             }
@@ -38,7 +38,7 @@ public struct ComparisonCardView: View {
             table
 
             if !card.note.isEmpty {
-                Text(card.note)
+                ApprovalValueText(card.note)
                     .font(KeloFont.small)
                     .foregroundStyle(c.muted)
             }
@@ -56,10 +56,10 @@ public struct ComparisonCardView: View {
             VStack(alignment: .leading, spacing: 0) {
                 Color.clear.frame(height: Self.headerH)
                 ForEach(Array(card.rows.enumerated()), id: \.offset) { _, row in
-                    Text(row)
+                    ApprovalValueText(row)
                         .font(KeloFont.small)
                         .foregroundStyle(c.muted)
-                        .lineLimit(2)
+                        
                         .padding(.vertical, 4)
                         .frame(maxWidth: .infinity, minHeight: Self.cellH, maxHeight: Self.cellH, alignment: .leading)
                 }
@@ -99,7 +99,7 @@ public struct ComparisonCardView: View {
                         .padding(.vertical, 2)
                         .background(RoundedRectangle(cornerRadius: 4).fill(c.accent.opacity(0.12)))
                 }
-                Text(opt.name)
+                ApprovalValueText(opt.name)
                     .font(KeloFont.body.weight(.bold))
                     .foregroundStyle(c.ink)
                     .lineLimit(opt.recommended ? 1 : 2)
@@ -107,10 +107,10 @@ public struct ComparisonCardView: View {
             .frame(maxWidth: .infinity, minHeight: Self.headerH, maxHeight: Self.headerH, alignment: .bottomLeading)
 
             ForEach(Array(card.rows.indices), id: \.self) { r in
-                Text(r < opt.values.count ? opt.values[r] : "")
+                ApprovalValueText(r < opt.values.count ? opt.values[r] : "")
                     .font(KeloFont.body)
                     .foregroundStyle(c.ink)
-                    .lineLimit(2)
+                    
                     .padding(.vertical, 4)
                     .frame(maxWidth: .infinity, minHeight: Self.cellH, maxHeight: Self.cellH, alignment: .leading)
             }

@@ -216,7 +216,7 @@ frames.PAGES[SENT] = ("<button id=send onclick=\"document.getElementById('ok-box
 class _StepJudge:
     """A test judge: the words "apply" make a control an application; nothing else commits (test data, not product code)."""
 
-    async def web(self, info):
+    async def web(self, info, **kw):
         return StepVerdict(False, False, False, False, False, applies="apply" in str(info.get("text") or "").lower())
 
 
@@ -361,7 +361,7 @@ def test_already_said_is_the_chats_own_replies_since_the_run_started():
             {"role": "user", "content": "hi", "created_at": 101}]
     assert already_said(msgs, 99) == "Passed it on."
     assert already_said(msgs, 0) == ""
-    assert already_said([{"role": "assistant", "content": "x" * 900, "created_at": 100}], 99) == "x" * 800
+    assert already_said([{"role": "assistant", "content": "x" * 900, "created_at": 100}], 99) == "x" * 900   # whole: no cut
 
 
 def test_worker_message_results_ask_for_one_short_line_only():

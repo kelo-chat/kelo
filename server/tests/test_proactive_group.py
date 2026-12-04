@@ -64,7 +64,7 @@ async def test_one_item_is_sent_as_today(tmp_path):
     store, home, clock, p, sent = setup(tmp_path, all_as("오늘"), box)
     await p.run()
     assert len(sent) == 1 and sent[0]["message"].startswith("알림 1") and "•" not in sent[0]["message"]
-    assert sent[0]["title"] == "계약서 회신 요청" and sent[0]["notice"] == "New mail · 민지 · 계약서 회신 요청" and sent[0]["urgency"] == "오늘"
+    assert sent[0]["title"] == "mail" and sent[0]["notice"] == "New mail · 민지 · 계약서 회신 요청" and sent[0]["urgency"] == "오늘"
 
 
 async def test_two_items_of_one_pass_are_one_message_with_bullets(tmp_path):
@@ -83,7 +83,7 @@ async def test_identical_mails_fold_with_count(tmp_path):
     store, home, clock, p, sent = setup(tmp_path, said(lambda t: "새 신뢰 기기가 추가됐어요" if "trusted" in t else "?"), box)
     r = await p.run()
     assert r["sent"] == 2 and len(sent) == 1
-    assert sent[0]["message"] == "새 신뢰 기기가 추가됐어요 (2 mails)" and sent[0]["title"] == "New trusted device"
+    assert sent[0]["message"] == "새 신뢰 기기가 추가됐어요 (2 mails)" and sent[0]["title"] == "mail"
     assert sent[0]["notice"] == "New mail · Service · New trusted device"
 
 
@@ -94,7 +94,7 @@ async def test_two_mailboxes_two_messages_with_headers(tmp_path):
     await p.run()
     assert len(sent) == 2
     assert sent[0]["message"].startswith("Gmail:\n• 알림") and sent[0]["notice"] == "New mail · Gmail · 2"
-    assert sent[1]["message"].startswith("Naver:\n알림") and "•" not in sent[1]["message"] and sent[1]["title"] == "n1"
+    assert sent[1]["message"].startswith("Naver:\n알림") and "•" not in sent[1]["message"] and sent[1]["title"] == "mail"
 
 
 async def test_single_mailbox_has_no_header(tmp_path):

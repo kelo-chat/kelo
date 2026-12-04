@@ -61,7 +61,7 @@ def test_a_declared_read_names_its_kinds_and_an_unknown_kind_is_refused():
 
 def test_the_kinds_are_the_guidance_files_and_each_is_english():
     from assistant.situation_reads import content_kinds
-    assert content_kinds() == {"calendar", "mail", "messages", "notifications", "finance", "encrypted_chat"}
+    assert content_kinds() == {"bookings", "calendar", "mail", "messages", "notifications", "finance", "encrypted_chat"}
     folder = S.prompts_dir() / "situation_kinds"
     for name in content_kinds():
         text = (folder / f"{name}.md").read_text(encoding="utf-8")

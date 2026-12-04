@@ -182,9 +182,14 @@ def test_chunks_group_by_conversation_read_each_message_once_and_cut_long_ones()
     convs = [Conv("A", 1_760_000_000.0, ["one", "two", "one"]), Conv("B", None, ["x" * 5000, "three"])]
     out = chunks(convs, zone)
     assert out[0].startswith("## A (2025-10-09)") and out[0].count("- one") == 1
-    assert "## B" in out[0] and "x" * 3000 in out[0] and "x" * 3001 not in out[0]
-    big = chunks([Conv("C", None, [f"message {i} " + "y" * 900 for i in range(40)])], zone)
-    assert len(big) > 1 and all(len(p) <= 12_500 for p in big) and all(p.startswith("## C") for p in big)
+    assert "## B" in out[0] and "x" * 5000 in out[0]
+    from assistant.windows import Window as RoomWindow
+    big = chunks([Conv("C", None, [f"message {i} " + "y" * 900 for i in range(40)])], zone,
+                 window=RoomWindow(5_000, None, "test"))
+    assert len(big) > 1 and all(p.startswith("## C") for p in big)
+    from assistant.compaction import est_tokens
+    from assistant.room_parts import reply_room
+    assert all(est_tokens(p) <= RoomWindow(5_000, None, "test").context - reply_room(RoomWindow(5_000, None, "test")) for p in big)
     assert paste_chunks("- a\n\n- b\n") == ["- a\n- b"] and paste_chunks("   ") == []
 
 
@@ -246,6 +251,7 @@ async def test_an_uploaded_export_is_read_by_structure_and_its_facts_are_added(t
     async with Running(app) as srv, httpx.AsyncClient(base_url=srv.url, headers=AUTH, timeout=30) as c:
         r = await c.put("/api/data/import/file", content=zpath.read_bytes())
         assert r.status_code == 200, r.text
+        assert r.json()["total"] == len(chunks(read_archive(zpath)[1], ZoneInfo("UTC"))) >= 1   # the count is told before the job starts
         st = await wait_import(c)
         assert st["state"] == "done" and st["assistant"] == {"chatgpt": "ChatGPT", "claude": "Claude", "gemini": "Gemini"}[name]
         assert [a["text"] for a in st["added"]] == [f"Fact from {name}"]
@@ -259,11 +265,10 @@ async def test_an_uploaded_export_is_read_by_structure_and_its_facts_are_added(t
 async def test_an_upload_that_is_no_chat_export_fails_the_job_and_a_failing_model_adds_nothing(tmp_path):
     app = make_app(tmp_path / "srv")
     async with Running(app) as srv, httpx.AsyncClient(base_url=srv.url, headers=AUTH, timeout=30) as c:
-        await c.put("/api/data/import/file", content=make_zip(tmp_path / "x.zip", {"a.txt": "hello"}).read_bytes())
-        st = await wait_import(c)
-        assert st["state"] == "failed" and "ChatGPT, Claude or Gemini" in st["error"]
-        await c.put("/api/data/import/file", content=b"plain bytes")
-        assert (await wait_import(c))["state"] == "failed"
+        r = await c.put("/api/data/import/file", content=make_zip(tmp_path / "x.zip", {"a.txt": "hello"}).read_bytes())
+        assert r.status_code == 422 and "ChatGPT, Claude or Gemini" in r.json()["detail"]   # read before the job starts: told at once
+        r = await c.put("/api/data/import/file", content=b"plain bytes")
+        assert r.status_code == 422 and (await c.get("/api/data/import")).json()["state"] != "running"
 
 
 async def test_the_importer_counts_failed_chunks_and_stops_when_cancelled(tmp_path):
@@ -276,7 +281,8 @@ async def test_the_importer_counts_failed_chunks_and_stops_when_cancelled(tmp_pa
         await gate.wait()
         return next(answers, None)
 
-    imp = Importer(store, home, ask)
+    from assistant.windows import Window as RoomWindow
+    imp = Importer(store, home, ask, window_for=lambda: RoomWindow(4_000, None, "test"))
     pieces = [f"line {i} " + "z" * 11_000 for i in range(3)]
     imp.start_text("\n".join(pieces) + "\nHas a dog", "Pi")
     assert imp.running() and imp.status()["total"] >= 3

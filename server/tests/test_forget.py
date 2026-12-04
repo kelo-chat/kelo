@@ -446,3 +446,25 @@ async def test_the_summary_and_the_memory_step_of_a_compaction_never_get_to_ment
     seed(plain, 40)
     await Compactor(plain, fake2).compact("p", "m", W, 500)
     assert all("forgotten" not in r.messages[0]["content"] for r in fake2.of("summary"))
+
+
+async def test_a_reason_row_is_never_shown_to_the_judge_and_goes_on_the_owners_terms_alone(tmp_path):
+    """p-step-reason-record Q6: the record of the model's reasoning can quote what the owner wants forgotten. It is never sent to a model (the
+    judge sees only the other rows); a reason row that holds the terms is planned and deleted without judgment."""
+    ask = judge_of()
+    store, home, sched, forget = world(tmp_path, ask)
+    from assistant.turn_log import TurnLog
+    TurnLog(store)   # makes the turn tables
+    for seq, ev in enumerate([{"type": "reasoning", "text": "The sister's lawsuit is why the page matters"},
+                              {"type": "tool_result", "name": "browser_read", "output": "page about the lawsuit and the landlord"},
+                              {"type": "reasoning", "text": "nothing about the topic here"}]):
+        store._run("INSERT INTO turn_events(turn_id, seq, ev) VALUES ('t1', ?, ?)", (seq, json.dumps(ev)))
+    got = await forget.plan(SUBJECT, TERMS)
+    assert all("sister's lawsuit is why" not in call for call in ask.calls), ask.calls                 # never given to the model
+    assert any("page about the lawsuit" in call for call in ask.calls)                                 # the other rows still are
+    plan = forget.get_plan(got["plan_id"])
+    refs = [i["ref"] for i in plan["items"] if i["ref"].startswith("turn_events:")]
+    assert len(refs) == 2 and got["counts"].get("history") == 2                                        # the reason row (no judgment) + the tool result (judged)
+    await forget.confirm(got["plan_id"])
+    left = [json.loads(r["ev"]) for r in store._all("SELECT ev FROM turn_events")]
+    assert left == [{"type": "reasoning", "text": "nothing about the topic here"}]                    # a row without the terms stays with its turn

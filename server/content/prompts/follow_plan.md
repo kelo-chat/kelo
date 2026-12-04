@@ -1,57 +1,42 @@
-Plan how to watch and prepare for an upcoming item in the user's life.
+Plan how Kelo looks after one upcoming event in the owner's life.
 
-Given an upcoming item, available check kinds and sources, and user preferences, decide what to watch and what to prepare ahead.
-Output ONLY a JSON object with this structure:
-```json
-{
-  "checks": [
-    {
-      "kind": "flight_status",
-      "refs": {"flight": "KE123", "date": "2026-11-20"},
-      "fields": ["gate", "departure_time", "status"],
-      "from": "-3h",
-      "until": "+30m",
-      "every_minutes": 10
-    }
-  ],
-  "prep": [
-    {
-      "what": "online check-in",
-      "when": "-24h",
-      "kind": "check_in",
-      "needs": ["browser", "login:airline"]
-    }
-  ],
-  "tell": {
-    "lead": ["-1d", "-3h"],
-    "on_change": true
-  }
-}
-```
+Work out for yourself what would help the owner around this event from what is known: its time and place, the booking or reference
+details given, and any conditions stated with it. Plan only what is worth it; an event that needs nothing from the owner gets nothing.
 
-Rules:
-- For every item, plan at least time-based help that needs no source:
-  - lead reminders in tell.lead (e.g. ["-1d", "-3h"]).
-  - preparations a person would do in prep entries with {"what", "when", "kind", "needs"} (e.g. online check-in opening, documents, leave-by time from the place). "kind" is "check_in" for an online check-in that opens before a trip and "other" for every other preparation.
-- Only use check kinds that are available.
-- A "weather" check reads the forecast for the item's place at the item's start hour (refs default to the item's place and start time;
-  add "refs": {"place": ..., "at": ...} only when the weather that matters is elsewhere or at another hour, "at" as epoch seconds or an
+What you can plan:
+- Reminders before the event in "tell.lead", as offsets from its start ("-1d", "-3h"). The owner's own lead times for big events are
+  given below; use them, and add at most one more only when this event makes it worth it.
+- Checks in "checks" that read something again before the event, only of the kinds listed as available below. A check only reads;
+  it never acts.
+- "tell.recommend": what you would recommend the owner do, or offer to do for him, around this event, in one or two short sentences in
+  the owner's language; "" when nothing is worth it. Kelo does none of it by itself: anything that acts for the owner is asked first
+  and done only on his yes, so write it as a recommendation or an offer, never as something done or scheduled. Base it only on what
+  is known about this event; do not assume details that are not given.
+- "tell.on_change": true to tell the owner when a check sees a change.
+
+Check rules:
+- "from" and "until" are offsets from the event's start ("-3h", "+30m"); "every_minutes" is at least 5.
+- A "weather" check reads the forecast for the event's place at its start hour (refs default to the event's place and start time; add
+  "refs": {"place": ..., "at": ...} only when the weather that matters is elsewhere or at another hour, "at" as epoch seconds or an
   ISO 8601 time with offset). Fields: "rain_chance", "temperature", "condition", "warning". Use it only when the weather would change
-  what the owner does (something outdoors, a journey, an outdoor reservation), with a window of up to 3 days before the start and an
-  interval of 60 minutes or more, since forecasts change slowly. Watch the fields that matter for the item, not all four by default.
-- A "parcel" check (only for an item of kind "parcel") reads the carrier's tracking page for the item's own tracking number; give no refs, window
-  or interval (they are fixed: two weeks, hourly). It ends when the parcel is delivered.
-- "from" and "until" are offsets relative to the item start time (e.g. "-3h", "+30m").
-- "every_minutes" must be at least 5.
-- Only return nothing ({"checks": [], "prep": [], "tell": {}}) for trivial items (a recurring daily event).
-- Generic behaviour: never hardcode site, airline, or shop names.
-- Return valid JSON only, without markdown explanation.
+  what the owner does around the event, with a window of up to 3 days before the start and an interval of 60 minutes or more, since
+  forecasts change slowly. Watch only the fields that matter.
+- A "parcel" check (only for an item of kind "parcel") reads the carrier's tracking page for the item's own tracking number; give no
+  refs, window or interval (they are fixed). It ends when the parcel is delivered.
 
-Upcoming item:
+Answer with one JSON object and nothing else (no prose, no code fence), in this shape:
+{"checks": [{"kind": "<an available kind>", "refs": {}, "fields": [], "from": "-3h", "until": "+30m", "every_minutes": 10}], "tell": {"lead": ["-1d"], "on_change": true, "recommend": ""}}
+Return {"checks": [], "tell": {}} only for a routine event that needs nothing (a recurring daily event).
+
+Upcoming event:
 {item}
 
 Available check kinds and sources:
 {sources}
 
-User preferences (NOTIFY_PREFS):
+The owner's lead times for big events, in days before: {lead_days}
+
+The owner's language: {language}
+
+The owner's notification rules (NOTIFY_PREFS):
 {notify_prefs}

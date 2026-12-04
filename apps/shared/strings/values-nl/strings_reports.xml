@@ -10,6 +10,9 @@
     <string name="report_reason_privacy">Onthult persoonlijke gegevens</string>
     <string name="report_reason_other">Iets anders</string>
     <string name="report_comment_hint">Nog iets toe te voegen? (optioneel)</string>
+    <string name="report_reply_cut">Bij de melding worden alleen de eerste %1$d tekens van het antwoord verstuurd.</string>
+    <string name="report_asked_cut">Alleen de eerste %1$d tekens van je vraag worden bij de melding verstuurd.</string>
+    <string name="report_comment_cut">Alleen de eerste %1$d tekens van de opmerking worden bij de melding verstuurd.</string>
     <string name="report_include_asked">Stuur ook het bericht mee dat ik net daarvoor stuurde</string>
     <string name="report_sent_title">Wat naar de ontwikkelaar van Kelo gaat</string>
     <string name="report_sent_reply">Het antwoord dat je meldt</string>

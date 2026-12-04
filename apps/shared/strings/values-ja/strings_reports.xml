@@ -10,6 +10,9 @@
     <string name="report_reason_privacy">個人情報が出ている</string>
     <string name="report_reason_other">その他</string>
     <string name="report_comment_hint">ほかに伝えたいことは？（任意）</string>
+    <string name="report_reply_cut">報告とともに送られるのは、返信の最初の%1$d文字だけです。</string>
+    <string name="report_asked_cut">通報とともに送られるのは、質問の先頭 %1$d 文字だけです。</string>
+    <string name="report_comment_cut">通報とともに送られるのは、コメントの先頭 %1$d 文字だけです。</string>
     <string name="report_include_asked">直前に送ったメッセージも送る</string>
     <string name="report_sent_title">Keloの開発者に送られるもの</string>
     <string name="report_sent_reply">報告する返信</string>

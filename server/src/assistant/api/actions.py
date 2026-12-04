@@ -12,6 +12,7 @@ from ..catalog import BY_ID
 from ..i18n import t
 from ..presets import KEYS
 from .context import AppContext
+from ..activity import owner_title
 
 
 def normalize_source(source: str | None) -> str:
@@ -107,8 +108,8 @@ def source_name_of(source: str, task_id: int | None, schedules: Any = None, acti
     if task_id is not None and activity is not None:
         try:
             task = activity.task(task_id)
-            if task and task.get("title"):
-                return str(task["title"])
+            if task and owner_title(task):
+                return owner_title(task)
         except Exception:
             pass
     return source.capitalize() if source else ""
@@ -191,7 +192,7 @@ def router(ctx: AppContext) -> APIRouter:
             try:
                 # Finished tasks only (status NOT IN running, waiting_approval, waiting_model)
                 t_rows = store._all(
-                    "SELECT id, turn_id, title, status, result, answer, error, source, started_at, finished_at, worker_id "
+                    "SELECT id, turn_id, title, shown_title, status, result, answer, error, source, started_at, finished_at, worker_id "
                     "FROM tasks "
                     "WHERE COALESCE(finished_at, started_at) >= ? "
                     "AND status NOT IN ('running', 'waiting_approval', 'waiting_model')",
@@ -262,7 +263,7 @@ def router(ctx: AppContext) -> APIRouter:
                         kind = "task"
                         site = None
 
-                    title = str(t_row.get("title") or "").strip() or t("Conversation")
+                    title = str(t_row.get("shown_title") or t_row.get("title") or "").strip() or t("Conversation")
                     detail = str(t_row.get("result") or "").strip() or str(t_row.get("error") or "").strip()
                     outcome = str(t_row.get("status") or "") or "done"
 

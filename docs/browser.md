@@ -56,10 +56,10 @@ Windows) and on Linux, and all containers keep `cap_drop: [ALL]`.
   prompt, so no site is ever granted); location and sensors and local fonts set to **ask** (stock Chrome; nobody answers, so nothing is granted); USB/serial/Bluetooth/HID denied (a grant could expose the host's devices); PDFs open in the browser (`AlwaysOpenPdfExternally:
   false`) and nothing asks for a download folder; Google update/variations/autofill/optimization hosts blocked (also refused by the proxy).
   Check it at `chrome://policy` in a tab.
-- **Language and time zone**: `BROWSER_LANG` (default `ko-KR`) sets `--lang` and `--accept-lang` (`ko-KR,ko,en-US,en`): what sites see in
+- **Language and time zone**: `BROWSER_LANG` (a new install writes it to `.env` from the language of the computer Kelo is installed on, else `en-US`; an install that was already there keeps its `.env`, and setup says which keys to add; `ko-KR` when unset) sets `--lang` and `--accept-lang` (`ko-KR,ko,en-US,en`): what sites see in
   `Accept-Language` and `navigator.languages`; the server also gives every tab the same locale for dates and numbers. The time zone of
   every tab is the user's profile time zone (`Emulation.setTimezoneOverride`), so it follows a change in the app without a restart; the
-  container's own `TZ` (`BROWSER_TZ`, default Asia/Seoul) covers anything opened otherwise.
+  container's own `TZ` (`BROWSER_TZ`, the same: a new install writes the computer's zone, else `UTC`; an existing install keeps its `.env`; `Asia/Seoul` when unset) covers anything opened otherwise.
 - **Identity: Google Chrome.** The browser is used for ordinary personal browsing on the user's behalf (shopping, bookings, mail,
   forms), so sites should treat it like the normal desktop Chrome most people use, not like an unusual or automated client. Which build
   it is comes from `BROWSER` in `.env` (`assistant setup` asks; docker/server.Dockerfile records the result in `/etc/kelo-browser`):
@@ -286,6 +286,15 @@ The chat has no web work (owner decision 2026-11-19): every piece of web work is
 - `browser_tabs(action, tab?)`: `list`, `switch`, `new`, `close`. A page reading starts with `[tab t2 of 3: <title>]` when the window has more
   than one tab. The last tab cannot be closed (it closes with the task). `new` is offered for work, private and profile windows; in the owner's
   main browser Chrome opens the new tab in a window of its own (live check, headless), so it is not offered there.
+- Two notes in a reading state facts only, never advice: a page text that was read before in this window says how
+  often it was read and which tabs are open (no "switch" sentence: the way back is told only where a step changed the tab set); and each window
+  open over the page now (a dialog or layer of the page or of one of its frames, `page_notes.LAYERS_JS`) has one line `[Open over this page
+  now: <label>]`, its label fenced, when there is one (none: no line). The page and its frames are read at once, each within one
+  `FRAME_SECONDS`, so a page with frames that never answer costs about one `FRAME_SECONDS` per reading, not one per frame.
+- Every tab title and address reaches the model only inside a fence, each with its own budget (the page's budget is not spent on it):
+  the header's title and address, each row of the tab list (one label per tab, cut by the existing told cut if longer), the page's
+  own `Title:` line and the notes that carry an address. The ids, the active mark, the opener and the way back are the app's words.
+  The apps' list shows each title shortened with `told` at the width tab titles had before (200), the addresses whole.
 - Take-over, the VNC screen and the live picture show only the task's window. Switching a tab brings it to the front on the screen that
   holds it and the live picture follows at once. While the owner holds the window, tab opens, switches and closes are written to the take-over
   journal (tab id and host only). A page the owner opens by hand (Ctrl+T, a link, Ctrl+N) joins the held window; one nobody holds is closed.
@@ -403,3 +412,17 @@ Step pictures: background jobs and automatic runs keep a small JPEG and a manife
 
 One-time codes: the code lives only in memory between being found and being typed (or declined); the approval log and notifications
 keep a masked form, and the model is told only that a code was found and how many digits it has.
+
+**Reads for a job the owner asked for (2026-12-03).** A run the owner asked for (his own chat message, a schedule or watcher he set
+up, a task handed over from the work screen, an offer he tapped, a job any of those started; never a run Kelo started on its own) reads
+and opens the sites it needs without the outside-text card, once the injection judge has answered for every outside document of the
+run and none steers Kelo (`InjectionWatch.verdicts`; no answer or a flagged run keeps the card). What is done on a page (clicks, typed
+values, payments, sign-in, sending) keeps its rules, and so do the privacy guard and the data trail. A read card that stays is asked once
+per host in a whole job tree (`run_asks.TreeAllows`, root = `Activity.root_task`). A site the owner saved with "always" (a recipient
+allow or a web-read rule) counts as named for reads only.
+
+A chat turn counts as asked for when it answers his own message or a button he tapped (the stored author, `Turn.owner_tap`); a forwarded message
+and a turn the server wrote (a Nest share) are not his words, so their reads and their jobs' reads ask. A job keeps what was recorded of the run
+that handed it work (`workers.parent_source`, `parent_kelo_words`, `parent_owner_tap`); the reply that goes on after he saved a key keeps what
+the asking run was (`secret_requests.run_asked`). A read allowed in a run or a job tree, and a saved "always", match by registrable domain
+(Public Suffix List): `github.io` does not cover `evil.github.io`. `InjectionWatch.end_run` drops a finished run's per-run state.

@@ -162,3 +162,48 @@ def test_a_lead_in_whose_step_failed_is_not_done_and_a_timeline_is_cut_whole():
     feed(long, {"type": "done"})
     kept = long.timeline(limit=1500)
     assert sum(len(next(iter(e.values()))) for e in kept) <= 1500 and kept[-1] == {"did": "web_fetch -> ok"}
+
+
+def test_the_steps_line_ends_with_how_the_run_ended_and_what_was_kept_unrun():
+    r = ReplyText()
+    r.feed({"type": "tool_started", "id": "a", "name": "memory_search", "arguments": {}})
+    r.feed({"type": "tool_result", "id": "a", "name": "memory_search", "output": "found"})
+    r.feed({"type": "done", "end": "no_words", "kept": ["react"]})
+    assert r.steps_text().endswith("; ended -> no_words; kept, not done: react")
+    r = ReplyText()
+    r.feed({"type": "done", "end": "words"})
+    assert r.steps_text() == ""   # a reply that ended normally on its words: no line, as before
+    r = ReplyText()
+    r.feed({"type": "done"})   # an event without a reason (older events): no line is added
+    assert r.steps_text() == ""
+
+
+def test_the_done_event_carries_how_the_run_ended_and_kept_closers_only_when_some():
+    from assistant.agent import AgentDone
+    from assistant.server import serialize
+
+    assert serialize(AgentDone(1, 2, 3, end="words"))["end"] == "words"
+    assert "kept" not in serialize(AgentDone(1, 2, 3, end="words"))
+    assert serialize(AgentDone(1, 2, 3, end="no_words", kept=("react",))) == {
+        "type": "done", "input_tokens": 1, "output_tokens": 2, "steps": 3, "end": "no_words", "kept": ["react"]}
+
+
+def test_a_normal_reply_with_lookups_that_ends_on_its_words_has_no_ended_line_in_its_steps():
+    r = ReplyText()
+    r.feed({"type": "tool_started", "id": "a", "name": "lookup", "arguments": {}})
+    r.feed({"type": "tool_result", "id": "a", "name": "lookup", "output": "found 5"})
+    r.feed({"type": "done", "end": "words", "kept": []})
+    assert r.steps_text() == "lookup -> found 5"
+
+
+def test_ordinary_ends_keep_the_steps_line_as_on_main_and_unusual_ends_say_how_they_ended():
+    for ordinary in ("words", "closing_call", "final_report"):
+        r = ReplyText()
+        r.feed({"type": "tool_started", "id": "a", "name": "lookup", "arguments": {}})
+        r.feed({"type": "tool_result", "id": "a", "name": "lookup", "output": "found 5"})
+        r.feed({"type": "done", "end": ordinary, "kept": []})
+        assert r.steps_text() == "lookup -> found 5", ordinary
+    for unusual in ("left", "step_limit", "no_progress", "cut_again", "no_words"):
+        r = ReplyText()
+        r.feed({"type": "done", "end": unusual, "kept": []})
+        assert r.steps_text() == f"ended -> {unusual}", unusual

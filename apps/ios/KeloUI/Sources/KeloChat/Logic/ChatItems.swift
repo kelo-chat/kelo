@@ -65,6 +65,8 @@ public enum ChatItem: Equatable, Sendable, Identifiable {
         /// The morning briefing's card: shown instead of the plain bubble.
         public var briefing: BriefingCard?
         public var comparison: ComparisonCard?
+        /// The trip card under this reply (server trip_card.py).
+        public var trip: TripCard?
         /// Screenshots Kelo showed with this reply, under its text (a reply of only pictures has no bubble).
         public var images: [ChatImage]
         /// The user's message: the files sent with it (pictures as thumbnails, other files as chips).
@@ -77,10 +79,10 @@ public enum ChatItem: Equatable, Sendable, Identifiable {
         public var callId: String?
         public init(key: String, mine: Bool, text: String, id: Int64? = nil, replies: ReplySet? = nil, at: Int64 = 0, reaction: String = "",
                     briefing: BriefingCard? = nil, comparison: ComparisonCard? = nil, images: [ChatImage] = [], files: [MessageFile] = [], autoText: Bool = false,
-                    fromCall: Bool = false, callId: String? = nil) {
+                    fromCall: Bool = false, callId: String? = nil, trip: TripCard? = nil) {
             self.key = key; self.mine = mine; self.text = text; self.id = id; self.replies = replies; self.at = at; self.reaction = reaction
             self.briefing = briefing; self.comparison = comparison; self.images = images; self.files = files; self.autoText = autoText
-            self.fromCall = fromCall; self.callId = callId
+            self.fromCall = fromCall; self.callId = callId; self.trip = trip
         }
     }
 
@@ -147,6 +149,9 @@ public enum ChatItem: Equatable, Sendable, Identifiable {
         /// A payment the server checks this phone's signature for on Allow; `issuedAt` is what it signs.
         public var signable = false
         public var issuedAt: Int64 = 0
+        /// 2 and the card hash when the card offers the signature over what it shows.
+        public var sigV: Int = 1
+        public var cardHash: String = ""
         /// The data trail's question (data of a kind to a recipient): the card then has Allow once / Always for this recipient / Deny.
         public var offers: [TrailOffer] = []
         /// `order_preapprove`: the order approved in advance (what, the all-in cap, until when).
@@ -265,12 +270,47 @@ public enum ChatNotice: Equatable, Sendable {
     case uploaded(String)
 }
 
+/// A send whose answer was lost: its client message id (`client_message_id`), its text, and the newest stored message id when it was
+/// sent (`afterId`; 0 when none). A resend keeps the id, so the server never stores or answers the same send twice.
+/// What the send carried (its files, quick-reply answers, the owner's secret choice, the auto text, the call) goes again with a resend.
+public struct LostSend: Equatable, Sendable, Codable {
+    /// The bubble key is the screen's, not the send's: two values of one send are equal whatever key they carry.
+    public static func == (a: LostSend, b: LostSend) -> Bool {
+        a.sendId == b.sendId && a.text == b.text && a.afterId == b.afterId && a.files == b.files && a.answers == b.answers
+            && a.secrets == b.secrets && a.autoText == b.autoText && a.call == b.call
+    }
+
+    public let sendId: String
+    public let text: String
+    public let afterId: Int64
+    public var files: [MessageFile]
+    public var answers: [ReplyAnswer]
+    public var secrets: String?
+    public var autoText: Bool
+    public var call: String?
+    /// The key of the send's own bubble (R6-2): a retry of the send adds its bubble only when that bubble is not on screen. Nil for a send
+    /// kept from an earlier launch (its bubble is not on screen in this one).
+    public var bubbleKey: String?
+    public init(sendId: String, text: String, afterId: Int64, files: [MessageFile] = [], answers: [ReplyAnswer] = [], secrets: String? = nil,
+                autoText: Bool = false, call: String? = nil, bubbleKey: String? = nil) {
+        self.sendId = sendId; self.text = text; self.afterId = afterId
+        self.files = files; self.answers = answers; self.secrets = secrets; self.autoText = autoText; self.call = call; self.bubbleKey = bubbleKey
+    }
+}
+
 public enum ChatError: Equatable, Sendable {
     case stepLimit
     case message(String)
     /// A 400 when starting a reply: no usable model
     case pickModel(String)
     case network
+    /// The message did not reach the server (its answer was lost and the server does not have it): 다시 시도 sends it again, same id.
+    case notSent(LostSend)
+    /// The message is stored but its answer could not be started (the app repeated the send once, and the repeat failed): 다시 시도 sends the
+    /// same id again, and the server starts the answer for the stored message.
+    case notStarted(LostSend)
+    /// The server could not say whether the message arrived: no 다시 시도 (it may be there already; the phone checks again on return).
+    case maybeSent(LostSend)
     case unsupported(String)
     case shareFailed
     case cameraDenied
@@ -400,7 +440,7 @@ public enum ChatReducer {
                 site: a.site, canRemember: a.canRemember && a.payment == nil && a.grant == nil,
                 lines: a.lines, ask: a.ask,
                 grant: a.grant, urgent: a.urgent, missed: a.missed, items: a.items, pin: a.pin,
-                signable: a.signable, issuedAt: a.issuedAt,
+                signable: a.signable, issuedAt: a.issuedAt, sigV: a.sigV, cardHash: a.cardHash,
                 offers: a.payment == nil && a.grant == nil ? a.offers : [],
                 preapproval: a.preapproval, forgetPlan: a.forgetPlan, editable: a.editable, mail: a.mail)))
         case .browser(let b):
@@ -512,7 +552,8 @@ public enum ChatReducer {
             }
         case .fallback(_, let model, let reason): next.append(.notice(key: newKey(), .fallback(model: model, reason: reason)))
         case .retry: next.append(.notice(key: newKey(), .retry))
-        case .reconnecting: next.append(.notice(key: newKey(), .reconnecting))
+        // the line's trouble is a status line while it is down (ReconnectRules), never a row: nothing is written into the conversation
+        case .reconnecting: return items
         // a newer server says what follows in a line of its own (and a Continue button, or a background job): no error bubble
         case .stepLimit(_, let following, _):
             if !following.isEmpty { return items }
@@ -563,7 +604,7 @@ public enum ChatReducer {
                 shown = String(shown.prefix { $0 != "/" })
                 if shown.hasPrefix("www.") { shown = String(shown.dropFirst(4)) }
             }
-            return shown.count > 60 ? String(shown.prefix(59)) + "…" : shown
+            return shown   // whole: the folded list wraps it (round 4, no 60-character cut)
         }
         if let many = args["uids"]?.arrayValue, !many.isEmpty { return String(many.count) }
         return ""
@@ -948,13 +989,14 @@ public enum ChatReducer {
     public static func item(_ m: ChatMessage) -> ChatItem {
         .msg(.init(key: "m\(m.id)", mine: m.role == "user", text: m.content, id: m.id, replies: m.replies, at: Int64(m.createdAt * 1000),
                    reaction: m.reaction, briefing: m.briefing, comparison: m.comparison, images: m.images, files: m.attachments, autoText: m.autoText,
-                   fromCall: m.via == "call", callId: m.callId.isEmpty ? nil : m.callId))
+                   fromCall: m.via == "call", callId: m.callId.isEmpty ? nil : m.callId, trip: m.trip))
     }
 
-    /// The server's "replies" or "comparison" event: answer buttons or a comparison card was attached, KeloCore keeps it as an unknown type.
+    /// The server's "replies", "comparison" or "trip" event: answer buttons or a card was attached, KeloCore keeps it as an unknown type.
     public static func isReplies(_ ev: TurnEvent) -> Bool {
         if case .unknown("replies") = ev { return true }
         if case .unknown("comparison") = ev { return true }
+        if case .unknown("trip") = ev { return true }
         return false
     }
 }

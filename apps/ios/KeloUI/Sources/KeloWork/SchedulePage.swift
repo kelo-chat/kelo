@@ -75,9 +75,9 @@ private struct ScheduleForm: View {
 
         SubPage(schedule == nil ? L(R.string.agent_schedule_new) : L(R.string.agent_schedule_title), onBack: onBack) {
             label(L(R.string.agent_schedule_name))
-            KeloTextField(L(R.string.agent_schedule_name_hint), text: $name, maxLength: 60)
+            KeloTextField(L(R.string.agent_schedule_name_hint), text: $name)
             label(L(R.string.agent_schedule_prompt))
-            KeloTextField(L(R.string.agent_schedule_prompt_hint), text: $prompt, axis: .vertical, maxLength: 2000)
+            KeloTextField(L(R.string.agent_schedule_prompt_hint), text: $prompt, axis: .vertical)
                 .frame(minHeight: 112, alignment: .top)
             if !simple, let s = schedule {
                 label(L(R.string.agent_schedule_repeat))
@@ -287,6 +287,9 @@ private struct ScheduleStateBlock: View {
             }
         }
         .task(id: s.id) { await read.load() }
+        if read.more != nil {
+            SecondaryButton(L(R.string.agent_more), fill: true) { read.loadMore() }
+        }
         ScheduleGrantsBlock(read: read)
     }
 }

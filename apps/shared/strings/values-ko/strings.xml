@@ -91,6 +91,8 @@
     <string name="chat_error_step_limit">단계 한도에 도달해서 멈췄어요.</string>
     <string name="chat_error_pick_model">아직 AI 모델을 고르지 않았어요. 입력창 아래 모델 버튼을 눌러 하나 고른 뒤 다시 보내 주세요.</string>
     <string name="chat_error_network">연결이 끊겼어요 (network error). 화면이 꺼졌거나 신호가 잠깐 불안정했을 수 있어요. 한 번 더 보내 주세요.</string>
+    <string name="chat_error_maybe_sent">메시지가 Kelo 서버에 전달됐는지 확인하지 못했어요. 이미 전달됐을 수 있어서 다시 보내지 않았어요.</string>
+    <string name="chat_error_stored_no_reply">메시지는 Kelo 서버에 도착했지만 답을 시작하지 못했어요. 다시 시도를 눌러 답을 받으세요.</string>
     <string name="chat_approval_deny">거절</string>
     <string name="chat_approval_allow">허용</string>
     <string name="chat_model_none">모델 선택</string>
@@ -234,6 +236,7 @@
     <string name="key_note_checked">먼저 실제로 한 번 불러 보고, 되는 경우에만 저장해요. 값은 암호화돼 보관되고 에이전트에게 보이지 않아요.</string>
     <string name="key_note_unchecked">이 서비스는 확인 요청에도 요금이 붙어서, 처음 쓸 때 맞는지 알 수 있어요. 값은 암호화돼 보관되고 에이전트에게 보이지 않아요.</string>
     <string name="key_file_failed">파일을 읽지 못했어요.</string>
+    <string name="key_file_too_large">파일이 %1$d KB라서 키 파일로 쓰기에는 너무 큽니다.</string>
     <string name="browser_site_link">%1$s ›</string>
     <string name="browser_saved">키체인에 로그인 저장됨 · %1$s</string>
     <string name="browser_saved_default">저장됨</string>

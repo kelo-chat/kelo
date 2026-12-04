@@ -39,7 +39,7 @@ object SignInRules {
     fun isDeviceCode(s: SignInSession): Boolean = s.kind == "device_code"
 
     /** The pasted code (or the address the page ended on) can be sent: one line without spaces. */
-    fun pasteReady(text: String): Boolean = text.trim().let { it.isNotEmpty() && it.none(Char::isWhitespace) && it.length <= 4096 }
+    fun pasteReady(text: String): Boolean = text.trim().let { it.isNotEmpty() && it.none(Char::isWhitespace) }
 
     fun finished(s: SignInSession): Boolean = s.state == "done"
 

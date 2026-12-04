@@ -5,6 +5,7 @@
     <string name="pay_step_title_otp">請輸入一次性驗證碼</string>
     <string name="pay_step_title_passkey">請以通行金鑰確認</string>
     <string name="pay_step_title_pin">請輸入付款密碼</string>
+    <string name="pay_steps_earlier">已結束的較早付款步驟：%1$d 個</string>
     <string name="pay_step_copy">複製驗證碼</string>
     <string name="pay_step_tap_copy">輕觸驗證碼即可複製</string>
     <string name="pay_step_copied">已複製</string>

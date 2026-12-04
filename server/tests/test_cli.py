@@ -95,3 +95,47 @@ def test_setup_creates_runner_token_once_and_never_rotates(tmp_path):
     assert len(token) >= 16
     setup(f, "chromium", out=lambda _: None)
     assert read_env(f, "CLI_RUNNER_TOKEN") == token
+
+
+def test_setup_existing_install_without_the_keys_is_not_changed_and_is_told(tmp_path, monkeypatch):
+    from assistant.cli import read_env
+    monkeypatch.setenv("KELO_HOST_LANG", "de-DE")
+    monkeypatch.setenv("KELO_HOST_TZ", "Europe/Berlin")
+    f = tmp_path / ".env"
+    f.write_text("ASSISTANT_TOKEN=" + "a" * 32 + "\n")
+    logs: list[str] = []
+    setup(f, "chromium", interactive=False, out=logs.append)
+    assert read_env(f, "BROWSER_LANG") == "" and read_env(f, "BROWSER_TZ") == ""
+    told = [l for l in logs if "BROWSER_LANG" in l and "BROWSER_TZ" in l]
+    assert len(told) == 1 and str(f) in told[0], logs
+    assert not any("de-DE" in l or "Berlin" in l for l in logs), logs
+
+
+def test_setup_existing_install_with_the_keys_is_untouched(tmp_path, monkeypatch):
+    from assistant.cli import read_env
+    monkeypatch.setenv("KELO_HOST_LANG", "de-DE")
+    monkeypatch.setenv("KELO_HOST_TZ", "Europe/Berlin")
+    f = tmp_path / ".env"
+    f.write_text("ASSISTANT_TOKEN=" + "a" * 32 + "\nBROWSER_LANG=ja-JP\nBROWSER_TZ=Asia/Tokyo\n")
+    logs: list[str] = []
+    setup(f, "chromium", interactive=False, out=logs.append)
+    assert read_env(f, "BROWSER_LANG") == "ja-JP" and read_env(f, "BROWSER_TZ") == "Asia/Tokyo"
+    assert not any("BROWSER_LANG" in l or "BROWSER_TZ" in l for l in logs), logs
+
+
+def test_setup_writes_host_locale_defaults_and_reports_them(tmp_path, monkeypatch):
+    from assistant.cli import read_env
+    monkeypatch.setenv("KELO_HOST_LANG", "de-DE")
+    monkeypatch.setenv("KELO_HOST_TZ", "Europe/Berlin")
+    f = tmp_path / ".env"
+    logs: list[str] = []
+    setup(f, "chromium", interactive=False, out=logs.append)
+    assert read_env(f, "BROWSER_LANG") == "de-DE"
+    assert read_env(f, "BROWSER_TZ") == "Europe/Berlin"
+    assert any("BROWSER_LANG=de-DE" in l and "BROWSER_TZ=Europe/Berlin" in l for l in logs), logs
+    # Rerun with different host values must not overwrite existing .env lines
+    monkeypatch.setenv("KELO_HOST_LANG", "fr-FR")
+    monkeypatch.setenv("KELO_HOST_TZ", "Europe/Paris")
+    setup(f, "chromium", interactive=False, out=lambda _: None)
+    assert read_env(f, "BROWSER_LANG") == "de-DE"
+    assert read_env(f, "BROWSER_TZ") == "Europe/Berlin"

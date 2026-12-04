@@ -333,6 +333,16 @@ private func msg(_ key: String, mine: Bool, _ text: String, id: Int64? = nil) ->
         #expect(ReportRules.body(d, reply: "bad", asked: "my question", appVersion: "1.0")["asked"]?.stringValue == "my question")
     }
 
+    @Test func aLongEarlierQuestionAndCommentAreSentFirstPartNotRefused() {
+        var d = ReportDraft(reason: .other, comment: String(repeating: "c", count: 1_001), includeAsked: true)
+        #expect(ReportRules.commentCut(d.comment))
+        let body = ReportRules.body(d, reply: "bad", asked: String(repeating: "q", count: 5_000), appVersion: "1.0")
+        #expect(body["asked"]?.stringValue?.count == ReportRules.maxAsked)
+        #expect(body["comment"]?.stringValue?.count == ReportRules.maxComment)
+        d.comment = ""
+        #expect(!ReportRules.commentCut(d.comment))
+    }
+
     @Test func smallFormats() {
         #expect(CardCountdown.text(272) == "4:32")
         #expect(CardCountdown.text(-3) == "0:00")

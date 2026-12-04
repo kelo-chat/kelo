@@ -71,8 +71,14 @@ MAX_OPEN_PARTS = 3              # part-uploads that may be open at once
 PART_ID = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 INCOMING = ".incoming"          # where a file is written while it arrives (hidden, inside the storage cap); moved to uploads/ when whole
 MAX_READ = 200_000
-MAX_WRITE = 100_000
 SKILL_NOTES_DIR = "notes/skills"   # notes/skills/<skill id>.md: this server's notes on a skill (read_skill appends them)
+
+
+def cut_note(more: int) -> str:
+    """The note an agent's read carries when the file is longer than MAX_READ."""
+    return f"[truncated: {more} more bytes]"
+
+
 SKILL_NOTES_MAX = 6_000            # bytes one such file may hold (and characters shown after the skill)
 HISTORY_KEEP = 20
 TRASH = ".trash"        # deleted results (deliverables.py: files straight in it, index.json) and deleted agent files (Home.trash: one folder each)
@@ -363,15 +369,43 @@ class Home:
         return norm in OWNER_MEMORY or norm == "memory" or norm.startswith("memory/")
 
     # ------------------------------------------------------------------ operations
-    def read(self, rel: str) -> str:
+    @property
+    def tool_output_dir(self) -> Path:
+        """The server's store for long tool output (tool_output.py): next to the home folder, never inside it."""
+        return self.root.parent / "tool-output"
+
+    def read(self, rel: str, *, whole: bool = False, lax: bool = False) -> str:
+        """The text of a file. The agent's read is cut at MAX_READ with a note. `whole` returns every byte as text: refused when the
+        bytes are not UTF-8 (the owner's file editor: a saved replaced read would change the file), or with `lax` (read_file, which
+        pages through it by offset so nothing is left out) shown with replacement characters."""
         target, norm = self._resolve(rel, must_exist=True)
         if target.is_dir():
             raise HomeError(f"{norm} is a directory; use list_files")
         if target.suffix.lower() not in ALLOWED_SUFFIXES:
             raise HomeError("only text files (.md .txt .yaml .json) can be read")
         data = target.read_bytes()
+        if whole:
+            if lax:
+                return data.decode("utf-8", "replace")
+            try:
+                return data.decode("utf-8")
+            except UnicodeDecodeError:
+                raise HomeError(t("{norm} is not UTF-8 text, so it cannot be opened for editing", norm=norm)) from None
         text = data[:MAX_READ].decode("utf-8", "replace")
-        return text + (f"\n[truncated: {len(data) - MAX_READ} more bytes]" if len(data) > MAX_READ else "")
+        return text + (f"\n{cut_note(len(data) - MAX_READ)}" if len(data) > MAX_READ else "")
+
+    def read_was_cut(self, rel: str) -> bool:
+        """True when the agent's read of this file is cut: the file is longer than MAX_READ bytes (read() then carries the note)."""
+        target, _ = self._resolve(rel)
+        return target.is_file() and target.stat().st_size > MAX_READ
+
+    def read_for_update(self, rel: str) -> str:
+        """The whole text of a file the caller changes and writes back: "" when the file is not there. A file that is not UTF-8 is
+        refused, never replaced (the write would lose its bytes). A cut read here would be saved as a cut file."""
+        target, _ = self._resolve(rel)
+        if not target.exists():
+            return ""
+        return self.read(rel, whole=True)
 
     def list(self, rel: str = "") -> list[dict[str, Any]]:
         if rel.strip() in ("", ".", "/"):
@@ -453,8 +487,6 @@ class Home:
             raise HomeError(f"you can write only {', '.join((*CORE, *SIDE_FILES))} and files inside {', '.join(d + '/' for d in WRITABLE_DIRS)}")
         if target.suffix.lower() not in ALLOWED_SUFFIXES:
             raise HomeError("only .md .txt .yaml .json files can be written")
-        if len(content.encode("utf-8")) > MAX_WRITE:
-            raise HomeError(f"file too large (limit {MAX_WRITE} bytes); keep it short and current")
         if norm.startswith(SKILL_NOTES_DIR + "/") and len(content.encode("utf-8")) > SKILL_NOTES_MAX:
             raise HomeError(f"notes on a skill are limited to {SKILL_NOTES_MAX} bytes; keep only what helps next time")
         if target.exists() and target.is_dir():
@@ -980,6 +1012,8 @@ class Home:
         files = self.tree()
         files = [t for t in files if t["path"] != INBOX_FILE]   # it changes with every note; the turn's note carries it
         listing = ", ".join(f"{t['path']} ({t['bytes']}B)" for t in files[:60])
+        if len(files) > 60:   # the prompt lists 60 files; the rest are one listing away
+            listing += f", +{len(files) - 60} more (list_files lists all)"
         ups = self.uploads()
         parts = ["## Your Files",
                  "Current contents are below; read_file only what is not shown or what you just changed.",

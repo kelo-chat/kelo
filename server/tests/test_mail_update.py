@@ -436,6 +436,32 @@ async def test_only_trash_asks_and_only_once_per_batch(tmp_path):
     no_deletion(fake)
 
 
+async def test_a_trash_whose_batch_finder_breaks_moves_nothing(tmp_path):
+    """The hold of email_update finds the batch once (the card's count). If it breaks for any reason the call is refused: it must not
+    go on to a fresh search at run time that trashes whatever matches THEN."""
+    fake = FakeImap()
+    for u in range(1, 4):
+        fake.add(Msg(u, subject=f"Sale {u}", cat="promotions"))
+    _, mail, tools = await connected(tmp_path, fake)
+    asked = []
+
+    async def approve(req):
+        asked.append(req)
+        return True
+
+    async def broken(*a, **k):
+        raise OSError("the mail server dropped the connection")
+    mail.plan = broken
+    token = current_call.set("call-trash")
+    try:
+        out, err, approved, _ = await _execute(ToolCall("call-trash", "email_update", json.dumps({"action": "trash", "query": "category:promotions"})),
+                                               {"email_update": tools["email_update"]}, approve)
+    finally:
+        current_call.reset(token)
+    assert err and out.startswith("Error: email_update was not run") and asked == []
+    no_deletion(fake)
+
+
 async def test_trash_does_only_what_the_card_showed(tmp_path):
     fake = FakeImap()
     for u in range(1, 4):

@@ -438,6 +438,8 @@ data class ServerNotification(
     val provider: String = "",
     /** A card of a task marked urgent at setup: time matters (its own louder channel; the body says by when and what is missed) */
     val urgent: Boolean = false,
+    /** The source of the task the card is about ("chat" for a chat reply; "" from an older server): a chat reply's card opens the chat */
+    @SerialName("task_source") val taskSource: String = "",
 )
 
 @Serializable

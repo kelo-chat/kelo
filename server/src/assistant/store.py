@@ -14,8 +14,10 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from cryptography.fernet import Fernet, InvalidToken
 
@@ -57,12 +59,12 @@ CREATE TABLE IF NOT EXISTS conversation_summary (
     memory_flushes INTEGER NOT NULL DEFAULT 0, last_memory_flush_at REAL);
 CREATE TABLE IF NOT EXISTS usage (
     day TEXT PRIMARY KEY, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
-    cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0);
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0, reasoning_tokens INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS usage_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, day TEXT NOT NULL, kind TEXT NOT NULL, task_id INTEGER,
     provider TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', input_tokens INTEGER NOT NULL DEFAULT 0,
     output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0,
-    note TEXT NOT NULL DEFAULT '');
+    reasoning_tokens INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS usage_events_day ON usage_events(day);
 CREATE TABLE IF NOT EXISTS learned_rules (
     id INTEGER PRIMARY KEY AUTOINCREMENT, rule TEXT NOT NULL, evidence TEXT NOT NULL DEFAULT '', date TEXT NOT NULL,
@@ -116,7 +118,8 @@ CREATE TABLE IF NOT EXISTS pay_attempts (
     id TEXT PRIMARY KEY, approval_id TEXT NOT NULL, terms_id TEXT NOT NULL, owner TEXT NOT NULL, task TEXT NOT NULL DEFAULT '',
     merchant_origin TEXT NOT NULL, state TEXT NOT NULL, pressed_at REAL, evidence TEXT NOT NULL DEFAULT '',
     receipt_digest TEXT NOT NULL DEFAULT '', receipt_text TEXT NOT NULL DEFAULT '', check_jobs TEXT NOT NULL DEFAULT '[]',
-    created_at REAL NOT NULL, updated_at REAL NOT NULL);
+    created_at REAL NOT NULL, updated_at REAL NOT NULL, confirmed_at REAL, confirm_control TEXT NOT NULL DEFAULT '', answer_count INTEGER NOT NULL DEFAULT 0,
+    told_at REAL, looked_at REAL);
 CREATE INDEX IF NOT EXISTS pay_attempts_by_owner ON pay_attempts(owner, task, state);
 CREATE TABLE IF NOT EXISTS forget_tombstones (
     id TEXT PRIMARY KEY, label TEXT NOT NULL, terms TEXT NOT NULL DEFAULT '[]', created_at REAL NOT NULL, removed TEXT NOT NULL DEFAULT '{}');
@@ -147,10 +150,6 @@ PROFILE_KEYS = ("user_name", "agent_name", "provider", "model", "fallback_provid
 # what an unset key reads as: "tone" is how Kelo talks to the user (prompt.TONES), polite unless the owner picked friendly
 PROFILE_DEFAULTS = {"tone": "polite"}
 GOAL_STATUSES = ("tracking", "done")
-
-
-def _today() -> str:
-    return time.strftime("%Y-%m-%d")
 
 
 def _load_key(path: str | Path, secret: str | None) -> bytes:
@@ -217,6 +216,14 @@ def backfill_call_ids(db: sqlite3.Connection) -> bool:
     return True
 
 
+class OnceTaken(Exception):
+    """The message's once_key is already stored: `message_id` is the message it made (add_message_first)."""
+
+    def __init__(self, message_id: int) -> None:
+        super().__init__(message_id)
+        self.message_id = message_id
+
+
 class Store:
     def __init__(self, path: str | Path = ":memory:", secret_key: str | None = None, keyguard: KeyGuard | None = None):
         if str(path) != ":memory:":
@@ -247,16 +254,39 @@ class Store:
                 self._db.execute("ALTER TABLE devices ADD COLUMN e2e_only INTEGER NOT NULL DEFAULT 0")
             if "approval_key" not in {r[1] for r in self._db.execute("PRAGMA table_info(devices)")}:   # before signed payment approvals
                 self._db.execute("ALTER TABLE devices ADD COLUMN approval_key TEXT NOT NULL DEFAULT ''")
+            have = {r[1] for r in self._db.execute("PRAGMA table_info(pay_attempts)")}
+            for col, ddl in (("confirmed_at", "REAL"), ("confirm_control", "TEXT NOT NULL DEFAULT ''"), ("answer_count", "INTEGER NOT NULL DEFAULT 0")):   # before one approval = its answers (pay_terms.AttemptJournal.answer)
+                if col not in have:
+                    self._db.execute(f"ALTER TABLE pay_attempts ADD COLUMN {col} {ddl}")
+            if "told_at" not in have:   # before a restart told a pressed order (pay_terms.AttemptJournal.cut_pressed)
+                self._db.execute("ALTER TABLE pay_attempts ADD COLUMN told_at REAL")
+                # a pressed row that exists now was either told at the end of its task already (that mark was memory only) or belongs to a job
+                # this start cuts, which tells it: only the rows of jobs cut at this start stay untold (the owner, 2026-12-02, item 2c)
+                cut = ("AND owner NOT IN (SELECT tab FROM workers WHERE status = 'running' OR (status = 'interrupted' AND auto_resume = 1))"
+                       if self._db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workers'").fetchone() else "")
+                self._db.execute(f"UPDATE pay_attempts SET told_at = ? WHERE state = 'pressed' {cut}", (time.time(),))
+            if "looked_at" not in have:   # when a model recorded an outcome for the attempt with purchase_result (read the shop's own page)
+                self._db.execute("ALTER TABLE pay_attempts ADD COLUMN looked_at REAL")
+            if "answer_count" not in have and "confirmed_at" in have:   # a row answered before the count existed: one answer
+                self._db.execute("UPDATE pay_attempts SET answer_count = 1 WHERE confirmed_at IS NOT NULL")
+            if "approval_sig_v" not in {r[1] for r in self._db.execute("PRAGMA table_info(devices)")}:   # before the card hash (v2)
+                self._db.execute("ALTER TABLE devices ADD COLUMN approval_sig_v INTEGER NOT NULL DEFAULT 1")
             have = {r[1] for r in self._db.execute("PRAGMA table_info(messages)")}
             for col in ("reaction", "reaction_hold", "reaction_next", "via", "author", "steps", "call_id", "once_key"):   # reactions on the owner's messages (reactions.py); via = the messenger a message came from; author = owner/forwarded/tapped (owner_messages.py); steps = the tool steps of an assistant reply, for the model only (reply_text.py); call_id = the in-app call a message belongs to (calls.py), "" for everything else
                 if col not in have:
                     self._db.execute(f"ALTER TABLE messages ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+            for col, decl in (("once_started", "INTEGER NOT NULL DEFAULT 0"), ("once_note", "TEXT NOT NULL DEFAULT ''")):   # the app's own message id: was a turn started for it, what its write settled (talk_once.py)
+                if col not in have:
+                    self._db.execute(f"ALTER TABLE messages ADD COLUMN {col} {decl}")
             # a visible delivery's message is stored once per delivery key (deliveries.py): the same key never makes a second message
             self._db.execute("CREATE UNIQUE INDEX IF NOT EXISTS messages_once ON messages(once_key) WHERE once_key != ''")
             have = {r[1] for r in self._db.execute("PRAGMA table_info(usage)")}
-            for col in ("cache_read_tokens", "cache_write_tokens"):   # a database made before the cached share was counted: rows kept
+            for col in ("cache_read_tokens", "cache_write_tokens", "reasoning_tokens"):   # a database made before the cached / reasoning share was counted: rows kept
                 if col not in have:
                     self._db.execute(f"ALTER TABLE usage ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0")
+            have = {r[1] for r in self._db.execute("PRAGMA table_info(usage_events)")}
+            if "reasoning_tokens" not in have:   # a database made before the reasoning tokens were kept: old records read 0
+                self._db.execute("ALTER TABLE usage_events ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0")
             self._db.executescript(SEARCH_INDEX)   # the triggers keep the index in step from now on
             if not index_was_there:               # a database made before the search existed: index what is already there, once
                 self._backfill_search_index()
@@ -334,28 +364,105 @@ class Store:
                           "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (k, v.strip()))
         return self.profile()
 
+    def owner_zone(self) -> ZoneInfo:
+        """The owner's zone: the profile zone (the one the phone and chat keep current, zone_follow.py); UTC while none is set."""
+        try:
+            return ZoneInfo(self.profile().get("timezone") or "UTC")
+        except Exception:  # noqa: BLE001 - an unknown name reads as UTC, as proactive.tz() does
+            return ZoneInfo("UTC")
+
+    def day(self, ts: float | None = None) -> str:
+        """The owner's calendar day (YYYY-MM-DD) of a time (now by default): the server's own zone (UTC in a container) is not the owner's."""
+        return datetime.fromtimestamp(time.time() if ts is None else ts, self.owner_zone()).strftime("%Y-%m-%d")
+
     # ---- conversation (one continuous chat)
     def add_message(self, role: str, content: str, via: str = "", author: str = "", steps: str = "", call_id: str = "",
-                    once_key: str = "") -> int:
+                    once_key: str = "", also: Callable[[sqlite3.Connection, int], Any] | None = None) -> int:
         """`via`: the messenger the message came through ("telegram"); "" for the app. `author`: owner, forwarded or tapped for the
         owner's own user messages (owner_messages.py); "" for everything else, hidden handoff rows included. `steps`: the reply's
         tool steps in one line (reply_text.py), read by the model only; the apps never get it. `call_id`: the in-app call these words
-        belong to (the call id the app sent, calls.py); "" otherwise."""
-        if once_key:   # a delivery's message: stored once, the existing one is given back when the same key comes again
-            with self._lock:
+        belong to (the call id the app sent, calls.py); "" otherwise. `also(db, message_id)`: more writes that belong to this message (a
+        notice's buttons and the offer they carry, situation_offers.OfferBook.post): they run on the connection, in the same lock and the
+        same commit as the insert, so there is never a message without them or them without the message; not run again when the message
+        of this `once_key` already exists (a delivery sent again), which is what makes the posting idempotent."""
+        with self._lock:
+            if once_key:   # a delivery's message: stored once, the existing one is given back when the same key comes again
                 got = self._db.execute("SELECT id FROM messages WHERE once_key = ?", (once_key,)).fetchone()
                 if got is not None:
                     return int(got[0])
-                cur = self._db.execute("INSERT INTO messages(role, content, created_at, via, author, steps, call_id, once_key) "
-                                       "VALUES(?,?,?,?,?,?,?,?)", (role, content, time.time(), via, author, steps, call_id, once_key))
-                self._db.commit()
-                return cur.lastrowid or 0
-        return self._run("INSERT INTO messages(role, content, created_at, via, author, steps, call_id) VALUES(?,?,?,?,?,?,?)",
-                         (role, content, time.time(), via, author, steps, call_id)).lastrowid or 0
+                cols, vals = "role, content, created_at, via, author, steps, call_id, once_key", (role, content, time.time(), via, author, steps, call_id, once_key)
+            else:
+                cols, vals = "role, content, created_at, via, author, steps, call_id", (role, content, time.time(), via, author, steps, call_id)
+            try:
+                cur = self._db.execute(f"INSERT INTO messages({cols}) VALUES({','.join('?' * len(vals))})", vals)
+                if also is not None:
+                    also(self._db, cur.lastrowid or 0)
+            except Exception:
+                self._db.rollback()
+                raise
+            self._db.commit()
+            return cur.lastrowid or 0
+
+    def add_message_first(self, role: str, content: str, *, via: str = "", author: str = "", call_id: str = "",
+                          first: Callable[[sqlite3.Connection], Any] | None = None, once_key: str = "",
+                          note: Callable[[Any], str] | None = None) -> tuple[int, Any]:
+        """A message and what `first(db)` does to the database, in ONE write: `first` runs on the connection before the insert (it executes
+        its statements and does not commit) and its value comes back with the message id. If either fails, neither is kept, so an offer's
+        state never changes without the owner's message that answered it, nor the message without the state (situation_offers.py).
+        `once_key`: the app's own id for this message (talk_once.py): a key already stored rolls everything back and raises OnceTaken(the
+        stored message's id): the same id never makes a second message."""
+        with self._lock:
+            try:
+                out = first(self._db) if first is not None else None
+                if once_key:   # `note(out)`: what the write settled, kept with the message so a repeat that has to start its turn acts on it
+                    cur = self._db.execute("INSERT INTO messages(role, content, created_at, via, author, steps, call_id, once_key, once_note) "
+                                           "VALUES(?,?,?,?,?,?,?,?,?)", (role, content, time.time(), via, author, "", call_id, once_key,
+                                                                         note(out) if note is not None else ""))
+                else:
+                    cur = self._db.execute("INSERT INTO messages(role, content, created_at, via, author, steps, call_id) VALUES(?,?,?,?,?,?,?)",
+                                           (role, content, time.time(), via, author, "", call_id))
+            except sqlite3.IntegrityError:
+                self._db.rollback()
+                got = self._db.execute("SELECT id FROM messages WHERE once_key = ?", (once_key,)).fetchone() if once_key else None
+                if got is not None:
+                    raise OnceTaken(int(got[0])) from None
+                raise
+            except Exception:
+                self._db.rollback()
+                raise
+            self._db.commit()
+            return cur.lastrowid or 0, out
+
+    def mark_turn_started(self, key: str) -> None:
+        """A turn was started for the message stored with this id (talk_once.py): a repeat of the id answers `again` from now on. A stored
+        message is never deleted for a failed start; it is started again by the repeat."""
+        with self._lock:
+            self._db.execute("UPDATE messages SET once_started = 1 WHERE once_key = ?", (key,))
+            self._db.commit()
+
+    def once_state(self, key: str) -> dict[str, Any] | None:
+        """The message stored with this id: {"id", "started" (a turn was started for it), "note" (what its write settled)}, or None."""
+        rows = self._all("SELECT id, once_started, once_note FROM messages WHERE once_key = ?", (key,))
+        return {"id": int(rows[0]["id"]), "started": bool(rows[0]["once_started"]), "note": str(rows[0]["once_note"] or "")} if rows else None
 
     def message_by_once_key(self, key: str) -> int | None:
         rows = self._all("SELECT id FROM messages WHERE once_key = ?", (key,))
         return int(rows[0]["id"]) if rows else None
+
+    def once_record(self, key: str) -> dict[str, Any] | None:
+        """The stored message with this once key: its text, call and the record its first write kept (talk_once.py), or None."""
+        rows = self._all("SELECT id, content, call_id, once_started, once_note FROM messages WHERE once_key = ?", (key,))
+        if not rows:
+            return None
+        r = rows[0]
+        return {"id": int(r["id"]), "content": str(r["content"] or ""), "call": str(r["call_id"] or ""),
+                "started": bool(r["once_started"]), "note": str(r["once_note"] or "")}
+
+    def set_once_note(self, key: str, note: str) -> None:
+        """Replaces the record of a stored message (talk_once.py): what the first attempt consumed after the write is kept with it."""
+        with self._lock:
+            self._db.execute("UPDATE messages SET once_note = ? WHERE once_key = ?", (note, key))
+            self._db.commit()
 
     def message_count(self) -> int:
         """How many messages the conversation holds (the owner's and the assistant's)."""
@@ -364,12 +471,15 @@ class Store:
     def messages(self, *, limit: int = 100, before_id: int | None = None) -> list[dict[str, Any]]:
         """Newest `limit` messages (before `before_id` if given), oldest first."""
         rows = self._all(
-            "SELECT id, role, content, created_at, reaction, via, author, call_id FROM messages WHERE (? IS NULL OR id < ?) "
+            "SELECT id, role, content, created_at, reaction, via, author, call_id, once_key FROM messages WHERE (? IS NULL OR id < ?) "
             "ORDER BY id DESC LIMIT ?", (before_id, before_id, limit))
         return rows[::-1]
 
-    def messages_after(self, after_id: int, *, before_id: int | None = None, limit: int = 2000) -> list[dict[str, Any]]:
-        """The newest `limit` messages with after_id < id (< before_id if given), oldest first."""
+    def messages_after(self, after_id: int, *, before_id: int | None = None, limit: int | None = None) -> list[dict[str, Any]]:
+        """The newest `limit` messages (all when None) with after_id < id (< before_id if given), oldest first."""
+        if limit is None:
+            return self._all("SELECT id, role, content, created_at, via, steps FROM messages WHERE id > ? AND (? IS NULL OR id < ?) ORDER BY id ASC",
+                             (after_id, before_id, before_id))
         rows = self._all("SELECT id, role, content, created_at, via, steps FROM messages WHERE id > ? AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?",
                          (after_id, before_id, before_id, limit))
         return rows[::-1]
@@ -778,7 +888,7 @@ class Store:
 
     # the log of everything that touches the vault. Only the app can read it; the agent has no tool for it, and nothing deletes single entries.
     def add_vault_log(self, item: str, action: str, detail: str = "", ok: bool = True) -> None:
-        self._run("INSERT INTO vault_log(ts, item, action, detail, ok) VALUES(?,?,?,?,?)", (time.time(), item, action, detail[:300], int(ok)))
+        self._run("INSERT INTO vault_log(ts, item, action, detail, ok) VALUES(?,?,?,?,?)", (time.time(), item, action, detail, int(ok)))
         self._run("DELETE FROM vault_log WHERE id <= (SELECT MAX(id) FROM vault_log) - ?", (LOG_KEEP,))
 
     def vault_log(self, limit: int = 100) -> list[dict[str, Any]]:
@@ -839,6 +949,14 @@ class Store:
         """The device's approval public key (base64 SubjectPublicKeyInfo DER), "" when it has none."""
         rows = self._all("SELECT approval_key FROM devices WHERE id = ?", (device_id,))
         return rows[0]["approval_key"] if rows else ""
+
+    def approval_sig_v(self, device_id: int) -> int:
+        """The newest payment signature version this device has signed with (1 until it signs v2): it never goes back (api/approvals.py)."""
+        rows = self._all("SELECT approval_sig_v FROM devices WHERE id = ?", (device_id,))
+        return int(rows[0]["approval_sig_v"]) if rows else 1
+
+    def raise_approval_sig_v(self, device_id: int, version: int) -> None:
+        self._run("UPDATE devices SET approval_sig_v = MAX(approval_sig_v, ?) WHERE id = ?", (version, device_id))
 
     def set_approval_key(self, device_id: int, public_key: str) -> bool:
         return self._run("UPDATE devices SET approval_key = ? WHERE id = ?", (public_key, device_id)).rowcount > 0
@@ -918,22 +1036,27 @@ class Store:
     USAGE_KEEP_DAYS = 400
     USAGE_KEEP_ROWS = 200_000
     _USAGE_SUMS = ("COALESCE(SUM(input_tokens),0) AS input_tokens, COALESCE(SUM(output_tokens),0) AS output_tokens, "
-                   "COALESCE(SUM(cache_read_tokens),0) AS cache_read_tokens, COALESCE(SUM(cache_write_tokens),0) AS cache_write_tokens")
+                   "COALESCE(SUM(cache_read_tokens),0) AS cache_read_tokens, COALESCE(SUM(cache_write_tokens),0) AS cache_write_tokens, "
+                   "COALESCE(SUM(reasoning_tokens),0) AS reasoning_tokens")
 
-    def add_usage(self, input_tokens: int, output_tokens: int, cache_read_tokens: int = 0, cache_write_tokens: int = 0) -> None:
-        self._run("INSERT INTO usage(day, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens) VALUES(?,?,?,?,?) "
+    def add_usage(self, input_tokens: int, output_tokens: int, cache_read_tokens: int = 0, cache_write_tokens: int = 0,
+                  reasoning_tokens: int = 0) -> None:
+        self._run("INSERT INTO usage(day, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens) "
+                  "VALUES(?,?,?,?,?,?) "
                   "ON CONFLICT(day) DO UPDATE SET input_tokens = input_tokens + excluded.input_tokens, "
                   "output_tokens = output_tokens + excluded.output_tokens, cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens, "
-                  "cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens",
-                  (_today(), int(input_tokens), int(output_tokens), int(cache_read_tokens), int(cache_write_tokens)))
+                  "cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens, "
+                  "reasoning_tokens = reasoning_tokens + excluded.reasoning_tokens",
+                  (self.day(), int(input_tokens), int(output_tokens), int(cache_read_tokens), int(cache_write_tokens), int(reasoning_tokens)))
 
     def add_usage_event(self, kind: str, *, provider: str = "", model: str = "", input_tokens: int = 0, output_tokens: int = 0,
-                        cache_read_tokens: int = 0, cache_write_tokens: int = 0, task_id: int | None = None, note: str = "") -> None:
-        """One model call: kept as a record and added to the day's totals."""
-        vals = [max(0, int(v or 0)) for v in (input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)]
+                        cache_read_tokens: int = 0, cache_write_tokens: int = 0, reasoning_tokens: int = 0, task_id: int | None = None,
+                        note: str = "") -> None:
+        """One model call: kept as a record and added to the day's totals. reasoning_tokens are part of output_tokens (0 = not reported)."""
+        vals = [max(0, int(v or 0)) for v in (input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens)]
         self._run("INSERT INTO usage_events(ts, day, kind, task_id, provider, model, input_tokens, output_tokens, cache_read_tokens, "
-                  "cache_write_tokens, note) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                  (time.time(), _today(), kind[:40], task_id, provider[:80], model[:120], *vals, note[:300]))
+                  "cache_write_tokens, reasoning_tokens, note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                  (time.time(), self.day(), kind[:40], task_id, provider[:80], model[:120], *vals, note[:300]))
         self.add_usage(*vals)
         self._usage_writes += 1
         if self._usage_writes % 500 == 0:
@@ -941,13 +1064,13 @@ class Store:
 
     def prune_usage_events(self) -> int:
         """Records older than USAGE_KEEP_DAYS go, and beyond the newest USAGE_KEEP_ROWS; the daily totals stay."""
-        cut = time.strftime("%Y-%m-%d", time.localtime(time.time() - self.USAGE_KEEP_DAYS * 86400))
+        cut = self.day(time.time() - self.USAGE_KEEP_DAYS * 86400)
         n = self._run("DELETE FROM usage_events WHERE day < ?", (cut,)).rowcount
         n += self._run("DELETE FROM usage_events WHERE id <= (SELECT MAX(id) FROM usage_events) - ?", (self.USAGE_KEEP_ROWS,)).rowcount
         return n
 
     def usage(self) -> dict[str, Any]:
-        today = self._all("SELECT input_tokens, output_tokens FROM usage WHERE day = ?", (_today(),))
+        today = self._all("SELECT input_tokens, output_tokens FROM usage WHERE day = ?", (self.day(),))
         total = self._all("SELECT COALESCE(SUM(input_tokens),0) AS i, COALESCE(SUM(output_tokens),0) AS o FROM usage")[0]
         t = today[0] if today else {"input_tokens": 0, "output_tokens": 0}
         return {"today": {"input_tokens": t["input_tokens"], "output_tokens": t["output_tokens"]},
@@ -955,7 +1078,7 @@ class Store:
 
     def usage_daily(self, since: str) -> list[dict[str, Any]]:
         """The daily totals from `since` (YYYY-MM-DD) on, oldest first."""
-        return self._all("SELECT day, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens FROM usage WHERE day >= ? "
+        return self._all("SELECT day, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens FROM usage WHERE day >= ? "
                          "ORDER BY day", (since,))
 
     def usage_by(self, column: str, since: str) -> list[dict[str, Any]]:

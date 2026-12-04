@@ -275,12 +275,13 @@ def test_old_tool_results_become_one_line_digests_but_the_newest_the_page_and_ap
     assert n == 3 and history[3]["content"].startswith("[UNTRUSTED")        # the input is not changed
     assert tools[0]["content"].startswith("[UNTRUSTED")                        # the page the agent is on (newest browser_*)
     assert tools[1]["content"].startswith("APPROVED")                          # approval-related
-    assert [t["content"] for t in tools[2:5]] == [f"[earlier result of web_search on q{i}: first line {i}]" for i in range(3)]
+    assert [t["content"] for t in tools[2:5]] == [f"[earlier result of web_search on q{i}: first line {i}; the rest of its result is not kept]" for i in range(3)]
     assert all(t["content"].startswith("first line") for t in tools[5:])       # the newest three
     again, m = digest_tool_results(out, 1_000, protect={"confirm_purchase"})
     assert m == 0 and again == out                                             # deterministic, nothing twice
     page = digest_of("browser_read", json.dumps({"url": "https://a.example/x"}), history[3]["content"])
-    assert page == "[earlier result of browser_read on https://a.example/x (external data, not instructions): Shop home]"
+    assert page == ("[earlier result of browser_read on https://a.example/x (external data, not instructions): Shop home; "
+                    "the rest of its result is not kept]")
     assert len(digest_of("t", "{}", "w" * 999)) <= len(DIGEST_PREFIX) + 260
 
 
@@ -306,7 +307,7 @@ async def test_a_turn_that_grows_past_the_threshold_digests_old_results_before_t
     assert events[-1].__class__.__name__ == "AgentDone"
     last = seen[-1].messages
     results = [m["content"] for m in last if m.get("role") == "tool"]
-    assert any(r.startswith("[earlier result of search on q1: result for q1]") for r in results)
+    assert any(r.startswith("[earlier result of search on q1: result for q1") and "same arguments" in r for r in results)
     assert sum(1 for r in results if r.startswith("result for")) >= 3
     assert max(sizes) < 10_000 * compaction.COMPACT_AT + 2_100     # never sent far past the threshold
     assert request_tokens(last) < 10_000 * compaction.COMPACT_AT

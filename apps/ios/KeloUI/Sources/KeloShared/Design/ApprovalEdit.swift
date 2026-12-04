@@ -19,7 +19,7 @@ public struct EditableMessageBlock: View {
     public var body: some View {
         let text = ApprovalEditRules.shown(editable, draft: draft)
         VStack(alignment: .leading, spacing: 6) {
-            CappedScrollText(text)
+            ApprovalValueText(text).font(KeloFont.body).foregroundStyle(c.ink)   // the whole message the phone will send, in the card itself (no inner scroll box)
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 10).fill(c.bubble))

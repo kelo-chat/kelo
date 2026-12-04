@@ -60,7 +60,7 @@ private struct BetaSheet: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text(L(R.string.beta_request)).font(KeloFont.titleMedium).foregroundStyle(c.ink)
                 MutedText(L(R.string.beta_sheet_note), small: true)
-                KeloTextField(L(R.string.beta_email_hint), text: $email, keyboard: .email, maxLength: 254) { send() }
+                KeloTextField(L(R.string.beta_email_hint), text: $email, keyboard: .email) { send() }
                 if tried && BetaRules.email(email) == nil { ErrorText(L(R.string.beta_email_invalid), small: true) }
                 if !model.err.isEmpty { ErrorText(model.err, small: true) }
                 PrimaryButton(L(model.busy ? R.string.beta_sending : R.string.beta_send), enabled: !model.busy && !email.isEmpty, busy: model.busy) { send() }

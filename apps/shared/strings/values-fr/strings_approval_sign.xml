@@ -5,5 +5,7 @@
     <string name="approval_sign_subtitle">Confirmez avec votre empreinte digitale ou votre visage</string>
     <string name="approval_sign_failed">Ce paiement n\'a pas pu être approuvé sur ce téléphone. Réessayez.</string>
     <string name="approval_sign_key_lost">La clé d\'approbation de ce téléphone est introuvable. Appairez à nouveau ce téléphone avec le serveur.</string>
+    <string name="approval_key_pair_again">Les paiements ne peuvent pas être approuvés sur ce téléphone : le serveur garde une autre clé d’approbation pour lui. Retirez ce téléphone dans Appareils, puis associez-le de nouveau.</string>
+    <string name="approval_key_not_registered">La clé d’approbation des paiements de ce téléphone n’a pas pu être enregistrée sur le serveur. Kelo réessaiera plus tard.</string>
     <string name="approval_pay_on_phone">Approuvez les paiements dans l\'application Kelo du téléphone.</string>
 </resources>

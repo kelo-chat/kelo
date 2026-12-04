@@ -45,6 +45,7 @@ from . import humanize as human
 from . import keypad
 from .page_paths import with_path
 from .browser import BrowserPolicyError, BrowserSession, browser_owner
+from ..tool_error import ToolError
 
 POLL_SECONDS = 2.0           # how often the page is looked at while a card waits
 WAIT_SECONDS = 600.0         # how long a card waits in a followed chat reply...
@@ -200,7 +201,7 @@ async def read_step(page: Any, judge: Any = None) -> tuple[dict[str, Any], Any]:
         if kind and (best is None or (got.get("code") and not best[0].get("code")) or (got.get("qr") and not best[0].get("qr"))):
             best = ({**got, "kind": kind}, frame)
     if best is None:
-        return {"kind": "", "text": "\n".join(texts)[:6000], "code": None, "qr": False, "timers": [], "resend": False,
+        return {"kind": "", "text": "\n".join(texts), "code": None, "qr": False, "timers": [], "resend": False,
                 "judged": {"kind": "none"} if answered else None}, None
     return best
 
@@ -480,6 +481,14 @@ def payment_step_tools(session: BrowserSession | None, steps: PaymentSteps | Non
     async def show(ev: dict[str, Any]) -> bool:
         return await emit_ui({k: v for k, v in ev.items() if k != "id"} | {"id": ev.get("id") or current_call.get()})
 
+    def press_words(plain: str) -> str:
+        """How the run finishes a payment: a payment checkout_review approved and checkout_submit pressed is answered by checkout_submit only (a plain
+        click on its confirmation is refused); any other payment keeps today's words."""
+        rid = session.pressed_payment() if session is not None else None
+        if rid and session.on_pressed_site():
+            return f"press it with checkout_submit(review_id='{rid}', ref=<its ref>) (a plain click on it is refused)"
+        return plain
+
     async def page_text() -> str:
         try:
             return await session.snapshot(handing=False)
@@ -625,21 +634,21 @@ def payment_step_tools(session: BrowserSession | None, steps: PaymentSteps | Non
             return ("The user did not answer the payment card in time. Do not click anything that pays. Tell the user the payment was not "
                     "finished and that they can ask again.\n\n" + await page_text())
         if sid_outcome == "new_code_manual":
-            session.allow_purchase(host, actions=2)
+            session.allow_purchase(host, actions=2, keep_press=True)   # OPEN: the 2 clicks have no source (reviews/kelo-self-imposed-limits.md:645-646; first commit 337a01b4)
             return ("The code ran out and the user asked for a new one, but no 'send again' button was found. Find the page's button that "
                     "sends or shows a new code and click it (covered for the next 2 clicks), then call payment_step_wait again.\n\n"
                     + await page_text())
-        session.allow_purchase(host, actions=2)   # the user's answer finishes the payment they approved: two clicks on that site
+        session.allow_purchase(host, actions=2, keep_press=True)   # the user's answer finishes the payment they approved: two clicks on that site (OPEN: no source for the 2, as above)
         if kind in ("app", "otp", "passkey"):
             note_path(payment, "app_approval", "smooth")
         if sid_outcome == "approved":
             await asyncio.sleep(min(POLL_SECONDS, 1.5))
             head = ("The user says they approved the payment in the other app. If the page now shows a button that finishes the payment "
-                    "(complete, confirm, done), click it now (covered by the approval for the next 2 clicks on this site). If the page "
+                    "(complete, confirm, done), " + press_words("click it now (covered by the approval for the next 2 clicks on this site)") + ". If the page "
                     "still shows the same approval step, the approval has not reached the site yet: call payment_step_wait again.")
         elif sid_outcome == "finishing":
             head = ("The page moved past the PIN the user entered on the keypad. The payment is being finished: if a button that "
-                    "completes it is left, click it (covered for the next 2 clicks on this site).")
+                    "completes it is left, " + press_words("click it (covered for the next 2 clicks on this site)") + ".")
         else:
             head = "The approval step is no longer on the page (it went through, or the user finished it themselves)."
         return (f"{head}{note} Then read the page and tell the user the result with the order or receipt number copied from the page; "
@@ -764,7 +773,7 @@ def payment_step_tools(session: BrowserSession | None, steps: PaymentSteps | Non
         whole = ""
         where = "a PIN box" if done.mode == "input" else "the page's keypad"
         return (f"Entered the saved payment PIN ({done.pressed} digits) in {where}{' in ' + done.frame if done.frame else ''}. You never see "
-                "it. Check the page: if a button that finishes the payment is left, click it (covered by the approval); then tell the "
+                "it. Check the page: if a button that finishes the payment is left, " + press_words("click it (covered by the approval)") + "; then tell the "
                 "user the result.\n\n" + text)
 
     async def hand_pad(payment: Any, pin: dict[str, Any] | None) -> str:
@@ -840,7 +849,7 @@ def request_pin_tools(pins: PaymentPins | None) -> list[Tool]:
         try:
             site = pin_site(args.get("site"))
         except PinError as e:
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
         reason = " ".join(str(args.get("reason") or "").split())[:200]
         req, state = await ask("payment_pin", name=site, label=reason or site, hosts=[site], reason=reason)
         if state == "saved":

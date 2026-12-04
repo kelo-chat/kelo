@@ -41,22 +41,39 @@ class Hit:
 # ---- known shapes ------------------------------------------------------------------------------------------------------------------
 _B = r"(?<![A-Za-z0-9_\-])"      # not glued to a longer word on the left
 _E = r"(?![A-Za-z0-9_\-])"       # nor on the right
+# The left edge of a known key family follows whether ordinary words can end in the letters its fixed start begins with (read with case):
+#   ANY   (no condition): the start mixes case or is punctuation, or its letters end no ordinary word: a key may follow a digit, a letter, "_", "-", an escape.
+#   UPPER: the start is all capitals (AKIA, SG.): an all-caps word can end in it, so no capital on the left; anything else may stand there.
+#   LOWER: the start begins with small letters that end ordinary words (sk-, rk_, pk_, ghs_): a digit or the end of an escape may stand on the
+#          left, never a letter, "_" or "-" (a snake_case or kebab-case compound would match).
+#   _ESC: the end of a JSON escape (\n \r \t) or of URL percent-encoding (%3D): decoded, a separator stands there.
+# Known and open: a LOWER key glued directly after a letter, "_" or "-" is found only by the random-token rule (when the glued word is long enough).
+_ESC = r"(?<=\\[nrt])|(?<=%[0-9A-Fa-f][0-9A-Fa-f])"
+_B_LOWER = r"(?:(?<![A-Za-z_\-])|" + _ESC + ")"
+_B_UPPER = r"(?:(?<![A-Z])|" + _ESC + ")"
+_B_ANY = ""
+KEY_EDGE = re.compile("(?:" + _B + "|" + _ESC + ")")   # where EVERY family may start (what ANY, UPPER and LOWER all accept): the masker reads a held word from here
 _KNOWN: list[tuple[re.Pattern[str], str, tuple[str, str], str]] = [
-    (re.compile(_B + r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|\Z)", re.S),
+    (re.compile(_B_ANY + r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|\Z)", re.S),
      "private_key", ("vault", ""), ""),
-    (re.compile(_B + r"sk-ant-[A-Za-z0-9_\-]{20,}" + _E), "api_key", ("provider", "anthropic"), "Anthropic"),
-    (re.compile(_B + r"sk-(?!ant-)(?:proj-|svcacct-|admin-)?[A-Za-z0-9_\-]{20,}" + _E), "api_key", ("provider", "openai"), "OpenAI"),
-    (re.compile(_B + r"(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}" + _E), "api_key", ("vault", ""), "Stripe"),
-    (re.compile(_B + r"(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})" + _E), "token", ("vault", ""), "GitHub"),
-    (re.compile(_B + r"glpat-[A-Za-z0-9_\-]{20,}" + _E), "token", ("vault", ""), "GitLab"),
-    (re.compile(_B + r"(?:xox[abposr]-|xapp-)[A-Za-z0-9\-]{10,}" + _E), "token", ("connector", "slack"), "Slack"),
-    (re.compile(_B + r"(?:AKIA|ASIA)[0-9A-Z]{16}" + _E), "api_key", ("vault", ""), "AWS"),
-    (re.compile(_B + r"AIza[0-9A-Za-z_\-]{35}" + _E), "api_key", ("vault", ""), "Google"),
-    (re.compile(_B + r"(?:npm_[A-Za-z0-9]{36}|hf_[A-Za-z]{30,}|xai-[A-Za-z0-9]{40,}|shp(?:at|ss|ca|pa)_[a-fA-F0-9]{32}|SG\.[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{20,})" + _E),
-     "api_key", ("vault", ""), ""),
-    (re.compile(_B + r"eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}" + _E), "token", ("vault", ""), ""),
+    (re.compile(_B_LOWER + r"sk-ant-[A-Za-z0-9_\-]{20,}" + _E), "api_key", ("provider", "anthropic"), "Anthropic"),
+    (re.compile(_B_LOWER + r"sk-(?!ant-)(?:proj-|svcacct-|admin-)?[A-Za-z0-9_\-]{20,}" + _E), "api_key", ("provider", "openai"), "OpenAI"),
+    (re.compile(_B_LOWER + r"(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}" + _E), "api_key", ("vault", ""), "Stripe"),
+    (re.compile(_B_LOWER + r"gh[pousr]_[A-Za-z0-9]{30,}" + _E), "token", ("vault", ""), "GitHub"),
+    (re.compile(_B_ANY + r"github_pat_[A-Za-z0-9_]{30,}" + _E), "token", ("vault", ""), "GitHub"),
+    (re.compile(_B_ANY + r"glpat-[A-Za-z0-9_\-]{20,}" + _E), "token", ("vault", ""), "GitLab"),
+    (re.compile(_B_ANY + r"(?:xox[abposr]-|xapp-)[A-Za-z0-9\-]{10,}" + _E), "token", ("connector", "slack"), "Slack"),
+    (re.compile(_B_UPPER + r"(?:AKIA|ASIA)[0-9A-Z]{16}" + _E), "api_key", ("vault", ""), "AWS"),
+    (re.compile(_B_ANY + r"AIza[0-9A-Za-z_\-]{35}" + _E), "api_key", ("vault", ""), "Google"),
+    (re.compile(_B_ANY + r"(?:npm_[A-Za-z0-9]{36}|hf_[A-Za-z]{30,}|xai-[A-Za-z0-9]{40,}|shp(?:at|ss|ca|pa)_[a-fA-F0-9]{32})" + _E), "api_key", ("vault", ""), ""),
+    (re.compile(_B_UPPER + r"SG\.[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{20,}" + _E), "api_key", ("vault", ""), ""),
+    (re.compile(_B_ANY + r"eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}" + _E), "token", ("vault", ""), ""),
     (re.compile(r"(?i)(?<![A-Za-z])bearer\s+([A-Za-z0-9_\-.~+/]{20,}=*)" + r"(?![A-Za-z0-9_\-.~+/=])"), "token", ("vault", ""), ""),
 ]
+
+# The fixed starts of the families whose edge lets a letter stand on their left (ANY and UPPER): the masker holds a word that contains one.
+KEY_STARTS = re.compile("|".join(("-----BEGIN", "AIza", "eyJ", "github_pat_", "glpat-", "xox[abposr]-", "xapp-", "npm_", "hf_", "xai-",
+                                   "shp(?:at|ss|ca|pa)_", "AKIA", "ASIA", r"SG\.")))
 
 # ---- card numbers ------------------------------------------------------------------------------------------------------------------
 _CARD = re.compile(r"(?<![\d\w-])(\d{4}[ -]?\d{4}[ -]?\d{4}[ -]?\d{1,7}|\d{4}[ -]?\d{6}[ -]?\d{5})(?![\d\w])")
@@ -156,7 +173,7 @@ def find(text: str, connector_patterns: ConnectorPatterns = (), names: Callable[
     hits: list[Hit] = []
     for cid, pat in connector_patterns:
         try:
-            rx = re.compile(_B + "(?:" + check_key_pattern(pat) + ")" + _E)
+            rx = re.compile(_B_LOWER + "(?:" + check_key_pattern(pat) + ")" + _E)
         except ValueError:
             continue
         label = ""

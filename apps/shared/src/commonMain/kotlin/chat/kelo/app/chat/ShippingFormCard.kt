@@ -129,10 +129,10 @@ private fun ShippingFormBody(ask: ShippingAsk, onOutcome: (ShippingOutcome) -> U
             if (ask.site.isNotBlank()) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(KeloIcons.Globe, contentDescription = null, tint = c.muted, modifier = Modifier.size(14.dp))
-                    Text(ask.site, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    ApprovalValueText(ask.site, style = MaterialTheme.typography.bodySmall, color = c.muted)
                 }
             }
-            if (ask.what.isNotBlank()) Text(ask.what, style = MaterialTheme.typography.bodyMedium, color = c.ink)
+            if (ask.what.isNotBlank()) ApprovalValueText(ask.what, style = MaterialTheme.typography.bodyMedium, color = c.ink)
         }
     }
     CountryPicker(form?.labels?.country?.ifBlank { null } ?: string(Res.string.shipping_country), countries.countries, country) { cc ->
@@ -161,7 +161,7 @@ private fun ShippingFormBody(ask: ShippingAsk, onOutcome: (ShippingOutcome) -> U
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             FieldLabel(form?.labels?.nickname?.ifBlank { null } ?: string(Res.string.shipping_nickname), optional = false, optionalWord = "")
             AddressBox(
-                label, { label = it.take(40) }, placeholder = string(Res.string.shipping_nickname_hint),
+                label, { label = it }, placeholder = string(Res.string.shipping_nickname_hint),
                 keyboard = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done), enabled = !busy,
             )
         }

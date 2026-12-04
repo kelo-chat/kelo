@@ -93,7 +93,7 @@ struct ShippingEditPage: View {
         SubPage(L(profile == nil ? R.string.shipping_add : R.string.shipping_edit_title), onBack: onBack) {
             MyCard {
                 AddressRow(editor.form?.labels.nickname.nonEmptyText ?? L(R.string.shipping_nickname)) {
-                    KeloTextField(L(R.string.shipping_nickname_hint), text: $label, maxLength: AddressRules.maxLabel)
+                    KeloTextField(L(R.string.shipping_nickname_hint), text: $label)
                         .accessibilityIdentifier("kelo.shipping.nickname")
                 }
                 AddressFields(editor: editor, api: api, onCard: true)

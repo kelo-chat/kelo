@@ -348,7 +348,7 @@
   ],
   "base_url_envs": [],
   "default_headers": {},
-  "default_max_tokens": 16384,
+  "default_max_tokens": null,
   "signup_url": "https://build.nvidia.com/"
  },
  {
@@ -398,7 +398,7 @@
   ],
   "base_url_envs": [],
   "default_headers": {},
-  "default_max_tokens": 16384,
+  "default_max_tokens": null,
   "signup_url": "https://openrouter.ai/keys"
  },
  {
@@ -417,7 +417,7 @@
   ],
   "base_url_envs": [],
   "default_headers": {},
-  "default_max_tokens": 65536,
+  "default_max_tokens": null,
   "signup_url": ""
  },
  {

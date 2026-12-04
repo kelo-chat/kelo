@@ -127,6 +127,6 @@ Facts below are quoted from Google's documentation (checked November 2026).
   refreshes tokens through the broker.
 - `server/src/assistant/google_calendar.py` handles the Calendar account, the API calls, and the agent's tools: `gcal_calendars` and
   `gcal_events` read, while `gcal_create_event`, `gcal_update_event` and `gcal_delete_event` each show an approval card that says
-  what will change.
+  what will change. Kelo keeps a mark (event id and version, no content) of each event it added, changed or deleted, so a later change by someone else can be told apart; it is removed 60 days after the event.
 - The app's endpoints are `GET /api/google/calendar` (can the sign-in be used here, and if not, why; the connected accounts),
   `POST /api/google/web/start {"origin", "product": "gmail"|"calendar"}`, and `DELETE /api/credentials/{name}` to disconnect.

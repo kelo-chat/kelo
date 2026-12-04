@@ -74,9 +74,14 @@ def test_one_row_when_asked_not_to_split():
     assert r.rows(split=False) == [collapse_repeat(r.text())]
 
 
-def test_a_later_part_that_restates_an_earlier_one_is_not_stored_again():
-    r = said(P1 + "\n\n" + P2, ("web_search",), "\n\n" + P1_AGAIN + "\n\n" + P2_AGAIN)
+def test_a_later_part_that_is_an_earlier_one_word_for_word_is_not_stored_again():
+    r = said(P1 + "\n\n" + P2, ("web_search",), "\n\n" + P1 + "\n\n" + P2)
     assert r.rows() == [P1 + "\n\n" + P2]
+
+
+def test_a_later_part_that_says_an_earlier_one_in_other_words_is_stored_as_its_own_row():
+    r = said(P1 + "\n\n" + P2, ("web_search",), "\n\n" + P1_AGAIN + "\n\n" + P2_AGAIN)
+    assert r.rows() == [P1 + "\n\n" + P2, P1_AGAIN + "\n\n" + P2_AGAIN]
 
 
 def test_no_row_holds_the_text_of_another_row():
@@ -249,4 +254,4 @@ async def test_one_notification_per_reply_and_it_quotes_the_answer(tmp_path, mon
         await asyncio.sleep(0.3)
         notes = (await c.get("/api/notifications")).json()["items"]
     assert [n["type"] for n in notes] == ["task_done"]
-    assert notes[0]["body"] == result_line(ANSWER) and notes[0]["body"] != result_line(OPENER)
+    assert ANSWER in notes[0]["body"] and OPENER in notes[0]["body"]   # every part the chat showed, whole (Kelo Bot, Revision 3): the opener too

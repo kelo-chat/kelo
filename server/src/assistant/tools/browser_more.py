@@ -29,7 +29,7 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit
 
-from ..agent import Ours, Tool, ToolOutput, current_call, emit_ui, handover
+from ..agent import Ours, OursError, Tool, ToolOutput, current_call, emit_ui, handover
 from ..agent.fence import data
 from ..code_shelf import SHELF
 from ..browser_history import FRAME_BYTES, FRAME_WIDTH, ActionArchive
@@ -37,13 +37,14 @@ from ..deliverables import LibraryFileError
 from ..home import HomeError
 from ..data_trail import USES_PARAM
 from ..i18n import t
-from .browser import (DRAG_POINTS, BrowserPolicyError, BrowserSession, UploadFile, browser_owner, code_mask, one_run_tab, ref_check, site_of,
+from .browser import (DRAG_POINTS, tabs_block, BrowserPolicyError, BrowserSession, UploadFile, browser_owner, code_mask, one_run_tab, ref_check, site_of,
                       step_points)
 from .sites import registrable
 from .challenge import CHECK_TRIES, Challenge
 from .downloads import DownloadArea, DownloadError, blocked_name, clean_name
 from .login_code import AUTO_WINDOW_SECONDS, FoundCode, find_code, pick_auto_code
 from .takeover import TakeoverJournal
+from ..tool_error import ToolError
 
 NO_VISION_LOOK = "This model can't see pictures: use browser_read (only: controls)"
 LOOK_HEAD = ("A picture of the visible part of the page, {w}x{h} pixels. Boxes carry refs (e12): click those with browser_click "
@@ -101,13 +102,13 @@ class BrowserExtras:
         except (TypeError, ValueError):
             held = None
         if held is None:
-            return ("error: there is no held verification code with that number (it was used, or it expired after 10 minutes). Read the "
-                    "message again for a new handle, or ask the user to type the code in the live browser. Never ask for the code in chat.")
+            return (ToolError("error: there is no held verification code with that number (it was used, or it expired after 10 minutes). Read the "
+                    "message again for a new handle, or ask the user to type the code in the live browser. Never ask for the code in chat."))
         if urlsplit(self.session.current_url()).scheme != "https":
-            return "error: a code is typed only into an https page"
+            return ToolError("error: a code is typed only into an https page")
         if held.site and site_key(site) != held.site:
-            return (f"error: verification code #{held.ref} came from {held.site} and can be typed only into a page of that site; this page is "
-                    f"{site_key(site) or site}.")
+            return (ToolError(f"error: verification code #{held.ref} came from {held.site} and can be typed only into a page of that site; this page is "
+                    f"{site_key(site) or site}."))
         self._codes[current_call.get()] = (FoundCode(held.code, held.sender or "your phone", "", held.at, ref=held.ref), self.clock())
         return None
 
@@ -253,19 +254,19 @@ class BrowserExtras:
 
         async def save_download(args: dict[str, Any]) -> str:
             if s.downloads is None or self.files is None:
-                return "error: this server has no library to save downloads into"
+                return ToolError("error: this server has no library to save downloads into")
             try:
                 d = s.downloads.find(browser_owner.get(), str(args.get("name", "")))
                 name = clean_name(str(args.get("save_as") or d.name))
                 if blocked_name(name):
-                    return "error: programs and scripts are not kept in the library"
+                    return ToolError("error: programs and scripts are not kept in the library")
                 path = s.downloads.checked_file(d)
                 try:
                     saved = await asyncio.to_thread(self.files.save_from, name, path)   # a big file takes long to copy: never on the event loop
                 except FileNotFoundError:
                     raise s.downloads.gone(d) from None
             except (DownloadError, LibraryFileError, HomeError) as e:
-                return f"error: {e}"
+                return ToolError(f"error: {e}")
             return f"Saved to the user's library as files/{saved} ({human_size(d.received)})."
 
         async def upload(args: dict[str, Any]) -> str:
@@ -281,26 +282,26 @@ class BrowserExtras:
                     rows = await s.window_tabs(key)
                     if not rows:
                         return "This task has no browser window yet: open a page first."
-                    lines = [f"{'*' if r['active'] else ' '} {r['id']}: {r['title'] or '(no title)'} | {r['url'] or '(blank)'}"
-                             + (f" (opened from {r['opener']})" if r["opener"] else "") for r in rows]
-                    return "This task's tabs (* = the one you act in):\n" + "\n".join(lines)
+                    return tabs_block(rows)
                 if action == "switch":
                     if not tab:
-                        return "error: give the tab id from list"
+                        return ToolError("error: give the tab id from list")
                     await s.switch_tab(key, tab)
+                    await s.note_tabs(key)   # the rows come before the page text (the page budget is shared in order)
                     return await s.snapshot()
                 if action == "new":
                     await s.new_tab(key)
-                    return "A new empty tab is open in this task's window and it is the one you act in now. Open a page with browser_open."
+                    return ("A new empty tab is open in this task's window and it is the one you act in now. Open a page with browser_open.\n"
+                            + await s.tabs_note(key))
                 if action == "close":
                     if not tab:
-                        return "error: give the tab id from list"
+                        return ToolError("error: give the tab id from list")
                     await s.close_window_tab(key, tab)
                     active = next((r["id"] for r in await s.window_tabs(key) if r["active"]), "")
-                    return f"Tab {tab} is closed. This task's tab now: {active or 'none'}."
+                    return f"Tab {tab} is closed. This task's tab now: {active or 'none'}.\n" + await s.tabs_note(key)
             except BrowserPolicyError as e:
-                return f"error: {e}"
-            return "error: action must be list, switch, new or close"
+                return ToolError(f"error: {e}")
+            return ToolError("error: action must be list, switch, new or close")
 
         def check_upload(args: dict[str, Any]) -> str | None:
             paths = args.get("files")
@@ -319,13 +320,13 @@ class BrowserExtras:
 
         async def save_pdf(args: dict[str, Any]) -> str:
             if self.files is None:
-                return "error: this server has no library to save into"
+                return ToolError("error: this server has no library to save into")
             try:
                 data, title, url = await s.save_pdf()
                 base = clean_name(str(args.get("name") or title or urlsplit(url).hostname or "page"))
                 saved = self.files.save(base if base.lower().endswith(".pdf") else base + ".pdf", data)
             except (BrowserPolicyError, LibraryFileError, HomeError) as e:
-                return f"error: {e}"
+                return ToolError(f"error: {e}")
             return f"Saved the page as a PDF in the user's library: files/{saved} ({human_size(len(data))})."
 
         async def private(args: dict[str, Any]) -> str:
@@ -334,7 +335,7 @@ class BrowserExtras:
             try:
                 got = await s.set_private(on, carry if on else "")
             except BrowserPolicyError as e:
-                return f"error: {e}"
+                return ToolError(f"error: {e}")
             if not on:
                 return "Private browsing is off: this tab uses the normal browser profile again; everything of the private tab is gone."
             more = (f" The sign-in of {carry} was copied in ({got['carried']['cookies']} cookies, {got['carried']['storage']} storage items)."
@@ -359,24 +360,24 @@ class BrowserExtras:
                 if action == "forget":
                     return "Forgotten." if s.forget_site_state(site) else "There was nothing saved for that site."
             except BrowserPolicyError as e:
-                return f"error: {e}"
-            return "error: action must be save, load, forget or list"
+                return ToolError(f"error: {e}")
+            return ToolError("error: action must be save, load, forget or list")
 
         async def forget_site(args: dict[str, Any]) -> str:
             site = str(args.get("site") or "")
             try:
                 res = await s.forget_site(site)
             except BrowserPolicyError as e:
-                return f"Error: {e}"
+                return ToolError(f"Error: {e}")
             return await shown(res, t("Clearing site data"))
 
         async def try_site_again(args: dict[str, Any]) -> str:
             from ..schedule_grants import unattended_now   # imported here: schedule_grants imports the tools
             if unattended_now():
-                return "error: only the user's own request in the chat lifts a site's pause; a run nobody watches waits until it ends"
+                return ToolError("error: only the user's own request in the chat lifts a site's pause; a run nobody watches waits until it ends")
             key = registrable(site_of(str(args.get("site") or "")))
             if not key:
-                return "error: give the site's address or domain"
+                return ToolError("error: give the site's address or domain")
             paused = s.clear_pause(key)
             rested = s.clear_blocks(key)   # the short rest after repeated refusals goes too: the owner asked (Q-B4)
             if paused or rested:
@@ -385,13 +386,13 @@ class BrowserExtras:
 
         async def profiles_tool(args: dict[str, Any]) -> str:
             if self.profiles is None:
-                return "error: named browser profiles are not available here"
+                return ToolError("error: named browser profiles are not available here")
             action = str(args.get("action") or "")
             try:
                 if action == "create":
                     label = str(args.get("label") or "").strip()
                     if not label:
-                        return "error: give the profile a name (label)"
+                        return ToolError("error: give the profile a name (label)")
                     p = self.profiles.create_browser_profile(label)
                     return (f"Browser profile {p['id']} ({p['label']}) is made. It is not signed in anywhere yet. Hand a job to it with "
                             f"delegate(kind=browser, profile={p['id']}); the job signs in there once.")
@@ -402,10 +403,10 @@ class BrowserExtras:
                     return "Named browser profiles:\n" + "\n".join(
                         f"- {p['id']} · {p['label']} · " + (", ".join(x["site"] for x in p["sites"]) or "not signed in anywhere") for p in rows)
             except ValueError as e:
-                return f"error: {e}"
+                return ToolError(f"error: {e}")
             except Exception as e:  # noqa: BLE001 - a VaultError (locked keychain) is safe to show
-                return f"error: {e}"
-            return "error: action must be list or create"
+                return ToolError(f"error: {e}")
+            return ToolError("error: action must be list or create")
 
         def describe_profile_delete(args: dict[str, Any]) -> str:
             pid = str(args.get("profile") or "")
@@ -414,10 +415,10 @@ class BrowserExtras:
 
         async def profile_delete(args: dict[str, Any]) -> str:
             if self.profiles is None:
-                return "error: named browser profiles are not available here"
+                return ToolError("error: named browser profiles are not available here")
             pid = str(args.get("profile") or "").strip()
             if not any(p["id"] == pid for p in self.profiles.browser_profiles()):
-                return "error: no such profile; browser_profiles lists them"
+                return ToolError("error: no such profile; browser_profiles lists them")
             await s.close_profile_windows(pid)
             self.profiles.delete_browser_profile(pid)
             return await shown(f"The browser profile {pid} and every sign-in kept in it are deleted.", t("Deleting a browser profile"))
@@ -436,7 +437,7 @@ class BrowserExtras:
             try:
                 site = site_of(str(args.get("site") or "") or s.current_host())
             except BrowserPolicyError as e:
-                return f"error: {e}"
+                return ToolError(f"error: {e}")
             if (why := getattr(s, "approve_pending", lambda _s: None)(site)) is not None:   # an approval on the phone has no code to find (2026-11-10)
                 return why
             ref = args.get("code_ref")
@@ -452,7 +453,7 @@ class BrowserExtras:
                 recent = await self.mail.recent(CODE_MINUTES)
                 found = find_code(recent, site)
             except Exception as e:  # noqa: BLE001 - a mailbox problem is reported, not raised
-                return f"error: could not read the mailbox ({str(e)[:160]})"
+                return ToolError(f"error: could not read the mailbox ({str(e)[:160]})")
             if found is None:
                 boxes = ", ".join(str(a.get("name") or "") for a in self.mail.accounts()) or "none"
                 return (f"No code found: {len(recent)} message(s) arrived in the last {CODE_MINUTES} minutes in the connected mailboxes "
@@ -480,12 +481,12 @@ class BrowserExtras:
         async def code_enter(args: dict[str, Any]) -> str:
             got = self._codes.pop(current_call.get(), None)
             if got is None:
-                return "error: the code is no longer held (it waited too long); call find_login_code again"
+                return ToolError("error: the code is no longer held (it waited too long); call find_login_code again")
             f = got[0]
             try:
                 text = await s.fill_code(f.code, selector=str(args.get("selector") or ""), submit=bool(args.get("submit", True)))
             except BrowserPolicyError as e:
-                return f"error: {e}"
+                return ToolError(f"error: {e}")
             if f.ref:
                 SHELF.forget(f.ref)      # single use
             return await shown(f"Found the code ({len(f.code)} digits) and typed it into the page after the user allowed it. The code is not kept.\n\n{text}",
@@ -521,14 +522,14 @@ class BrowserExtras:
                 if action == "type":
                     return await shown(await s.type_in_check(str(args.get("text") or "")), t("Trying the human check"))
             except (BrowserPolicyError, TypeError, ValueError) as e:
-                return Ours(f"error: {e}")
-            return Ours("error: action must be look, click, drag, type or hand_over")
+                return OursError(f"error: {e}")
+            return OursError("error: action must be look, click, drag, type or hand_over")
 
         async def look(args: dict[str, Any]) -> Any:
             try:
                 jpeg, w, h, _n = await s.look()
             except BrowserPolicyError as e:
-                return Ours(f"error: {e}")
+                return OursError(f"error: {e}")
             if jpeg is None:
                 return Ours("Could not take a picture of the page. Read it with browser_read instead.")
             page = await s.page()

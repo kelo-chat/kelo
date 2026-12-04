@@ -148,7 +148,14 @@ private fun AttachmentChip(a: Attachment, onRemove: () -> Unit) {
                 else Icon(if (a.image) KeloIcons.Image else KeloIcons.File, contentDescription = null, tint = c.muted, modifier = Modifier.size(22.dp))
             }
             Column(Modifier.padding(start = 8.dp).width(130.dp)) {
-                Text(a.name, style = MaterialTheme.typography.bodySmall, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                // one line, shortened in the middle like the chip in the chat; a tap shows the whole name (it wraps), so nothing is hidden
+                var whole by remember(a.id) { mutableStateOf(false) }
+                val short = MessageFileRules.chipName(a.name)
+                Text(
+                    if (whole) a.name else short, style = MaterialTheme.typography.bodySmall, color = c.ink,
+                    maxLines = if (whole) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clickable(enabled = short != a.name, role = Role.Button) { whole = !whole },
+                )
                 val status = when (a.state) {
                     AttachState.UPLOADING -> a.progress?.let { string(Res.string.attach_progress, (it * 100).toInt()) }
                         ?: string(Res.string.attach_preparing)

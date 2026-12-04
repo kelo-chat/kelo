@@ -5,7 +5,7 @@ import pytest
 
 from assistant import i18n
 from assistant.cli_runner import create_app
-from assistant.providers import ChatRequest, Done, ProviderError, TextDelta, Thinking, ToolCall, Usage, stream_chat
+from assistant.providers import ChatRequest, Done, ProviderError, Reasoning, TextDelta, Thinking, ToolCall, Usage, stream_chat
 from assistant.providers import cli_agents, cli_manage, cli_remote
 from test_server import Running
 
@@ -261,7 +261,7 @@ def test_every_event_type_can_cross_the_sidecar():
     import typing
     from assistant.providers.types import Event
     samples = {"TextDelta": TextDelta("x"), "ToolCall": ToolCall("i", "n", "{}"), "Usage": Usage(1, 2),
-               "Done": Done("stop"), "Thinking": Thinking()}
+               "Done": Done("stop"), "Thinking": Thinking(), "Reasoning": Reasoning("x")}
     assert {t.__name__ for t in typing.get_args(Event)} == set(samples), "add the new event to this test AND to cli_remote"
     for ev in samples.values():
         assert cli_remote.decode_event(cli_remote.encode_event(ev)) == ev

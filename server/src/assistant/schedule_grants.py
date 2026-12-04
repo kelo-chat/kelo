@@ -55,6 +55,7 @@ from .connector_rules import SEP
 from .effects import GRANTABLE, effect_of, norm_target  # noqa: F401  (norm_target: re-exported, other modules take it from here)
 from .i18n import N_, t
 from .wallet import CURRENCY, money_text, site_key, site_keys
+from .tool_error import ToolError
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schedule_grants (
@@ -77,7 +78,6 @@ CLICK_TOOLS = ("browser_click", "browser_click_at", "browser_drag")   # a point 
 APPLY_STEPS = ("apply", "form", "personal")   # browser commits an apply permission covers on its site (password fields never)
 SCOPES = ("schedule", "watcher", "job")
 MAX_WHAT = 80
-MAX_WORDS = 300
 MAX_TARGETS = 10
 MAX_COUNT = 100
 ACCOUNT_REFUSED = "a standing permission never covers sign-ups, account or password changes"
@@ -103,6 +103,8 @@ MISSES = {
     "task_other_item": "this task may buy only '{what}'; this order looks like something else",
     "task_again": ("this run already made the one purchase the permission covers; another payment or a changed total in the same run "
                    "needs the user's approval"),
+    "task_unsettled": ("an earlier try of this same run pressed pay and it was not settled from the shop's own page (nobody could tell whether "
+                       "the order went through); buying again needs the user's approval"),
     "task_used_up": "this task already made the {count} purchase(s) the user allowed; another one needs the user's approval",
     "task_other_card": "this task may pay only with the card '{card}'; this payment uses another card",
 }
@@ -157,8 +159,9 @@ def _sites(value: str) -> list[str]:
     return site_keys(_host(value))
 
 
-def _clip(value: Any, n: int = MAX_WORDS) -> str:
-    return " ".join(str(value or "").split())[:n] if isinstance(value, (str, int, float)) else ""
+def _clip(value: Any) -> str:
+    """The words as given, whitespace collapsed; never cut (what a schedule may do without asking is what the owner read)."""
+    return " ".join(str(value or "").split()) if isinstance(value, (str, int, float)) else ""
 
 
 def change_target(value: str) -> str:
@@ -256,6 +259,20 @@ def current_schedule_id() -> int | None:
     return cur()
 
 
+# The retry (or a "run now") of a schedule's occurrence whose first try pressed pay: what the model is told. Plain generic English; {site},
+# {amount} and {when} are filled in from the payment journal. The model reads the shop's own page and records purchase_result; code only
+# holds the gate and gives it the facts.
+SETTLE_BRIEF = ("An earlier attempt of this same scheduled run pressed a pay control at {site} for {amount} ({when}) and nobody has recorded "
+                "whether the order went through. Do this FIRST, before choosing or paying anything: read the shop's own order history or its "
+                "confirmation page and call purchase_result for that attempt. placed (with the order number and the shop's own words) when the "
+                "shop shows the order; not_placed (with what you saw) when the shop's own history clearly shows no such order; unknown only "
+                "when you truly cannot tell from the site. Press nothing again until it is recorded as not placed.")
+# the delegate answer when an earlier try of the same occurrence already placed its order: nothing starts, nobody is asked
+ALREADY_BOUGHT = ("Not started: this scheduled run already bought this. An earlier try of the same run placed the order at {site} ({amount}, "
+                  "{when}), so nothing is bought again and nobody is asked. Do not start another job and do not try another way. End this run "
+                  "as done and tell the owner in one plain sentence: \"Already bought this time: {site}, {amount}. Nothing was bought again.\"")
+
+
 def _run_key() -> str:
     """The run going on (its task), so that a standing permission covers one purchase per run: a second payment or a changed total
     in the same run asks."""
@@ -272,6 +289,9 @@ def unattended_now() -> bool:
 class ConditionalGrants:
     def __init__(self, store: Any, schedules: Any = None, wallet: Any = None, clock: Callable[[], float] = time.time):
         self.store, self.schedules, self.wallet, self.clock = store, schedules, wallet, clock
+        # every pay attempt (pay_terms rows) of the schedule occurrence the running turn belongs to, on every job tab of it: wired by the
+        # server; ConditionalGrants keeps no SQL of other tables. None / failing = no known attempt.
+        self.occurrence_attempts: Callable[[], list[dict[str, Any]]] | None = None
         self.watchers: Any = None   # watchers.Watchers, to name a watcher's grants
         self.workers: Any = None    # workers.Workers, to name a job's grants
         self.shipping: Any = None   # shipping.ShippingBook, to name a purchase permission's address
@@ -436,10 +456,10 @@ class ConditionalGrants:
         clean = list(dict.fromkeys(x for x in (norm(v) for v in targets) if x))[:MAX_TARGETS]
         site = next((x[5:] for x in clean if x.startswith("site:")), "")
         self.store._run("DELETE FROM schedule_grants WHERE scope = ? AND kind = ?", (scope, kind))
-        gid = self._insert(scope, sid, kind, meta, site=site, what=_clip(what, MAX_WORDS), targets=json.dumps(clean, ensure_ascii=False),
-                           template=_clip(template, 600), varies=_clip(varies), allow_delete=int(bool(allow_delete)),
+        gid = self._insert(scope, sid, kind, meta, site=site, what=_clip(what), targets=json.dumps(clean, ensure_ascii=False),
+                           template=_clip(template), varies=_clip(varies), allow_delete=int(bool(allow_delete)),
                            max_count=max(0, min(MAX_COUNT, int(max_count or 0))), from_approval=from_approval)
-        self.store.add_vault_log("tasks", "schedule-allowed", f"{scope} may {kind} without asking: {', '.join(clean)[:200]}")
+        self.store.add_vault_log("tasks", "schedule-allowed", f"{scope} may {kind} without asking: {', '.join(clean)}")
         return self.get(gid) or {}
 
     def add_apply(self, scope: str, site: str, what: str, *, max_count: int = 1, total_count: int = 0, from_approval: str = "",
@@ -449,10 +469,10 @@ class ConditionalGrants:
         scope, sid = self._scope_of(None, scope)
         site = _site(site)
         self.store._run("DELETE FROM schedule_grants WHERE scope = ? AND kind = 'apply'", (scope,))
-        gid = self._insert(scope, sid, "apply", meta, site=site, what=_clip(what, MAX_WHAT),
+        gid = self._insert(scope, sid, "apply", meta, site=site, what=_clip(what),
                            targets=json.dumps([f"site:{site}"], ensure_ascii=False), max_count=max(1, min(MAX_COUNT, int(max_count or 1))),
                            total_count=max(0, min(MAX_COUNT * 31, int(total_count or 0))), from_approval=from_approval)
-        self.store.add_vault_log("tasks", "schedule-allowed", f"{scope} may apply on {site} without asking: {what[:80]}, "
+        self.store.add_vault_log("tasks", "schedule-allowed", f"{scope} may apply on {site} without asking: {what}, "
                                  f"{max_count} per run" + (f", {total_count} in all" if total_count else ""))
         return self.get(gid) or {}
 
@@ -590,7 +610,9 @@ class ConditionalGrants:
     def purchase_check(self, host: str, amount: float, currency: str, summary: str, schedule_id: int | None = None,
                        card: dict[str, Any] | None = None) -> PurchaseCheck:
         """Whether a run of the task going on may complete this purchase on its own. Outside a task's run, or for a task without a
-        purchase grant: PurchaseCheck(None, "")."""
+        purchase grant: PurchaseCheck(None, "").
+        `summary` is the text the grant's `what` is compared with: callers pass the order's ITEM LINES (tools/purchase.py _item_text),
+        never the merchant's name, so a word of the shop's name cannot stand for an item (Revision 2)."""
         scopes = [f"schedule:{schedule_id}"] if schedule_id else self.scopes()
         rows = self._rows("purchase", scopes)
         if not rows:
@@ -600,8 +622,12 @@ class ConditionalGrants:
         if not here:
             return PurchaseCheck(None, "task_other_site", MISSES["task_other_site"].format(site=", ".join(r["site"] for r in rows)))
         r = here[0]
-        if self._bought_in_run(r):
+        if self._bought_in_run(r):   # this run's one purchase
             return PurchaseCheck(None, "task_again", MISSES["task_again"])
+        if self._occurrence_blocks():   # an earlier try of this occurrence: placed (bought already) or open and nobody could settle it
+            if self._occurrence_placed():
+                return PurchaseCheck(None, "task_again", MISSES["task_again"])
+            return PurchaseCheck(None, "task_unsettled", MISSES["task_unsettled"])
         if r["max_count"] and int(r["uses"] or 0) >= int(r["max_count"]):
             return PurchaseCheck(None, "task_used_up", MISSES["task_used_up"].format(count=r["max_count"]))
         if r["currency"] != cur:
@@ -628,9 +654,12 @@ class ConditionalGrants:
         if not rows:
             return ""
         r = rows[0]
-        return (f"The schedule's standing purchase permission covers only: '{r['what']}' on {r['site']}, at most "
+        line = (f"The schedule's standing purchase permission covers only: '{r['what']}' on {r['site']}, at most "
                 f"{money_text(r['max_amount'], r['currency'] or 'KRW')} per purchase. Name each line in checkout_review as the page "
                 "writes it (never translated); an order outside this is not covered and asks the owner.")
+        if (a := self._unlooked("")) is not None:   # an earlier try of this occurrence is open: settle it first
+            line += " " + SETTLE_BRIEF.format(site=a.get("site") or "", amount=a.get("amount_text") or "", when=a.get("when") or "")
+        return line
 
     def ordered_purchase(self, host: str) -> bool:
         """The run going on belongs to a schedule (its own run, or a job it handed its work to) whose purchase permission names this
@@ -642,7 +671,7 @@ class ConditionalGrants:
         for r in self._rows("purchase", scopes):
             if r["site"] not in _sites(host):
                 continue
-            if self._bought_in_run(r):
+            if self._bought_in_run(r) or self._occurrence_placed():   # an older open attempt does not stop it: the job it starts settles that first
                 continue
             if r["max_count"] and int(r["uses"] or 0) >= int(r["max_count"]):
                 continue
@@ -674,6 +703,49 @@ class ConditionalGrants:
         """The run a "per run" limit counts in: the root run (_root_task), else the task going on."""
         root = self._root_task()
         return str(root[0]) if root is not None else _run_key()
+
+    def _occurrence_attempts(self) -> list[dict[str, Any]]:
+        try:
+            return list(self.occurrence_attempts()) if self.occurrence_attempts is not None else []
+        except Exception:  # noqa: BLE001 - no known attempt: the run's own rules decide
+            return []
+
+    def _unlooked(self, owner: str) -> dict[str, Any] | None:
+        """The newest open attempt (reserved, pressed, unknown) of the running occurrence on another job tab than `owner`'s that no model
+        has looked at: no purchase_result was recorded for it (a recorded "cannot tell" has looked_at; the mere absence of a result has not)."""
+        rows = [a for a in self._occurrence_attempts() if a["state"] in ("reserved", "pressed", "unknown") and a.get("owner") != owner
+                and not a.get("looked_at")]
+        return rows[-1] if rows else None
+
+    occurrence_unlooked = _unlooked
+
+    def occurrence_done(self, host: str) -> str:
+        """The delegate answer (ALREADY_BOUGHT) when this schedule run's occurrence already has a placed attempt on this site, else "". A
+        scheduled run only; nothing else asks a question and nothing is started."""
+        placed = [a for a in self._occurrence_attempts() if a["state"] == "placed"]
+        scopes = [s for s in self.scopes() if s.startswith("schedule:")]
+        if not placed or not scopes or not [r for r in self._rows("purchase", scopes) if r["site"] in _sites(host)]:
+            return ""
+        a = placed[-1]
+        return ALREADY_BOUGHT.format(site=a.get("site") or host, amount=a.get("amount_text") or "", when=a.get("when") or "")
+
+    def occurrence_open(self, owner: str) -> dict[str, Any] | None:
+        """The newest open attempt (reserved, pressed, unknown) of the running occurrence on a job tab other than `owner`'s: what an
+        older job left unsettled. purchase_result settles it from the new job (the model reads the shop's page)."""
+        rows = [a for a in self._occurrence_attempts() if a["state"] in ("reserved", "pressed", "unknown") and a.get("owner") != owner]
+        return rows[-1] if rows else None
+
+    def _occurrence_placed(self) -> bool:
+        return any(a["state"] == "placed" for a in self._occurrence_attempts())
+
+    def _occurrence_blocks(self) -> bool:
+        """An attempt of this schedule occurrence (the first try's, on the tab of a job that ended) means the order may exist: placed
+        never lets the standing permission cover another purchase, and neither does an open one (reserved, pressed or unknown) that
+        nobody settled. The retry's job first reads the shop's own page and records purchase_result on it; only when it cannot tell
+        does this stay true, and then the owner is asked with the card (task_unsettled). The owner decided that on 2026-12-02: no switch,
+        no buying again on a guess. Only not_placed leaves the occurrence's purchase open (nothing was ordered)."""
+        states = {a["state"] for a in self._occurrence_attempts()}
+        return bool(states & {"placed", "reserved", "pressed", "unknown"})
 
     def _bought_in_run(self, r: dict[str, Any]) -> bool:
         """This run (with the jobs it handed work to) already made its one covered purchase with permission row `r`: recorded in
@@ -913,7 +985,7 @@ def task_allow_tools(grants: ConditionalGrants, wallet: Any = None) -> list[Tool
                 if text := " ".join(_clip(p.get(k)) for k in keys if _clip(p.get(k))):
                     texts.append(text)
         verdict = await grants.account_check(texts)
-        return f"Error: task_allow was not run: {verdict}" if verdict else None
+        return ToolError(f"Error: task_allow was not run: {verdict}") if verdict else None
 
     def validate(args: dict[str, Any]) -> str | None:
         if unattended_now():
@@ -1019,7 +1091,7 @@ def task_allow_tools(grants: ConditionalGrants, wallet: Any = None) -> list[Tool
         return {"use_pin": use_pin, "site": _site(str(p.get("site") or "")), "what": " ".join(str(p.get("what") or "").split()), "max_amount": amount,
                 "currency": cur, "max_amount_text": money_text(amount, cur), "max_count": count, "monthly_cap": cap,
                 "monthly_cap_text": money_text(cap, cur), "card": card_view, "card_note": note,
-                "shipping": f"{ship['label']} · {ship['one_line']}"[:160] if ship else ""}
+                "shipping": f"{ship['label']} · {ship['one_line']}" if ship else ""}
 
     def view(args: dict[str, Any]) -> dict[str, Any]:
         """The setup card's facts, for the app's own layout (and as plain lines for any other client)."""
@@ -1036,7 +1108,7 @@ def task_allow_tools(grants: ConditionalGrants, wallet: Any = None) -> list[Tool
             out["purchase"] = purchase_view(p, once, scope)
         if (p := part(args, "send")) is not None:
             out["send"] = {"to": [str(x) for x in targets_of(p) if not str(x).startswith("site:")],
-                           "site": _site(str(p.get("site") or "")), "template": _clip(p.get("template"), 600),
+                           "site": _site(str(p.get("site") or "")), "template": _clip(p.get("template")),
                            "varies": _clip(p.get("varies")), "max_count": count_of(p, once)}
         if (p := part(args, "change")) is not None:
             out["change"] = {"what": _clip(p.get("what")), "where": [str(x) for x in targets_of(p)], "allow_delete": bool(p.get("allow_delete")),
@@ -1051,12 +1123,12 @@ def task_allow_tools(grants: ConditionalGrants, wallet: Any = None) -> list[Tool
 
     def card_lines(_approval_id: str, args: dict[str, Any]) -> dict[str, Any]:
         v = view(args)
-        lines = [{"label": t("Task"), "value": f"{v['task_name']}{' · ' + v['task_when'] if v['task_when'] else ''}"[:120]},
-                 {"label": t("When"), "value": v["trigger"][:160]}, {"label": t("Will do"), "value": v["action"][:160]}]
+        lines = [{"label": t("Task"), "value": f"{v['task_name']}{' · ' + v['task_when'] if v['task_when'] else ''}"},
+                 {"label": t("When"), "value": v["trigger"]}, {"label": t("Will do"), "value": v["action"]}]
         if v["login"]:
-            lines.append({"label": t("Login"), "value": f"{v['login']['label']} · {v['login']['site']}"[:120]})
+            lines.append({"label": t("Login"), "value": f"{v['login']['label']} · {v['login']['site']}"})
         if (p := v["purchase"]) is not None:
-            lines.append({"label": t("Purchase"), "value": f"{p['what']} · {p['site']}"[:120]})
+            lines.append({"label": t("Purchase"), "value": f"{p['what']} · {p['site']}"})
             lines.append({"label": t("Up to"), "value": t("{amount} per time, {times}, at most {monthly} a month", amount=p["max_amount_text"],
                                                            times=times(p["max_count"]), monthly=p["monthly_cap_text"])})
             if p["card"]:
@@ -1069,17 +1141,17 @@ def task_allow_tools(grants: ConditionalGrants, wallet: Any = None) -> list[Tool
                 lines.append({"label": t("Payment PIN"), "value": t("Uses the saved payment PIN; your phone asks for your fingerprint or face "
                                                                     "each time, with an urgent notice"), "full": True})
         if (s := v["send"]) is not None:
-            lines.append({"label": t("Send to"), "value": ", ".join([*s["to"], *([s["site"]] if s["site"] else [])])[:160]})
+            lines.append({"label": t("Send to"), "value": ", ".join([*s["to"], *([s["site"]] if s["site"] else [])])})
             if s["template"]:
                 lines.append({"label": t("Message"), "value": s["template"], "full": True})
             if s["varies"]:
                 lines.append({"label": t("May vary"), "value": s["varies"]})
             lines.append({"label": t("Up to"), "value": times(s["max_count"])})
         if (c := v["change"]) is not None:
-            lines.append({"label": t("May change"), "value": f"{c['what']} · {', '.join(c['where'])}"[:160]})
+            lines.append({"label": t("May change"), "value": f"{c['what']} · {', '.join(c['where'])}"})
             lines.append({"label": t("Up to"), "value": times(c["max_count"]) + (" · " + t("deleting allowed") if c["allow_delete"] else "")})
         if (a := v["apply"]) is not None:
-            lines.append({"label": t("Apply for"), "value": f"{a['what']} · {a['site']}"[:160]})
+            lines.append({"label": t("Apply for"), "value": f"{a['what']} · {a['site']}"})
             lines.append({"label": t("Up to"), "value": t("{count} per run", count=a["max_count"])
                           + (" · " + t("{count} in total", count=a["total"]) if a["total"] else "")})
         if v["once"]:
@@ -1135,7 +1207,7 @@ def task_allow_tools(grants: ConditionalGrants, wallet: Any = None) -> list[Tool
                             "Wallet (it asks for the number and CVC again), or the site's own balance can be used")
         if (p := part(args, "send")) is not None:
             g = grants.add_action(scope, "send", _clip(p.get("what")) or m["action"], targets_of(p), max_count=count_of(p, m["once"]),
-                                  template=_clip(p.get("template"), 600), varies=_clip(p.get("varies")), from_approval=approval, **m)
+                                  template=_clip(p.get("template")), varies=_clip(p.get("varies")), from_approval=approval, **m)
             said.append(f"send to {', '.join(g['targets'])} without a card" + (f", at most {g['max_count']} time(s)" if g["max_count"] else "")
                         + (f", keeping to the wording '{g['template']}' (only the parts in braces vary)" if g["template"] else ""))
         if (p := part(args, "change")) is not None:

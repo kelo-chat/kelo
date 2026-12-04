@@ -79,8 +79,8 @@ class UpdatePopupTest {
         assertEquals(UpdatePopupRules.Source.UPDATER, c.source); assertEquals("", c.notes)
     }
 
-    @Test fun theNotesAreCutToOneShortLine() {
-        assertEquals(UpdatePopupRules.NOTES_MAX, UpdatePopupRules.candidate(state("0.9.0", rel("0.9.1", "x".repeat(1000))), null, "download")!!.notes.length)
+    @Test fun theNotesAreKeptWhole() {
+        assertEquals("x".repeat(1000), UpdatePopupRules.candidate(state("0.9.0", rel("0.9.1", "x".repeat(1000))), null, "download")!!.notes)
     }
 
     @Test fun shown23HoursAgoDoesNotShowAgain() {

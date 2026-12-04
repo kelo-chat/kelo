@@ -114,6 +114,15 @@ def test_identity_rules_check_report_passes_on_complete_desktop_report():
     assert fails == [], fails
 
 
+def test_identity_rules_do_not_assume_seoul_without_profile_tz():
+    berlin = make_desktop_context(timezone="Europe/Berlin")
+    report = {"page": berlin, "iframe": berlin, "worker": berlin, "serviceWorker": berlin}
+    fails, _ = IdentityRules.check_report(report, full_version=FULL, machine_arch=ARCH)
+    assert not any("timezone" in f for f in fails), fails
+    fails_seoul, _ = IdentityRules.check_report(report, full_version=FULL, machine_arch=ARCH, profile_tz="Asia/Seoul")
+    assert any("Europe/Berlin" in f and "Asia/Seoul" in f for f in fails_seoul), fails_seoul
+
+
 async def test_live_identity_check_flow_on_chromium():
     pw = pytest.importorskip("playwright.async_api")
     async with pw.async_playwright() as p:

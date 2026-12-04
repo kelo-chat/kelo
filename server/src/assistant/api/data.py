@@ -29,14 +29,14 @@ from pydantic import BaseModel, Field
 
 from ..cred_keyring import spawn_sync
 from ..data_controls import CONFIRM_WORD, DataControls, DataError
-from ..data_import import MAX_ZIP, PORTABLE_PROMPT, Importer, new_upload_dir
+from ..data_import import MAX_ZIP, PORTABLE_PROMPT, Importer, new_upload_dir, paste_chunks
 from .context import AppContext
 
 log = logging.getLogger(__name__)
 
 
 class ImportTextIn(BaseModel):
-    text: str = Field(max_length=2_000_000)
+    text: str
     assistant: str = Field(default="", max_length=60)
 
 
@@ -80,6 +80,9 @@ def router(ctx: AppContext) -> APIRouter:
 
     @router.post("/api/data/import/text", dependencies=[Depends(require_auth)])
     async def import_text(body: ImportTextIn) -> dict[str, Any]:
+        for part in paste_chunks(body.text or ""):   # every piece is one model request: a piece that cannot fit is refused now, told
+            if refusal := ctx.window_refusal(part):
+                raise HTTPException(422, refusal)
         try:
             return importer.start_text(body.text, body.assistant)
         except DataError as e:
@@ -109,7 +112,7 @@ def router(ctx: AppContext) -> APIRouter:
             target.parent.rmdir()
             raise
         try:
-            return importer.start_file(target)
+            return await importer.start_file(target)
         except DataError as e:
             target.parent.rmdir()
             raise fail(e) from None

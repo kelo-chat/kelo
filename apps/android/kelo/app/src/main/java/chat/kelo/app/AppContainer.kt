@@ -69,6 +69,7 @@ class AppContainer(context: Context) : AppServices {
     /** A secure entry's card the chat should scroll to and mark for a moment (a row in 답이 필요해요 was tapped) */
     override val chatEntryFocus = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     override val chatFollowTurn = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    override val chatReturns = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     /** A card number from a message the server held back, for the wallet's card form (memory only; chat/SecretGuard.kt) */
     override val secretHandoff = chat.kelo.app.chat.SecretHandoff()
     /** A 마이 sub page a tapped notification asked for (e.g. the wallet), waiting for the My tab */
@@ -166,7 +167,7 @@ class AppContainer(context: Context) : AppServices {
             Build.MODEL.orEmpty(),
             chat.kelo.app.device.DeviceModel.marketNameProperty(),
         ),
-    ).take(40)
+    )   // whole: the server keeps the device name as it is sent (round 4)
 }
 
 val Context.appContainer: AppContainer get() = (applicationContext as KeloApp).container

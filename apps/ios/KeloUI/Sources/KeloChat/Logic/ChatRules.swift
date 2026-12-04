@@ -21,6 +21,7 @@ public enum MessageActions {
     /// The user message that 다시 시도 on `key` sends again: only for the newest reply, or an error with no user message after it.
     public static func retryText(_ items: [ChatItem], key: String) -> String? {
         guard let at = items.firstIndex(where: { $0.key == key }) else { return nil }
+        if case .error(_, .maybeSent) = items[at] { return nil }   // unsure whether it arrived: never offered again from here
         let later = items[(at + 1)...]
         if later.contains(where: { $0.isMine }) { return nil }
         switch items[at] {
@@ -262,21 +263,28 @@ public struct ReportDraft: Equatable, Sendable {
 
 /// The report's texts and request body (Android ReportRules). Nothing but these fields leaves the phone.
 public enum ReportRules {
-    public static let maxReply = 8000
-    public static let maxAsked = 4000
-    public static let maxComment = 1000
+    public static let maxReply = 8000   // OPEN: code constant server reports.py MAX_REPLY, not a provable source kind
+    /// The server keeps the first 4000 characters of the earlier question and 1000 of the comment (reports.py MAX_ASKED, MAX_COMMENT).
+    /// OPEN: code constants, no source. A longer one is sent in part and the sheet says so (Android ReportRules).
+    public static let maxAsked = 4000, maxComment = 1000
+
+    public static func askedCut(_ asked: String?) -> Bool { (asked?.count ?? 0) > maxAsked }
+    public static func commentCut(_ comment: String) -> Bool { comment.trimmingCharacters(in: .whitespacesAndNewlines).count > maxComment }
+
+    /// True when the reply is longer than the part the server keeps: the sheet says which part is sent.
+    public static func replyCut(_ reply: String) -> Bool { reply.count > maxReply }
 
     public static func replyText(_ items: [ChatItem], key: String) -> String? {
         guard let m = items.first(where: { $0.key == key })?.asMsg, !m.mine else { return nil }
         let t = String(Markdown.splitBubbles(m.text).map { Markdown.plain($0) }.joined(separator: "\n\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxReply))
+            .trimmingCharacters(in: .whitespacesAndNewlines))
         return t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : t
     }
 
     public static func askedBefore(_ items: [ChatItem], key: String) -> String? {
         guard let at = items.firstIndex(where: { $0.key == key }), at > 0,
               let asked = items[..<at].last(where: { $0.isMine })?.asMsg else { return nil }
-        let t = String(asked.text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxAsked))
+        let t = asked.text.trimmingCharacters(in: .whitespacesAndNewlines)
         return t.isEmpty ? nil : t
     }
 
@@ -288,8 +296,8 @@ public enum ReportRules {
             "reply": .string(String(reply.prefix(maxReply))),
             "app_version": .string(appVersion),
         ]
-        let comment = String(d.comment.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxComment))
-        if !comment.isEmpty { o["comment"] = .string(comment) }
+        let comment = d.comment.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !comment.isEmpty { o["comment"] = .string(String(comment.prefix(maxComment))) }
         if d.includeAsked, let asked, !asked.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             o["asked"] = .string(String(asked.prefix(maxAsked)))
         }

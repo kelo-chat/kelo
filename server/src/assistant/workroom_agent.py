@@ -70,9 +70,6 @@ def disk_limit(environ: Any) -> int | None:
 
 DISK_LIMIT = disk_limit(os.environ)
 
-OUT_KEEP_HEAD, OUT_KEEP_TAIL = 48_000, 16_000      # characters of stdout / stderr returned (start and end)
-MAX_OUT_FILES, MAX_OUT_FILE, MAX_OUT_TOTAL = 20, 20 * 1024**2, 50 * 1024**2
-MAX_VIEWS, MAX_VIEW_BYTES, MAX_VIEW_TOTAL = 8, 8 * 1024**2, 24 * 1024**2     # pictures in $VIEW_DIR, shown to the model only
 VIEW_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
 MAX_REQUEST = 120 * 1024**2
 INSTALL_TIMEOUT = 600
@@ -166,10 +163,9 @@ def safe_name(name: str) -> str:
     return base[:120] or "file"
 
 
-def clip(text: str) -> str:
-    if len(text) <= OUT_KEEP_HEAD + OUT_KEEP_TAIL:
-        return text
-    return text[:OUT_KEEP_HEAD] + f"\n[... {len(text) - OUT_KEEP_HEAD - OUT_KEEP_TAIL} characters cut ...]\n" + text[-OUT_KEEP_TAIL:]
+def stream_text(raw: bytes) -> str:
+    """A run's stdout or stderr as text, whole: the host keeps all of it (workroom.py keep_output) and shows the start and the end."""
+    return raw.decode("utf-8", "replace")
 
 
 def tree_bytes(root: Path) -> int:
@@ -252,18 +248,12 @@ def run_process(argv: list[str], cwd: Path, env: dict[str, str], timeout: float 
                                  limits=job_limits())
     bufs: dict[str, list[bytes]] = {"out": [], "err": []}
     sizes = {"out": 0, "err": 0}
-    cap = (OUT_KEEP_HEAD + OUT_KEEP_TAIL) * 4
 
     def reader(stream: Any, key: str) -> None:
-        tail = bytearray()
+        """Every byte of the stream is kept (no cut here): the host keeps all of it and shows the start and the end."""
         for chunk in iter(lambda: stream.read1(65536), b""):
-            if sizes[key] < cap:
-                bufs[key].append(chunk[: cap - sizes[key]])
-            else:
-                tail = (tail + chunk)[-OUT_KEEP_TAIL * 4:]
+            bufs[key].append(chunk)
             sizes[key] += len(chunk)
-        if tail:
-            bufs[key].append(b"\n[... output cut ...]\n" + bytes(tail))
 
     threads = [threading.Thread(target=reader, args=(proc.stdout, "out"), daemon=True),
                threading.Thread(target=reader, args=(proc.stderr, "err"), daemon=True)]
@@ -289,13 +279,14 @@ def run_process(argv: list[str], cwd: Path, env: dict[str, str], timeout: float 
         proc.kill()
     for t in threads:
         t.join(timeout=5)
-    dec = lambda k: clip(b"".join(bufs[k]).decode("utf-8", "replace"))  # noqa: E731
-    return {"exit_code": proc.returncode, "stdout": dec("out"), "stderr": dec("err"), "timed_out": killed_for == "timeout",
+    return {"exit_code": proc.returncode, "stdout": stream_text(b"".join(bufs["out"])), "stderr": stream_text(b"".join(bufs["err"])),
+            "timed_out": killed_for == "timeout",
             "killed_for": killed_for, "duration_s": round(time.monotonic() - started, 2)}
 
 
 def collect_outputs(out: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Files the code left in $OUT_DIR (subfolders flattened into names), within the size caps."""
+    """Files the code left in $OUT_DIR (subfolders flattened into names). No count or size cap (owner 2026-11-29): the work room's
+    scratch space is the bound."""
     files, skipped, total = [], [], 0
     found = []
     for dirpath, dirs, names in os.walk(out):
@@ -311,12 +302,6 @@ def collect_outputs(out: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any
         name = safe_name(rel.replace("/", "_"))
         if size == 0:
             skipped.append({"name": name, "bytes": 0, "reason": "empty"})
-        elif len(files) >= MAX_OUT_FILES:
-            skipped.append({"name": name, "bytes": size, "reason": f"more than {MAX_OUT_FILES} files"})
-        elif size > MAX_OUT_FILE:
-            skipped.append({"name": name, "bytes": size, "reason": f"larger than {MAX_OUT_FILE // 1024**2} MB"})
-        elif total + size > MAX_OUT_TOTAL:
-            skipped.append({"name": name, "bytes": size, "reason": f"all outputs together over {MAX_OUT_TOTAL // 1024**2} MB"})
         else:
             files.append({"name": name, "bytes": size, "b64": base64.b64encode(p.read_bytes()).decode()})
             total += size
@@ -324,7 +309,7 @@ def collect_outputs(out: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any
 
 
 def collect_views(view: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Pictures the code left in $VIEW_DIR, by name, within the caps. Subfolders, links and other kinds of file are ignored."""
+    """Pictures the code left in $VIEW_DIR, by name (no count or size cap). Subfolders, links and other kinds of file are ignored."""
     views, skipped, total = [], [], 0
     if not view.is_dir():
         return views, skipped
@@ -333,15 +318,8 @@ def collect_views(view: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]
     for p in cands:
         size = p.stat().st_size
         name = safe_name(p.name)
-        if len(views) >= MAX_VIEWS:
-            skipped.append({"name": name, "bytes": size, "reason": f"more than {MAX_VIEWS} pictures"})
-        elif size > MAX_VIEW_BYTES:
-            skipped.append({"name": name, "bytes": size, "reason": f"larger than {MAX_VIEW_BYTES // 1024**2} MB"})
-        elif total + size > MAX_VIEW_TOTAL:
-            skipped.append({"name": name, "bytes": size, "reason": f"all pictures together over {MAX_VIEW_TOTAL // 1024**2} MB"})
-        else:
-            views.append({"name": name, "bytes": size, "b64": base64.b64encode(p.read_bytes()).decode()})
-            total += size
+        views.append({"name": name, "bytes": size, "b64": base64.b64encode(p.read_bytes()).decode()})
+        total += size
     return views, skipped
 
 
@@ -566,7 +544,7 @@ def do_install(body: dict[str, Any]) -> dict[str, Any]:
     tools_bytes = tree_bytes(TOOLS)
     note = f"\n[warning: installed programs now take {tools_bytes // 1024**2} MB, over the work room's {DISK_LIMIT // 1024**2} MB]" \
         if DISK_LIMIT is not None and tools_bytes > DISK_LIMIT else ""
-    return {"exit_code": r["exit_code"], "output": clip((r["stdout"] + "\n" + r["stderr"]).strip()) + note, "timed_out": r["timed_out"],
+    return {"exit_code": r["exit_code"], "output": (r["stdout"] + "\n" + r["stderr"]).strip() + note, "timed_out": r["timed_out"],
             "killed_for": r["killed_for"], "installed": installed(kind), "tools_bytes": tools_bytes}
 
 
@@ -594,7 +572,7 @@ def do_uninstall(body: dict[str, Any]) -> dict[str, Any]:
         sweep()
         empty_dir(WORK)
     settle_tools(r)
-    return {"exit_code": r["exit_code"], "output": clip((r["stdout"] + "\n" + r["stderr"]).strip()), "installed": installed(kind)}
+    return {"exit_code": r["exit_code"], "output": (r["stdout"] + "\n" + r["stderr"]).strip(), "installed": installed(kind)}
 
 
 def do_reset(_: dict[str, Any]) -> dict[str, Any]:

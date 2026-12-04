@@ -51,6 +51,8 @@ class ChatViewModelTest {
     private val release = CountDownLatch(1)
     /** POST /api/turns without "secrets": "allow" answers the 409 secret_in_message (null: a normal start) */
     @Volatile private var secretAnswer: String? = null
+    /** POST /api/turns answers 413 message_too_long with this body (null: no such refusal) */
+    @Volatile private var tooLongAnswer: String? = null
     /** POST /api/turns answers 428 ai_consent_required until PUT /api/ai-consent came (AiConsent) */
     @Volatile private var consentNeeded = false
     /** GET /api/uploads/limits (null: an old server, 404); parts of 10 bytes are cut by the stand-in below */
@@ -73,11 +75,14 @@ class ChatViewModelTest {
                 val path = request.path.orEmpty()
                 return when {
                     request.method == "GET" && path.startsWith("/api/messages") -> MockResponse().setBody(history)
+                    request.method == "GET" && path == "/api/agent/status" -> MockResponse().setBody("""{"busy":false,"running":[]}""")
                     request.method == "GET" && path.startsWith("/api/providers") -> MockResponse().setBody("[]")
                     request.method == "PUT" && path == "/api/ai-consent" -> { consentNeeded = false; MockResponse().setBody("""{"accepted":true}""") }
                     request.method == "POST" && path == "/api/turns" && consentNeeded ->
                         MockResponse().setResponseCode(428).setBody(
                             """{"detail":{"code":"ai_consent_required","company":"Anthropic","privacy_url":"https://kelo.chat/privacy","version":1}}""")
+                    request.method == "POST" && path == "/api/turns" && tooLongAnswer != null ->
+                        MockResponse().setResponseCode(413).setBody(tooLongAnswer!!)
                     request.method == "POST" && path == "/api/turns" && secretAnswer != null && !bodies[request]!!.contains("\"secrets\":\"allow\"") ->
                         MockResponse().setResponseCode(409).setBody(secretAnswer!!)
                     request.method == "POST" && path == "/api/turns" && turnMode != "done" -> MockResponse().setBody("""{"id":"tq"}""")
@@ -114,8 +119,9 @@ class ChatViewModelTest {
 
     @After fun stop() {
         release.countDown()
-        server.shutdown()
-        vms.clear(); Dispatchers.resetMain()
+        vms.clear()   // the view models' calls are cut first: a call still open at the end must not hold up the server's shutdown
+        runCatching { server.shutdown() }
+        Dispatchers.resetMain()
     }
 
     private fun vm(): ChatViewModel {
@@ -484,6 +490,21 @@ class ChatViewModelTest {
         assertTrue(vm.sendFromCall("hi", "call_8")); until("call runs") { vm.state.value.busy }
         assertFalse(vm.takeBackFromCall("call_other"))
         vm.stop(); until("stopped") { !vm.state.value.busy }
+    }
+
+    @Test fun aMessageTooLongForTheModelComesBackToTheComposerWithTheServersSentence() {   // review Revision 2, M3
+        val typed = "긴 글 ".repeat(50).trim()
+        tooLongAnswer = """{"detail":{"code":"message_too_long","tokens":160000,"window":150000,""" +
+            """"message":"This message is too long for this model (160000 of 149000 tokens)."},"code":"message_too_long"}"""
+        val vm = vm()
+        vm.setInput(typed)
+        vm.send()
+        until("the text back in the composer") { !vm.state.value.busy && vm.state.value.input == typed }
+        val s = vm.state.value
+        assertTrue(s.items.none { it is ChatItem.Msg && it.mine })              // the bubble goes: nothing was stored or sent
+        assertEquals(listOf("This message is too long for this model (160000 of 149000 tokens)."),
+            s.items.filterIsInstance<ChatItem.Error>().map { (it.error as ChatError.Message).text })
+        assertEquals(1, turnBodies().size)
     }
 
     @Test fun aHeldBackMessageLeavesNoBubbleAndComesBackToTheComposer() {

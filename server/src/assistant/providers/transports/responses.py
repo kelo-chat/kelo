@@ -7,7 +7,7 @@ from typing import Any
 
 import httpx
 
-from ..types import ChatRequest, Done, Event, Message, ProviderError, TextDelta, Thinking, ToolCall, ToolSpec, Usage
+from ..types import CUT_SHORT, ChatRequest, Done, Event, Message, ProviderError, Reasoning, TextDelta, Thinking, ToolCall, ToolSpec, Usage
 from ..vision import responses_parts
 from ._sse import parse_json, raise_for_status, sse_events
 
@@ -62,9 +62,11 @@ async def stream(
 
     calls: dict[str, dict[str, str]] = {}  # item_id -> call
     order: list[str] = []
+    closed: set[str] = set()   # the items the wire reported done: their arguments are whole
     finish = "stop"
-    completed = False
+    completed = said = False   # the wire's own end (completed / incomplete); text arrived
     thinking = False
+    summary: list[str] = []   # the summary text of the reasoning item in progress (only when the request asked for it and it arrives)
     async with client.stream("POST", f"{base_url}/responses", json=body, headers=headers) as r:
         await raise_for_status(r)
         async for name, data in sse_events(r):
@@ -76,8 +78,17 @@ async def stream(
                                  or (kind == "response.output_item.added" and (ev.get("item") or {}).get("type") == "reasoning")):
                 thinking = True
                 yield Thinking()
-            if kind == "response.output_text.delta" and ev.get("delta"):
+            if kind == "response.reasoning_summary_text.delta" and isinstance(ev.get("delta"), str):
+                summary.append(ev["delta"])
+            elif kind == "response.reasoning_summary_text.done" and summary:
+                yield Reasoning("".join(summary))   # the summary part is whole: a private record
+                summary.clear()
+            elif kind == "response.output_text.delta" and ev.get("delta"):
                 thinking = False
+                if summary:   # a part that never said it was done
+                    yield Reasoning("".join(summary))
+                    summary.clear()
+                said = True
                 yield TextDelta(ev["delta"])
             elif kind == "response.output_item.added":
                 item = ev.get("item") or {}
@@ -91,8 +102,10 @@ async def stream(
             elif kind == "response.output_item.done":
                 item = ev.get("item") or {}
                 key = item.get("id") or item.get("call_id")
-                if item.get("type") == "function_call" and key in calls and item.get("arguments"):
-                    calls[key]["arguments"] = item["arguments"]
+                if item.get("type") == "function_call" and key in calls:
+                    closed.add(key)
+                    if item.get("arguments"):
+                        calls[key]["arguments"] = item["arguments"]
             elif kind == "response.completed":
                 completed = True
                 resp = ev.get("response") or {}
@@ -109,12 +122,14 @@ async def stream(
                 err = (ev.get("response") or {}).get("error") or ev.get("error") or {}
                 code = err.get("code")
                 raise ProviderError(f"provider stream error{f' [{code}]' if code else ''}: {err.get('message', 'unknown')}", code=str(code or ""))
-    if not completed:
-        raise ProviderError("provider stream ended without response.completed")
+    if not completed:   # a drop before anything arrived is a failed request; once text or a call had begun, a cut reply
+        if not said and not order:
+            raise ProviderError("provider stream ended without response.completed")
+        finish = "dropped"
 
     for key in order:
         c = calls[key]
-        yield ToolCall(c["id"], c["name"], c["arguments"] or "{}")
+        yield ToolCall(c["id"], c["name"], c["arguments"] or "{}", finish in CUT_SHORT and key not in closed)   # cut in a call the wire never closed
     if order and finish == "stop":
         finish = "tool_calls"
     yield Done(finish)  # type: ignore[arg-type]

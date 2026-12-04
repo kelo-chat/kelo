@@ -18,7 +18,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import chat.kelo.app.LocalAppServices
@@ -33,7 +32,6 @@ import chat.kelo.app.ui.components.MutedText
 import chat.kelo.app.ui.components.SecondaryButton
 import chat.kelo.app.ui.components.SkeletonRows
 import chat.kelo.app.ui.components.SubPage
-import chat.kelo.app.ui.components.TokenText
 import chat.kelo.app.ui.platform.rememberViewModel
 import chat.kelo.app.ui.theme.Kelo
 
@@ -76,9 +74,9 @@ fun forgottenRemovedLine(t: ForgottenTopic): String {
 internal fun ForgottenTopicRow(t: ForgottenTopic, busy: Boolean, onAllow: () -> Unit) {
     val c = Kelo.colors
     var confirm by remember { mutableStateOf(false) }
-    val label = TokenText.fit(t.label, 40)
+    val label = t.label   // whole: it wraps (the topic is the owner's own words)
     Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = c.ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        Text(label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = c.ink)
         if (t.createdAt > 0) Text(string(Res.string.forget_date, fullDate(t.createdAt)), style = MaterialTheme.typography.bodySmall, color = c.muted)
         Text(forgottenRemovedLine(t), style = MaterialTheme.typography.bodySmall, color = c.ink)
         SecondaryButton(string(Res.string.forget_allow_again), enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = { confirm = true })

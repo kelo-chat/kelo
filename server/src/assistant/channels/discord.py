@@ -28,7 +28,8 @@ from websockets.exceptions import ConnectionClosed, WebSocketException
 from .. import netguard
 from ..i18n import t
 from ..netguard import NetGuardError
-from .base import Button, Callback, Channel, ChannelAuthError, ChannelRefused, ChannelRetry, Incoming, IncomingFile, Membership
+from .base import (Button, Callback, Channel, retry_seconds, ChannelAuthError, ChannelPartFailed, ChannelRefused, ChannelRetry, Incoming, IncomingFile,
+                   Membership)
 from .markup import chunks
 
 API = "https://discord.com/api/v10"
@@ -93,7 +94,7 @@ class Discord(Channel):
             raise ChannelAuthError(f"Discord refused the token ({method} {path.split('?')[0]})")
         if r.status == 429:
             after = (data or {}).get("retry_after") if isinstance(data, dict) else None
-            raise ChannelRetry(float(after or (r.headers or {}).get("retry-after") or 5))
+            raise ChannelRetry(retry_seconds(after or (r.headers or {}).get("retry-after")))
         if r.status >= 500:
             raise ChannelRetry(5)
         raise ValueError(str((data or {}).get("message") if isinstance(data, dict) else "") or f"{method} failed ({r.status})")
@@ -120,19 +121,26 @@ class Discord(Channel):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
-    async def send(self, chat_id: str, text: str, buttons: list[list[Button]] | None = None, reply_to: str = "") -> str:
+    async def send(self, chat_id: str, text: str, buttons: list[list[Button]] | None = None, reply_to: str = "", *, start: int = 0) -> str:
         """`text` is Markdown, which Discord renders itself; long text goes out as several messages, the buttons under the last."""
         if not ID_OK.match(chat_id):
             raise ValueError("not a Discord channel")
         parts = chunks(text, self.LIMIT) or ["-"]
         last = ""
         for n, part in enumerate(parts):
+            if n < start:
+                continue
             body: dict[str, Any] = {"content": part, "allowed_mentions": {"parse": [], "replied_user": False}}   # a reply never pings anyone
             if reply_to and n == 0 and ID_OK.match(reply_to):
                 body["message_reference"] = {"message_id": reply_to, "fail_if_not_exists": False}
             if buttons and n == len(parts) - 1:
                 body["components"] = self._rows(buttons)
-            r = await self._call("POST", f"/channels/{chat_id}/messages", body)
+            try:
+                r = await self._call("POST", f"/channels/{chat_id}/messages", body)
+            except ChannelRetry as e:
+                raise ChannelRetry(e.after, done=n) from None
+            except ValueError as e:
+                raise ChannelPartFailed(str(e), done=n) from e
             last = str((r or {}).get("id", ""))
         return last
 

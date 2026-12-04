@@ -89,6 +89,8 @@
     <string name="chat_error_step_limit">Zatrzymano po osiągnięciu limitu kroków.</string>
     <string name="chat_error_pick_model">Nie wybrano jeszcze modelu AI. Dotknij przycisku modelu pod polem wiadomości, wybierz model i wyślij ponownie.</string>
     <string name="chat_error_network">Połączenie zostało przerwane (błąd sieci). Ekran mógł się wyłączyć albo sygnał na chwilę zniknął. Wyślij to jeszcze raz.</string>
+    <string name="chat_error_maybe_sent">Nie udało się potwierdzić, że wiadomość dotarła do serwera Kelo. Mogła już tam być, więc nie wysłano jej ponownie.</string>
+    <string name="chat_error_stored_no_reply">Kelo ma Twoją wiadomość, ale nie udało się rozpocząć odpowiedzi. Stuknij „Spróbuj ponownie”, aby ją rozpocząć.</string>
     <string name="chat_approval_deny">Odmów</string>
     <string name="chat_approval_allow">Zezwól</string>
     <string name="chat_model_none">Wybierz model</string>
@@ -228,6 +230,7 @@
     <string name="key_note_checked">Kelo najpierw raz to sprawdza i zapisuje tylko, jeśli działa. Wartość jest przechowywana zaszyfrowana i ukryta przed agentem.</string>
     <string name="key_note_unchecked">Ta usługa pobiera opłaty nawet za żądania testowe, więc dowiesz się, czy wartość jest poprawna, przy pierwszym użyciu. Jest przechowywana zaszyfrowana i ukryta przed agentem.</string>
     <string name="key_file_failed">Nie udało się odczytać pliku.</string>
+    <string name="key_file_too_large">Plik ma %1$d KB, za duży na plik klucza.</string>
     <string name="browser_saved">Logowanie zapisane w Pęku kluczy · %1$s</string>
     <string name="browser_saved_default">Zapisano</string>
     <string name="browser_ask">Zostaw dane logowania w Kelo (opcjonalnie)</string>

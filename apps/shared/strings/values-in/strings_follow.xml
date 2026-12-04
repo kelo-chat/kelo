@@ -25,7 +25,6 @@
     <string name="follow_summary_lead_flight">Pemberitahuan 1 hari sebelum keberangkatan</string>
     <string name="follow_summary_lead_general">Pemberitahuan 1 hari sebelumnya</string>
     <string name="follow_summary_lead_hours">Pemberitahuan %1$d jam sebelumnya</string>
-    <string name="follow_summary_prep_checkin">Siapkan check-in saat dibuka</string>
     <string name="follow_summary_prep_general">Siapkan %1$s</string>
     <string name="follow_summary_watch_changes">Periksa perubahan</string>
     <string name="follow_summary_default">Jaga jadwal</string>

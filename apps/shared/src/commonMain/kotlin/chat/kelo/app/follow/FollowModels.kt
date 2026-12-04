@@ -17,13 +17,12 @@ data class FollowCheck(
     @SerialName("next_at") val nextAt: Double? = null,
 )
 
-/** One preparation Kelo runs ahead of time (online check-in, booking check, documents). */
+/** One preparation shown for a followed item (what, when, state). */
 @Serializable
 data class FollowPrep(
     val what: String = "",
     val `when`: String = "",
     val state: String = "later", // "later", "running", "done", "failed"
-    val kind: String = "", // "check_in" | "other" (the plan's own mark; "" from an older server): the words of [what] are never read
 )
 
 @Serializable

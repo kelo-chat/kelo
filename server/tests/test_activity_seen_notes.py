@@ -30,3 +30,20 @@ def test_the_newest_chat_reply_failed_until_a_later_reply_works(tmp_path):
     assert act.last_reply_failed() is False                      # a newer chat reply is running
     act.finish_task(running, "done", answer="ok")
     assert act.last_reply_failed() is False
+
+
+def test_a_task_note_says_which_source_its_task_came_from(tmp_path):
+    """The apps open a chat reply's task_done note at the chat, not the Work page: each note carries its task's source."""
+    act = Activity(Store(tmp_path / "a.db"))
+    chat = act.start_task("ask", source="chat")
+    act.finish_task(chat, "done", answer="ok")
+    watch = act.start_task("watch", source="watch")
+    act.finish_task(watch, "done")
+    a = act.notify("task_done", "chat reply", task_id=chat, push=False)
+    b = act.notify("task_done", "watch done", task_id=watch, push=False)
+    c = act.notify("briefing", "morning", push=False)
+    assert act.notification(a)["task_source"] == "chat"
+    assert act.notification(b)["task_source"] == "watch"
+    assert act.notification(c)["task_source"] == ""
+    items = {n["id"]: n["task_source"] for n in act.notifications()["items"]}
+    assert items == {a: "chat", b: "watch", c: ""}

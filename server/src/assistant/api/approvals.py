@@ -33,25 +33,42 @@ class ApprovalIn(BaseModel):
     approve: bool
     remember: str | None = Field(default=None, pattern="^(site|schedule|recipient)$")
     sig: str | None = Field(default=None, max_length=400)   # signed payment approvals: the phone's signature (approval_sign.py)
+    sig_v: int | None = Field(default=None, ge=1, le=2)     # which message the signature is over: 2 = with the card hash (absent = 1)
     # the fixed outgoing message of a card with "editable": {that card's field: the new text}; read only with approve=true (approval_edit.py)
     edited: dict[str, str] | None = None
     # where the answer comes from (the history shows it): the app's card, or a button on the phone's notification
     via: str = Field(default="app", pattern="^(app|notification)$")
 
 
-def check_payment_signature(device_id: int | None, store: Any, approval_id: str, meta: dict[str, Any], sig: str | None) -> None:
+def check_payment_signature(device_id: int | None, store: Any, approval_id: str, meta: dict[str, Any], sig: str | None,
+                            sig_v: int | None = None) -> int:
     """A payment approved with Allow must carry the signature of the calling device's approval key (docs/approval-signing.md). A device
-    without a key (an older app) is allowed as before, unless the owner turned on require_signed_payments."""
+    without a key (an older app) is allowed as before, unless the owner turned on require_signed_payments. Returns the signature version
+    the server accepted (1 or 2), or 0 when nothing was signed (recorded in the approval log: activity.answer_approval)."""
     key = store.approval_key(device_id) if device_id is not None else ""
     if key:
         if not sig:
             raise HTTPException(403, {"code": "signature_required", "message": i18n.t("Approve payments in the Kelo phone app.")})
-        if not approval_sign.verify(key, approval_sign.approval_message(approval_id, True, int(meta.get("issued_at") or 0)), sig):
+        issued_at = int(meta.get("issued_at") or 0)
+        if sig_v == approval_sign.SIG_V2:   # over the card this server kept: a card that differs from what the phone showed fails here
+            try:
+                message = approval_sign.approval_message_v2(approval_id, True, issued_at, approval_sign.card_hash(meta))
+            except approval_sign.UnhashableCard:   # never made by the server (turn_engine refuses it); a stored one is refused, never a 500
+                raise HTTPException(403, {"code": "bad_signature", "message": i18n.t("This payment approval was not signed by this phone.")}) from None
+            if not approval_sign.verify(key, message, sig):
+                raise HTTPException(403, {"code": "bad_signature", "message": i18n.t("This payment approval was not signed by this phone.")})
+            store.raise_approval_sig_v(device_id, approval_sign.SIG_V2)
+            return approval_sign.SIG_V2
+        if store.approval_sig_v(device_id) >= approval_sign.SIG_V2:   # a phone that signed v2 once does not drop back to v1 (the card hash)
+            raise HTTPException(403, {"code": "bad_signature",
+                                      "message": i18n.t("Approve payments in the Kelo phone app (you may need to update the app).")})
+        if not approval_sign.verify(key, approval_sign.approval_message(approval_id, True, issued_at), sig):
             raise HTTPException(403, {"code": "bad_signature", "message": i18n.t("This payment approval was not signed by this phone.")})
-        return
+        return 1
     if store.meta("require_signed_payments") == "1":
         raise HTTPException(403, {"code": "signature_required",
                                   "message": i18n.t("Approve payments in the Kelo phone app (you may need to update the app).")})
+    return 0
 
 
 def notify_actions(item: dict[str, Any]) -> list[str]:
@@ -83,10 +100,11 @@ def router(ctx: AppContext) -> APIRouter:
     async def answer(request: Request, approval_id: str, body: ApprovalIn) -> dict[str, Any]:
         meta = pending_approvals.get(approval_id) or {}
         fut = broker.pending.get(approval_id)
+        signed_with = 0
         if body.approve and fut is not None and not fut.done() and approval_sign.is_payment(meta):
-            check_payment_signature(request.state.device_id, store, approval_id, meta, body.sig)   # before the card is answered: a refusal keeps it open
+            signed_with = check_payment_signature(request.state.device_id, store, approval_id, meta, body.sig, body.sig_v)   # before the card is answered: a refusal keeps it open
         try:
-            result = answer_approval(approval_id, body.approve, body.remember, body.edited if body.approve else None, body.via)
+            result = answer_approval(approval_id, body.approve, body.remember, body.edited if body.approve else None, body.via, signed_with)
         except approval_edit.EditRefused as e:   # the card stays open: the owner fixes the text and tries again
             raise HTTPException(400, str(e)) from None
         if result is None:
@@ -127,7 +145,7 @@ def router(ctx: AppContext) -> APIRouter:
     # MAIL PREVIEW (the card of a designed email_send; mail_html.preview): the sanitized HTML that will be sent, in a document that
     # can load and run nothing, plus its blocks (the desktop app draws them). Only while the card waits: after the answer the apps keep
     # what they fetched. 404 {"detail": "no such pending mail"} for an unknown or answered card, a card that is not a mail, a plain mail.
-    # 413 {"code": "too_big"} when the document is over mail_html.PREVIEW_MAX_BYTES. 200: {"html", "blocks", "cut", "pictures", "links",
+    # 200 (the whole preview, whatever its size): {"html", "blocks", "cut", "pictures", "links",
     # "bytes"}, Cache-Control: no-store, the preview's Content-Security-Policy, nosniff.
     @router.get("/api/approvals/{approval_id}/mail-preview", dependencies=[Depends(require_auth)])
     async def get_mail_preview(approval_id: str) -> Response:
@@ -143,8 +161,6 @@ def router(ctx: AppContext) -> APIRouter:
                 raise HTTPException(404, "no such pending mail")
             meta["_mail_preview"] = preview   # computed once per card; never listed (get_pending_approvals drops "_" keys)
         size = len(preview.html.encode("utf-8"))
-        if size > mail_html.PREVIEW_MAX_BYTES:
-            raise HTTPException(413, {"code": "too_big", "message": i18n.t("The preview is too large to show.")})
         return JSONResponse({"html": preview.html, "blocks": preview.blocks, "cut": preview.cut, "pictures": preview.pictures,
                              "links": preview.links, "bytes": size},
                             headers={"Cache-Control": "no-store", "Content-Security-Policy": mail_html.PREVIEW_CSP,

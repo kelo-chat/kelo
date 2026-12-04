@@ -130,6 +130,8 @@
     <string name="chat_error_step_limit">Stopped after hitting the step limit.</string>
     <string name="chat_error_pick_model">No AI model is chosen yet. Tap the model button below the message box and pick one, then send again.</string>
     <string name="chat_error_network">The connection dropped (network error). The screen may have turned off or the signal blipped for a moment. Please send it again.</string>
+    <string name="chat_error_maybe_sent">Couldn\'t confirm that the message reached your Kelo server. It may already be there, so it wasn\'t sent again.</string>
+    <string name="chat_error_stored_no_reply">Kelo has your message, but its answer could not be started. Tap Try again to start the answer.</string>
     <string name="chat_approval_deny">Deny</string>
     <string name="chat_approval_allow">Allow</string>
     <string name="chat_model_none">Choose a model</string>
@@ -303,6 +305,7 @@
     <string name="key_note_checked">Kelo tries it once first and saves only if it works. The value is stored encrypted and hidden from the agent.</string>
     <string name="key_note_unchecked">This service charges even for test requests, so you\'ll find out if it\'s right the first time it\'s used. The value is stored encrypted and hidden from the agent.</string>
     <string name="key_file_failed">Couldn\'t read the file.</string>
+    <string name="key_file_too_large">The file is %1$d KB, too large to be a key file.</string>
 
     <!-- connect: sites used with the agent's browser -->
     <string name="browser_site_link">%1$s ›</string>

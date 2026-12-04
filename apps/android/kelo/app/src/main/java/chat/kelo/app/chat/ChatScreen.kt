@@ -135,6 +135,19 @@ fun ChatScreen(
         if (vm.state.value.loaded) { vm.loadFollowups(); vm.refreshSecrets() }
         vm.refreshAsks(force = true)   // e.g. back from an approval notification, or from the 작업 page
     }
+    // the app came back (not the first resume, which is this screen's own start): the follower wakes, news and a reply still running
+    val returnKick = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(vm, returnKick) {
+        val kick = ResumeKick { vm.resumed() }
+        returnKick.addObserver(kick)
+        onDispose { returnKick.removeObserver(kick) }
+    }
+    // a notification tapped while the app was already in front opens the chat: the shell says so (ON_RESUME does not fire then)
+    LaunchedEffect(vm) {
+        container.chatReturns.collect { vm.resumed() }
+    }
+    // opening the chat (also from a notification) fetches at once
+    LaunchedEffect(vm) { vm.resumed() }
     LaunchedEffect(vm) {
         vm.events.collect { e ->
             if (e == ChatEvent.SENT) {

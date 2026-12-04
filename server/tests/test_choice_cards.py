@@ -58,11 +58,11 @@ def q(**kw):
     return {"question": "Which?", "options": ["A", "B", "C"], **kw}
 
 
-def test_cards_are_validated_and_clipped():
+def test_cards_are_validated_and_kept_whole():
     clean = GoalBook.clean_questions
     out = clean([q(cards=[{"image": "https://x.test/a.jpg", "detail": "d" * 200, "recommended": True}, {}, {"detail": "  1,000 · Tue "}])])
     cards = out[0]["cards"]
-    assert cards[0] == {"image": "https://x.test/a.jpg", "detail": "d" * 80, "recommended": True}
+    assert cards[0] == {"image": "https://x.test/a.jpg", "detail": "d" * 200, "recommended": True}
     assert cards[1] == {} and cards[2] == {"detail": "1,000 · Tue"}
     assert out[0]["options"] == ["A", "B", "C"] and "kind" not in out[0]
     for bad in ([{}], [{}, {}, {}, {}], [{"image": "http://x.test/a.jpg"}, {}, {}], [{"recommended": True}, {"recommended": True}, {}],

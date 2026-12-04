@@ -26,7 +26,7 @@ _ROUTES: tuple[tuple[frozenset[str], re.Pattern[str]], ...] = tuple(
         ({"GET", "POST"}, r"/broker/push/(status|send|live)"),
         ({"POST"}, r"/broker/reports|/broker/beta|/broker/beta/status"),
         # the sign-in broker (google_web.py, github_web.py) and the shared return page (connectors / mail_calendar)
-        ({"GET", "POST"}, r"/broker/google/(client|exchange|refresh)|/broker/github/(client|exchange)"),
+        ({"GET", "POST"}, r"/broker/google/(client|exchange|refresh)|/broker/github/(client|exchange|refresh)"),
         ({"GET"}, r"/oauth/relay|/oauth/callback"),
         # signed in: the access key or, for the operator's lists, the operator link key (api/auth.py require_operator)
         ({"GET"}, r"/api/about"),

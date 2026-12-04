@@ -61,6 +61,7 @@ import chat.kelo.app.res.*
 import chat.kelo.app.ui.components.MutedText
 import chat.kelo.app.ui.icons.KeloIcons
 import chat.kelo.app.ui.platform.LocalHeaderHeight
+import chat.kelo.app.ui.platform.LocalReloadOnReturn
 import chat.kelo.app.ui.text.string
 import chat.kelo.app.ui.theme.Kelo
 import kotlinx.coroutines.delay
@@ -93,12 +94,18 @@ fun ChatPane(
     /** The model settings, open on a provider ("" = on the one in use), or closed (null): the first-start card's button */
     var setup by remember { mutableStateOf<String?>(null) }
     var dropping by remember { mutableStateOf(false) }
+    // the chat is in view: the news check runs at once (the window came back, or the pane opened) and then every 4 s, as on the phone
     LaunchedEffect(Unit) {
-        while (true) {   // another device may talk to the same agent meanwhile (as on the phone, every 4 s while shown)
-            delay(4_000)
+        while (true) {   // another device may talk to the same agent meanwhile
             model.checkForNews()
+            delay(4_000)
         }
     }
+    // the window came back to the front (the user signed in in the browser, or switched back): the line is picked up, nothing is resent
+    LocalReloadOnReturn.current(Unit) { model.resumed() }
+    // a notification or a card opened the chat: the same as a return
+    val chatReturns = LocalAppServices.current.chatReturns
+    LaunchedEffect(chatReturns) { chatReturns.collect { model.resumed() } }
 
     val side = LocalChatSide.current
     val fileLabel = string(Res.string.desktop_attach_files)

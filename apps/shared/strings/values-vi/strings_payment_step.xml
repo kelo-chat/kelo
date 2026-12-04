@@ -5,6 +5,7 @@
     <string name="pay_step_title_otp">Nhập mã dùng một lần</string>
     <string name="pay_step_title_passkey">Xác nhận bằng khóa truy cập</string>
     <string name="pay_step_title_pin">Nhập mã PIN thanh toán</string>
+    <string name="pay_steps_earlier">Các bước thanh toán trước đó đã kết thúc: %1$d</string>
     <string name="pay_step_copy">Sao chép mã</string>
     <string name="pay_step_tap_copy">Chạm vào mã để sao chép</string>
     <string name="pay_step_copied">Đã sao chép</string>

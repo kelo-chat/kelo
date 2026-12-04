@@ -5,6 +5,7 @@
     <string name="pay_step_title_otp">Inserisci il codice monouso</string>
     <string name="pay_step_title_passkey">Conferma con la passkey</string>
     <string name="pay_step_title_pin">Inserisci il PIN di pagamento</string>
+    <string name="pay_steps_earlier">Passaggi di pagamento precedenti già conclusi: %1$d</string>
     <string name="pay_step_copy">Copia il codice</string>
     <string name="pay_step_tap_copy">Tocca il codice per copiarlo</string>
     <string name="pay_step_copied">Copiato</string>

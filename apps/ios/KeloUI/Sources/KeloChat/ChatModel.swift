@@ -12,6 +12,12 @@ public protocol ChatCardSender: Sendable {
     func deliver(api: KeloApi, approvalId: String, cardId: String) async -> CardSendError?
 }
 
+/// A 다시 시도 tapped while a reply runs: what it sends, decided at the tap (`ChatModel.retryAction`).
+enum RetryAction: Equatable {
+    case resend(String, LostSend)
+    case ask(String)
+}
+
 /// History, sending and following a reply, approvals, the effort level and attachments (Android chat/ChatViewModel.kt and its parts ChatHistory, ChatTurns, ChatCardActions, ChatUploads). The unsent
 /// text is kept in the encrypted screen cache, so it survives the app being closed; sending or signing out clears it.
 @MainActor @Observable
@@ -93,6 +99,8 @@ public final class ChatModel {
     @ObservationIgnored let uploader: ChatUploader
     @ObservationIgnored let cardSender: ChatCardSender?
     @ObservationIgnored let clock: () -> Double
+    /// The app's own id for each send (`client_message_id`): a new one per send, the same again on a resend (tests inject a counter)
+    @ObservationIgnored let newSendId: () -> String
     @ObservationIgnored var seq = 0
     @ObservationIgnored var fresh: Set<String> = []
     @ObservationIgnored var lastId: Int64 = 0
@@ -107,17 +115,38 @@ public final class ChatModel {
     @ObservationIgnored var uploads: [String: Task<Void, Never>] = [:]
     @ObservationIgnored let prepareLock = PrepareLock()
     @ObservationIgnored var repliesCame = false
+    /// A return to the app (or the window, a tapped notification) cuts the follower's waits short (`resumed`)
+    @ObservationIgnored let wakeSignal = WakeSignal()
+    /// Re-checks the line of the reply being followed (`trackLine`); ends with the reply
+    @ObservationIgnored var lineTask: Task<Void, Never>?
+    /// The line of the reply being followed: its count restarts when the app is on screen again (`setVisible`, `resumed`)
+    @ObservationIgnored var followedLine: LineSink?
+    /// A message a search hit opened while a reply was written: opened once the reply has ended (OpenAt.Later)
+    @ObservationIgnored var pendingHit: Int64?
+    /// 다시 시도 taps made while a reply was written, in the order tapped: one at a time, each when the reply before it has ended.
+    /// What a tap sends is decided at the tap (Kotlin: the text and the send are taken then), not when the reply has ended.
+    @ObservationIgnored var pendingRetries: [RetryAction] = []
+    /// The send a refusal row belongs to (its key -> the send): a 다시 시도 of that row sends again with the same client id
+    @ObservationIgnored var refusedSends: [String: LostSend] = [:]
+    /// A stored send whose lookup says no turn was started: repeated once when the attempt that found it has ended
+    @ObservationIgnored var repeatNext: LostSend?
+    /// The line to the server has been down for a while with the app on screen: the status line says so; never a row (`ReconnectRules`)
+    public internal(set) var reconnecting = false
+    /// Whether the app is on screen (the shell sets it from the scene phase; the follower does not count breaks while it is away)
+    @ObservationIgnored let visibleFlag = VisibleFlag()
     @ObservationIgnored var started = false
     /// The provider whose model list was last asked for, and the one already fetched fresh in this run (once per provider)
     @ObservationIgnored private var modelListWanted = ""
     @ObservationIgnored private var modelListFetched = ""
 
     public init(app: any ChatHost, uploader: ChatUploader = URLSessionUploader(), cardSender: ChatCardSender? = nil,
-                clock: @escaping () -> Double = { Date().timeIntervalSince1970 }) {
+                clock: @escaping () -> Double = { Date().timeIntervalSince1970 },
+                newSendId: @escaping () -> String = { UUID().uuidString.lowercased() }) {
         self.app = app
         self.uploader = uploader
         self.cardSender = cardSender
         self.clock = clock
+        self.newSendId = newSendId
         let kept: [ChatMessage]? = app.cache.get("messages")
         items = (kept ?? []).map(ChatReducer.item)
         loaded = kept != nil

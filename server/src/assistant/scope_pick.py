@@ -45,7 +45,7 @@ class ScopePick:
         if key in self._cache:
             return self._cache[key]
         try:
-            got = parse(await self.ask(SYSTEM, json.dumps({"service": service, "scopes": listed}, ensure_ascii=False)[:4000]), listed)
+            got = parse(await self.ask(SYSTEM, json.dumps({"service": service, "scopes": listed}, ensure_ascii=False)), listed)
         except Exception:  # noqa: BLE001 - unavailable: no scope
             return []
         if got is None:

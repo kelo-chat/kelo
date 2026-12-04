@@ -28,9 +28,10 @@ from .agent.fence import is_fenced
 from .repeats import collapse_repeat
 
 LEAD_IN_MAX = 160
+ORDINARY_ENDS = frozenset({"words", "closing_call", "final_report"})   # how a run ends normally (loop.py END_*): no "ended ->" in its steps
 STEPS_MAX = 400      # the steps line the next turn reads: whole steps only, a picture step always kept (see steps_text)
 BOOKKEEPING = frozenset({
-    "react", "quick_replies", "compare_options", "find_tools", "offer_post", "set_tone", "finish_first_chat", "await_reply", "job_progress", "goal_log",
+    "react", "quick_replies", "compare_options", "show_trip", "find_tools", "offer_post", "set_tone", "finish_first_chat", "await_reply", "job_progress", "goal_log",
     "read_skill", "search_skills", "vault_status",
 })
 _BREAK = re.compile(r"<message_break\s*/?>")
@@ -80,6 +81,8 @@ class ReplyText:
         self.kept: set[int] = set()      # indexes of steps that steps_text always keeps (a step that showed a picture)
         self.order: list[dict[str, str]] = []   # the reply in order: {"said": text written before a step} / {"did": the step's line} (timeline)
         self.gaps: list[bool] = []       # per segment: a step the apps show as a chip started after it, before the next text
+        self.run_end = ""                # how the run ended (the done event's "end": a fixed list in loop.py), "" when not done
+        self.unrun: list[str] = []       # closing tools kept and never run (the done event's "kept")
 
     def feed(self, item: dict[str, Any]) -> None:
         kind = item.get("type")
@@ -119,6 +122,8 @@ class ReplyText:
                 self.order.append({"did": self.steps[-1]})
         elif kind == "done":
             self.done = True
+            self.run_end = str(item.get("end") or "")
+            self.unrun = [str(k) for k in item.get("kept") or []]
             tail = "".join(self.cur)
             if tail.strip():
                 self.order.append({"said": tail})
@@ -189,6 +194,8 @@ class ReplyText:
                 out.append(step)
         if left:
             out.append(f"(+{left} more steps)")
+        if self.run_end and (self.run_end not in ORDINARY_ENDS or self.unrun):   # an unusual end only: an ordinary one keeps main's line
+            out.append(f"ended -> {self.run_end}" + (f"; kept, not done: {', '.join(self.unrun)}" if self.unrun else ""))
         return "; ".join(out)
 
     def timeline(self, limit: int = 1500) -> list[dict[str, str]]:

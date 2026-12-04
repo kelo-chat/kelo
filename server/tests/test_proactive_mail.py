@@ -4,6 +4,7 @@ change alerts that go out at once outside the daily limits and the unanswered gu
 
 import json
 
+from assistant.agent import fence
 from assistant.proactive import BATCH, mail_notice
 
 from test_proactive import Judge, all_as, setup, ts
@@ -103,7 +104,7 @@ def test_the_mail_notification_title_says_what_it_is_and_fits():
     assert mail_notice("Kim Min <kim@example.org>", "계약서 회신 요청") == "New mail · Kim Min · 계약서 회신 요청"
     assert mail_notice("kim@example.org", "Hi") == "New mail · kim · Hi"
     long = mail_notice('"A very long sender name that goes on and on" <a@b.c>', "An equally long subject line about the quarterly planning meeting")
-    assert len(long) <= 60 and long.startswith("New mail · A very long sender name") and long.endswith("…")
+    assert long.startswith("New mail · A very long sender name") and long.endswith("An equally long subject line about the quarterly planning meeting")
     assert mail_notice("a@b.c", "").endswith("(no subject)")
 
 
@@ -111,7 +112,7 @@ async def test_a_mail_is_delivered_with_its_notice_and_other_items_without_one(t
     box = Mailbox([mail(1, "계약서 회신 요청", "민지 <minji@example.org>")])
     store, home, clock, p, sent = setup(tmp_path, all_as("오늘"), box)
     await p.run()
-    assert sent[0]["notice"] == "New mail · 민지 · 계약서 회신 요청" and sent[0]["kind"] == "" and sent[0]["title"] == "계약서 회신 요청"
+    assert sent[0]["notice"] == "New mail · 민지 · 계약서 회신 요청" and sent[0]["kind"] == "" and sent[0]["title"] == "mail"   # the label; the notice has the subject
 
 
 # ------------------------------------------------------------------------------------------------------------------ the spam skim
@@ -121,17 +122,17 @@ async def test_spam_and_promotions_are_skimmed_once_a_day_and_marked_when_one_is
                                  for n, t in items])
     store, home, clock, p, sent = setup(tmp_path, judge, box)
     await p.run()
-    assert [k for k, _ in box.asked] == ["junk", "promo", "inbox"]                    # the first look only sets each cursor
+    assert [k for k, _ in box.asked] == ["junk", "promo", "all", "inbox"]             # the first look only sets each cursor
     box.rows.update(junk=[mail(1, "청구서 연체 안내"), mail(2, "당첨되셨습니다")], promo=[mail(3, "세일")])
     clock.t += 7200
     await p.run()
-    assert [k for k, _ in box.asked][3:] == ["inbox"]                                  # the same day: no second skim
+    assert [k for k, _ in box.asked][4:] == ["all", "inbox"]                           # the same day: no second skim
     clock.t = ts(2026, 11, 8, 9, 0)
     box.rows["junk"] = [mail(1, "청구서 연체 안내"), mail(2, "당첨되셨습니다")]
     box.rows["promo"] = [mail(3, "세일")]
     r = await p.run()
-    assert [k for k, _ in box.asked][4:] == ["junk", "promo", "inbox"] and r["sent"] == 1
-    assert sent[0]["message"] == "Found in the spam folder: 연체된 청구서가 와 있어요" and sent[0]["title"] == "청구서 연체 안내"
+    assert [k for k, _ in box.asked][6:] == ["junk", "promo", "all", "inbox"] and r["sent"] == 1
+    assert sent[0]["message"] == "Found in the spam folder: 연체된 청구서가 와 있어요" and sent[0]["title"] == "mail" and "청구서 연체 안내" in sent[0]["notice"]
     first = judge.requests[-1].messages[-1]["content"]
     assert "[mail, found in spam]" in first and "[mail, found in promotions]" in first
     assert "normally junk" in judge.requests[-1].messages[0]["content"]
@@ -143,11 +144,11 @@ async def test_the_skim_is_retried_when_it_failed_and_can_be_switched_off(tmp_pa
     store, home, clock, p, sent = setup(tmp_path, all_as("drop"), box)
     p.update(spam_skim=False)
     await p.run()
-    assert [k for k, _ in box.asked] == ["inbox"]
+    assert [k for k, _ in box.asked] == ["all", "inbox"]
     p.update(spam_skim=True)
     clock.t += 7200
     await p.run()
-    assert [k for k, _ in box.asked][1:] == ["junk", "promo", "inbox"] and p.mail_state("mail-gmail")["skim_day"] == "2026-11-07"
+    assert [k for k, _ in box.asked][2:] == ["junk", "promo", "all", "inbox"] and p.mail_state("mail-gmail")["skim_day"] == "2026-11-07"
     assert "promo" not in p.mail_state("mail-gmail")                                    # this provider has none: no cursor for it
 
 
@@ -161,7 +162,7 @@ async def test_a_booking_that_disagrees_with_the_calendar_is_at_least_today_and_
     await p.run()
     assert sent[0]["urgency"] == "오늘" and "하루 늦어요" in sent[0]["message"]
     asked = judge.requests[0].messages[-1]["content"]
-    assert "Calendar (to compare booking mails with):\n- 2026-11-12 09:00 서울 출장 KE123 @ 김포공항" in asked
+    assert "Calendar (to compare booking mails with):" in asked and "- 2026-11-12 09:00 서울 출장 KE123 @ 김포공항" in fence.all_inside(asked)
     assert "set \"mismatch\": true" in judge.requests[0].messages[0]["content"]
     # switched off: no calendar lines and a mismatch flag changes nothing
     p.update(calendar_check=False)
@@ -202,7 +203,7 @@ async def test_change_alerts_are_not_held_back_by_the_unanswered_guard_nor_count
     box.rows["inbox"] = [mail(2, "일반 둘"), mail(3, "항공편 변경 안내")]
     clock.t += 7200
     r = await p.tick()                                                                  # held: only the change goes out
-    assert r["sent"] == 1 and [s["kind"] for s in sent] == ["", "change"] and sent[-1]["title"] == "항공편 변경 안내"
+    assert r["sent"] == 1 and [s["kind"] for s in sent] == ["", "change"] and sent[-1]["title"] == "mail" and "항공편 변경 안내" in sent[-1]["notice"]
     held = next(x for x in p.held() if x["title"] == "일반 둘")                         # kept until its deadline, not dropped
     assert held["why"] == "waiting_for_reply" and not any(x["title"] == "일반 둘" for x in p.log())
     assert p.guard()["unanswered"] == 1                                                 # the change was not counted

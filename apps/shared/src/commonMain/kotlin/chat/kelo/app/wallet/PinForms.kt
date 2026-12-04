@@ -95,11 +95,11 @@ fun PinForm(
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (!siteFixed) {
             Label(string(Res.string.pin_form_site))
-            KeloTextField(where, { where = it.take(200) }, string(Res.string.pin_form_site_hint),
+            KeloTextField(where, { where = it }, string(Res.string.pin_form_site_hint),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false))
         }
         Label(string(Res.string.pin_form_name))
-        KeloTextField(name, { name = it.filterNot { ch -> ch.isDigit() }.take(60) }, string(Res.string.pin_form_name_hint))
+        KeloTextField(name, { name = it.filterNot { ch -> ch.isDigit() } }, string(Res.string.pin_form_name_hint))
         Label(string(Res.string.pin_form_pin))
         KeloTextField(pin, { pin = PinRules.clean(it) }, string(Res.string.pin_form_pin_hint), password = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false))

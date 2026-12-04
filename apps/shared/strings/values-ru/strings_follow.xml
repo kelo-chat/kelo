@@ -25,7 +25,6 @@
     <string name="follow_summary_lead_flight">Напоминание за день до вылета</string>
     <string name="follow_summary_lead_general">Напоминание за день</string>
     <string name="follow_summary_lead_hours">Напоминание за %1$d ч.</string>
-    <string name="follow_summary_prep_checkin">Подготовить регистрацию при открытии</string>
     <string name="follow_summary_prep_general">Подготовить: %1$s</string>
     <string name="follow_summary_watch_changes">Проверять изменения</string>
     <string name="follow_summary_default">Сопровождение события</string>

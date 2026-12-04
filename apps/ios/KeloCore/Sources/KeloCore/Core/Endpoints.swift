@@ -24,10 +24,10 @@ extension KeloApi {
     /// POST /api/approvals/{id} {approve, sig?, remember?: "site" | "schedule" | "recipient", edited?: {field: text} (an Allow with the
     /// message fixed in the card), via?: "notification" (a phone notification's button; the server keeps "app" otherwise)}.
     /// `sig`: the phone's signature of a payment Allow.
-    public func answerApproval(_ id: String, approve: Bool, remember: String? = nil, sig: String? = nil,
+    public func answerApproval(_ id: String, approve: Bool, remember: String? = nil, sig: String? = nil, sigV: Int? = nil,
                                edited: [String: JSON]? = nil, via: String? = nil) async throws -> ApprovalAnswer {
         var body: [String: JSON] = ["approve": .bool(approve)]
-        if let sig { body["sig"] = .string(sig) }
+        if let sig { body["sig"] = .string(sig); if sigV == 2 { body["sig_v"] = .number(2) } }
         if let remember { body["remember"] = .string(remember) }
         if approve, let edited { body["edited"] = .object(edited) }
         if let via { body["via"] = .string(via) }
@@ -128,8 +128,9 @@ extension KeloApi {
     }
 
     // ---- notifications, journal, reflection, avatar -----------------------------------------------------------------------------
-    public func notifications(after: Int64? = nil, limit: Int = 50) async throws -> NotificationPage {
-        try await get("/api/notifications?" + (after.map { "after=\($0)&" } ?? "") + "limit=\(limit)")
+    /// GET /api/notifications. `oldestFirst`: order=asc, for a phone that pages forward from its cursor (the server's default is newest first).
+    public func notifications(after: Int64? = nil, limit: Int = 50, oldestFirst: Bool = false) async throws -> NotificationPage {
+        try await get("/api/notifications?" + (after.map { "after=\($0)&" } ?? "") + "limit=\(limit)" + (oldestFirst ? "&order=asc" : ""))
     }
     /// Of these waiting items' ids (a notification's approval id), the ones that do not wait any more (answered anywhere, ran out, cancelled).
     public func settledItems(_ ids: [String]) async throws -> [String] {

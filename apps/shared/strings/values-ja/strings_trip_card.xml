@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The trip card under a message (server trip_card.py; TripCardView, TripCardRules): one word, line or plural per key. -->
+<resources>
+    <plurals name="trip_card_next_day">
+        <item quantity="other">+%1$d日</item>
+    </plurals>
+    <string name="trip_card_duration">%1$d時間%2$d分</string>
+    <string name="trip_card_reference">予約番号 %1$s</string>
+    <string name="trip_card_zone_unknown">タイムゾーン不明</string>
+    <string name="trip_card_status_scheduled">定刻</string>
+    <string name="trip_card_status_delayed">遅延</string>
+    <string name="trip_card_status_departed">出発済み</string>
+    <string name="trip_card_status_landed">到着済み</string>
+    <string name="trip_card_status_cancelled">欠航</string>
+    <string name="trip_card_status_diverted">目的地変更</string>
+    <string name="trip_card_gate">ゲート %1$s</string>
+    <string name="trip_card_terminal">ターミナル %1$s</string>
+    <string name="trip_card_expected">予定 %1$s</string>
+    <string name="trip_card_departed_at">%1$s 出発</string>
+    <string name="trip_card_checked_page">ステータスページ %1$s、%2$s 確認</string>
+    <string name="trip_card_checked">%1$s に状況を確認</string>
+    <string name="trip_card_from_mail">%1$s からのメール、%2$s</string>
+    <string name="trip_card_unconfirmed">メールでこの旅行の内容が異なると書かれていますが、確認されていません</string>
+    <string name="trip_card_kind_flight">フライト</string>
+    <string name="trip_card_kind_trip">旅行</string>
+    <string name="trip_card_kind_stay">宿泊</string>
+    <string name="trip_card_kind_train">列車</string>
+    <string name="trip_card_kind_parcel">荷物</string>
+    <string name="trip_card_kind_other">予約</string>
+</resources>

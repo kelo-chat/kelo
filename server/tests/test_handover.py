@@ -320,7 +320,7 @@ async def test_an_approval_carries_its_question_as_a_whole_sentence(tmp_path):
         await c.post(f"/api/approvals/{item['approval_id']}", json={"approve": True})
         events = await follow(c, tid)
         assert next(e for e in events if e["type"] == "approval_request")["ask"] == "페이지에서 이걸 누를까요?"
-    assert ASKS["browser_login"] == "Sign in?" and ask("web_search") == ""
+    assert ASKS["browser_login"] == "Sign in?" and ask("web_search") == ask("no_such_tool") != ""   # a tool with no entry gets the one common question, never ""
     assert all(v.endswith("?") for v in ASKS.values())
 
 

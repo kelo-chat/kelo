@@ -41,6 +41,8 @@ class WalletViewModelsTest {
     @Volatile private var walletAnswer = MockResponse().setBody("""{"paused":false,"auto_cards":0,"cards":[{"id":"c1","label":"Home card","last4":"4242"}]}""")
     @Volatile private var deleteAnswer = MockResponse().setBody("{}")
     @Volatile private var cancelAnswer = MockResponse().setBody("{}")
+    @Volatile private var patchAnswer = MockResponse().setBody("{}")
+    private val patched = java.util.concurrent.CopyOnWriteArrayList<String>()
     private val clock = longArrayOf(1_000)
 
     private class MapStore : KeyValueStore {
@@ -73,6 +75,7 @@ class WalletViewModelsTest {
                     request.method == "GET" && path == "/api/address/countries" -> MockResponse().setBody("""{"countries":[],"default":""}""")
                     request.method == "DELETE" && path.startsWith("/api/wallet/shipping/") -> deleteAnswer
                     request.method == "POST" && path.startsWith("/api/shipping-forms/") -> cancelAnswer
+                    request.method == "PATCH" && path.startsWith("/api/wallet/cards/") -> { patched += request.body.readUtf8(); patchAnswer }
                     else -> MockResponse().setResponseCode(404).setBody("""{"detail":"no"}""")
                 }
             }
@@ -165,6 +168,34 @@ class WalletViewModelsTest {
         val vm = vms.make { ShippingAskViewModel(sessions(), ShippingAsk(id = "a", formId = "f2"), "en") }
         vm.cancel()
         assertEquals(ShippingOutcome.Gone, vm.outcomes.first())
+    }
+
+    private val noConsent = object : WalletConsent {
+        override fun cardSaved(cardId: String, at: Long) {}
+        override fun autoPayAccepted(cardId: String, at: Long) {}
+        override fun forget(cardId: String) {}
+    }
+
+    @Test fun aCardNameLongerThanSixtyIsSentWhole() {
+        val name = "N".repeat(70)
+        val vm = vms.make { CardViewModel(sessions(), noConsent, "c1") }
+        vm.rename(name)
+        until { patched.isNotEmpty() }
+        assertTrue(patched.single().contains("\"label\":\"" + name + "\""))   // no cut in the app: the server answers its own limit
+    }
+
+    @Test fun aRefusedCardNameShowsTheServersSentence() {
+        patchAnswer = MockResponse().setResponseCode(422).setBody("""{"detail":"label must be text of at most 60 characters"}""")
+        val vm = vms.make { CardViewModel(sessions(), noConsent, "c1") }
+        vm.rename("N".repeat(70))
+        until { vm.state.value.msg.isNotEmpty() }
+        assertEquals("label must be text of at most 60 characters", vm.state.value.msg)
+    }
+
+    @Test fun aShippingLabelOfSixtyCharactersIsKeptWhole() {
+        val vm = vms.make { ShippingEditViewModel(sessions(), places(), ShippingProfile(id = "p9", label = "Home"), firstOne = false, home = "Home", lang = "en") }
+        vm.setLabel("L".repeat(60))
+        assertEquals("L".repeat(60), vm.state.value.edit.label)
     }
 
     @Test fun deletingASavedAddressTellsThePage() = runTest {

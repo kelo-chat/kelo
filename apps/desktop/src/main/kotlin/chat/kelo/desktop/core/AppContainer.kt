@@ -152,6 +152,7 @@ class AppContainer(
     /** The chat should scroll to this secure entry's card and mark it for a moment (a row in 답이 필요해요) */
     override val chatEntryFocus = MutableStateFlow<String?>(null)
     override val chatFollowTurn = MutableStateFlow<String?>(null)
+    override val chatReturns = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     /** A My sub page to open (MY_PAGE_*), set with the My page switch */
     override val myPageRequests = MutableStateFlow<String?>(null)
     /** A Work target (a task, a schedule, a section) for the Work page to open, set with the Work page switch */

@@ -35,6 +35,7 @@ class KeloApp : Application() {
         chat.kelo.app.core.AppVersion.channel = if (BuildConfig.FLAVOR == "play") "play" else "download"
         container = AppContainer(this)
         chat.kelo.app.chat.AndroidChatPlatform.notifier = container.notifier
+        chat.kelo.app.chat.AndroidChatPlatform.appVisible = { container.visibility.visible.value }
         // the phone's approval key for signed payment Allows (approval/AndroidApprovalSigner.kt); its check needs the screen's activity
         AndroidApprovalSigner.attach(this) { container.activityHost.current as? androidx.fragment.app.FragmentActivity }
         registerActivityLifecycleCallbacks(container.visibility)

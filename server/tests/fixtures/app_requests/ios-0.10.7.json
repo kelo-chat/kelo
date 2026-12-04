@@ -1,6 +1,6 @@
 {
  "release": "ios-0.10.7",
- "recorded_from": "iPhone API client (KeloCore KeloApi.swift, Core/Versioning.swift, Core/KeloVersion.swift, Models/ApiModels.swift; KeloUI VoiceAPI.swift, KeloMy, KeloWork/GoalsModel.swift, KeloWork/Logic/CarriedRules.swift) at the released commit c8ab875c (= bf1d2ff2 on main, same tree; public tag ios-1.0.5 = 53edfaf): iPhone 1.0.5, release 0.10.7 (KeloVersion.version), build 26112115; sends X-Kelo-App ios/0.10.7+26112115 and X-Kelo-App-Channel appstore. Starts from ios-0.10.6.json (04514c73): the goals list is GET /api/goals?include=work, and GET /api/carried (items) is new; per-item routes (incl. GET /api/goals/{id}/log), writes (calls answered, speech model/prefs/speak, browser and follow actions) and approval-key registration are left out.",
+ "recorded_from": "iPhone API client (KeloCore KeloApi.swift, Core/Versioning.swift, Core/KeloVersion.swift, Models/ApiModels.swift; KeloUI VoiceAPI.swift, KeloMy, KeloWork/GoalsModel.swift, KeloWork/Logic/CarriedRules.swift) at the released commit c8ab875c (= bf1d2ff2 on main, same tree; public tag ios-1.0.5 = 53edfaf): iPhone 1.0.5, release 0.10.7 (KeloVersion.version), build 26112115; sends X-Kelo-App ios/0.10.7+26112115 and X-Kelo-App-Channel appstore. Starts from ios-0.10.6.json (04514c73): the goals list is GET /api/goals?include=work, and GET /api/carried (items) is new; per-item routes (incl. GET /api/goals/{id}/log), writes (calls answered, speech model/prefs/speak, browser and follow actions) and approval-key registration are left out. PUT /api/phone-calendar added by p-phone-calendar-own-flag, body from PhoneCalendarRules.kt / PhoneDataRules.swift at the release, no own key.",
  "headers": {
   "X-Kelo-App": "ios/0.10.7+26112115",
   "X-Kelo-App-Channel": "appstore"
@@ -453,6 +453,54 @@
   {
    "method": "GET",
    "path": "/api/home-trash"
+  },
+  {
+   "method": "PUT",
+   "path": "/api/phone-calendar",
+   "body": {
+    "device_name": "Test phone",
+    "timezone": "Asia/Seoul",
+    "window_start": 1795478400.0,
+    "window_end": 1801440000.0,
+    "can_write": false,
+    "events": [
+     {
+      "id": 4711,
+      "title": "KE123 Seoul-Tokyo",
+      "all_day": false,
+      "start": 1796083200.0,
+      "end": 1796090400.0,
+      "location": "Gimpo",
+      "calendar": "Personal",
+      "attendees": 0,
+      "notes": "check in online",
+      "account": "iCloud",
+      "account_type": "caldav"
+     },
+     {
+      "id": 4712,
+      "title": "Family trip",
+      "all_day": true,
+      "day": "2026-12-05",
+      "last_day": "2026-12-06",
+      "start": 1796425200.0,
+      "end": 1796598000.0,
+      "location": "Jeju",
+      "calendar": "Family",
+      "attendees": 2,
+      "account": "iCloud",
+      "account_type": "caldav"
+     }
+    ]
+   },
+   "expect": [
+    200
+   ],
+   "fields": [
+    "ok",
+    "count",
+    "uploaded_at"
+   ]
   }
  ]
 }

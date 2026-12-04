@@ -177,7 +177,7 @@ async def test_accept_and_keep_over_http(tmp_path):
     s = Settings(token=TOKEN, provider="p", model="m", cdp_host=None, db_path=str(tmp_path / "a.db"), scheduler=False,
                  home_dir=str(tmp_path / "home"))
     async with Running(create_app(s, tools=[])) as srv, httpx.AsyncClient(base_url=srv.url, headers=AUTH) as c:
-        await c.put("/api/profile", json={"timezone": "Asia/Seoul"})
+        srv.server.config.app.state.store.set_profile(timezone="Asia/Seoul")
         pro = srv.server.config.app.state.proactive
         night_owl(pro.store, pro.clock(), 14)   # two weeks: enough weekdays whatever today is
         sug = pro.check_hours(force=True)

@@ -25,7 +25,6 @@
     <string name="follow_summary_lead_flight">Melding 1 dag voor vertrek</string>
     <string name="follow_summary_lead_general">Melding 1 dag van tevoren</string>
     <string name="follow_summary_lead_hours">Melding %1$d uur van tevoren</string>
-    <string name="follow_summary_prep_checkin">Inchecken voorbereiden zodra beschikbaar</string>
     <string name="follow_summary_prep_general">%1$s voorbereiden</string>
     <string name="follow_summary_watch_changes">Controleren op wijzigingen</string>
     <string name="follow_summary_default">Planning opvolgen</string>

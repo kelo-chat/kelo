@@ -71,14 +71,25 @@ final class WorkerDetailModel {
 final class ScheduleRunsModel {
     private(set) var runs: [ScheduleRun]?
     private(set) var grants: [ScheduleGrant] = []
+    /// The newest this many runs are asked for; "more" asks one page more ([ListPaging.nextLimit]).
+    private(set) var limit = 20   // OPEN: page size, no provable source (listed for the guard)
     @ObservationIgnored private let work: WorkModel
     @ObservationIgnored private let id: Int64
     @ObservationIgnored let jobs = Jobs()
 
     init(work: WorkModel, id: Int64) { self.work = work; self.id = id }
 
+    /// The next page's limit when the last answer was full (the end is a short answer).
+    var more: Int? { ListPaging.nextLimit(asked: limit, got: runs?.count ?? 0, page: 20) }   // OPEN: page size, no provable source (listed for the guard)
+
+    func loadMore() {
+        guard let next = more else { return }
+        limit = next
+        jobs.run { [self] in await load() }
+    }
+
     func load() async {
-        let r = (try? await work.scheduleRuns(id)) ?? []
+        let r = (try? await work.scheduleRuns(id, limit: limit)) ?? []
         // loaded here: a view with nothing to show yet never appears, so its own .task would never run
         let g = (try? await work.scheduleGrants(id)) ?? []
         if Task.isCancelled { return }

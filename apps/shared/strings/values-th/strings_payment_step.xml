@@ -5,6 +5,7 @@
     <string name="pay_step_title_otp">ใส่รหัสใช้ครั้งเดียว</string>
     <string name="pay_step_title_passkey">ยืนยันด้วยพาสคีย์</string>
     <string name="pay_step_title_pin">ใส่ PIN ชำระเงิน</string>
+    <string name="pay_steps_earlier">ขั้นตอนการชำระเงินก่อนหน้าที่สิ้นสุดแล้ว: %1$d</string>
     <string name="pay_step_copy">คัดลอกรหัส</string>
     <string name="pay_step_tap_copy">แตะรหัสเพื่อคัดลอก</string>
     <string name="pay_step_copied">คัดลอกแล้ว</string>

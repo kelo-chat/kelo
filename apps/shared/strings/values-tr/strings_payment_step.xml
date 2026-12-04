@@ -5,6 +5,7 @@
     <string name="pay_step_title_otp">Tek kullanımlık kodu gir</string>
     <string name="pay_step_title_passkey">Geçiş anahtarınla onayla</string>
     <string name="pay_step_title_pin">Ödeme PIN\'ini gir</string>
+    <string name="pay_steps_earlier">Daha önceki, tamamlanmış ödeme adımları: %1$d</string>
     <string name="pay_step_copy">Kodu kopyala</string>
     <string name="pay_step_tap_copy">Kopyalamak için koda dokun</string>
     <string name="pay_step_copied">Kopyalandı</string>

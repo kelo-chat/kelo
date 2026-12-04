@@ -190,14 +190,14 @@ private fun SaveStep(
             KeloTextField(site, { site = it }, string(Res.string.vault_login_site_placeholder),
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri))
             Label(string(Res.string.vault_username))
-            KeloTextField(user, { user = it }, string(Res.string.vault_username), maxLength = 200,
+            KeloTextField(user, { user = it }, string(Res.string.vault_username),
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Email))
             Label(string(Res.string.secret_label))
-            KeloTextField(label, { label = it }, string(Res.string.vault_login_name_placeholder), maxLength = 80)
+            KeloTextField(label, { label = it }, string(Res.string.vault_login_name_placeholder))
         }
         SecretUse.SERVICE_KEY -> {
             Label(string(Res.string.secret_label))
-            KeloTextField(label, { label = it }, string(Res.string.secret_label), maxLength = 80)
+            KeloTextField(label, { label = it }, string(Res.string.secret_label))
             Label(string(Res.string.secret_host))
             KeloTextField(host, { host = it }, string(Res.string.secret_host_hint),
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri))
@@ -205,19 +205,29 @@ private fun SaveStep(
         else -> Unit
     }
     Label(string(if (use == SecretUse.LOGIN) Res.string.vault_password else Res.string.secret_value))
+    SecretValueField(value, { value = it }, shown, onShown = { shown = it })
+    if (err.isNotEmpty()) ErrorText(err, small = true)
+    PrimaryButton(string(if (busy) Res.string.vault_saving else Res.string.save), onClick = ::save, enabled = ready)
+    LinkButton(string(Res.string.back), onClick = onBack)
+}
+
+/**
+ * The field a secret's value is typed or pasted into. Whole: a service-account key or a long token is longer than any count
+ * chosen here, and a cut value is a broken credential. The eye shows it in clear.
+ */
+@Composable
+internal fun SecretValueField(value: String, onValue: (String) -> Unit, shown: Boolean, onShown: (Boolean) -> Unit) {
+    val c = Kelo.colors
     KeloTextField(
-        value, { value = it }, string(Res.string.secret_value), password = !shown, maxLength = 4096,
+        value, onValue, string(Res.string.secret_value), password = !shown,
         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
         trailingIcon = {
-            IconButton(onClick = { shown = !shown }) {
+            IconButton(onClick = { onShown(!shown) }) {
                 Icon(KeloIcons.Eye, contentDescription = string(if (shown) Res.string.secret_hide else Res.string.secret_show),
                     tint = if (shown) c.accent else c.muted, modifier = Modifier.size(20.dp))
             }
         },
     )
-    if (err.isNotEmpty()) ErrorText(err, small = true)
-    PrimaryButton(string(if (busy) Res.string.vault_saving else Res.string.save), onClick = ::save, enabled = ready)
-    LinkButton(string(Res.string.back), onClick = onBack)
 }
 
 @Composable

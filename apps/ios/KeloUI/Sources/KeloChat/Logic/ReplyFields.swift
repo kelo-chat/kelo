@@ -14,7 +14,6 @@ public enum ReplyFields {
     static let fields: Set<String> = [text, number, date, time, datetime, weekdays, weekdaysTime]
     /// The plain day codes, Monday first (ISO), as the server writes them. Index + 2 is the Calendar weekday (1 = Sunday) mod 7.
     public static let dayCodes = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
-    static let answerMax = 300
 
     /// The question's kind; one this app does not know yet (a newer server) is a choice when it has buttons, else a text box.
     public static func kind(_ q: ReplyQuestion) -> String {
@@ -28,7 +27,7 @@ public enum ReplyFields {
 
     /// The answer `value` in its plain form, or nil when it does not fit the question (the server's check, mirrored).
     public static func check(_ q: ReplyQuestion, _ value: String?) -> String? {
-        let v = String((value ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(answerMax))
+        let v = (value ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")   // whole: never cut
         if v.isEmpty { return nil }
         switch kind(q) {
         case choice, text: return v

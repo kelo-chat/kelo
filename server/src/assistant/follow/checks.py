@@ -15,6 +15,8 @@ class Reading:
     ok: bool = True
     detail: str = ""
     done: bool = False      # the source says the item is over (a parcel delivered): the item is done
+    page: str = ""          # the https address this reading came from (a flight status page), "" for other sources
+    found: bool = False     # the reading found its address by search in this run (the runner keeps it with the item)
 
     def get(self, key: str, default: Any = None) -> Any:
         return self.fields.get(key, default)
@@ -25,6 +27,7 @@ class Reading:
 
 class Source(ABC):
     kind: ClassVar[str]
+    ends_item_on_cancel: ClassVar[bool] = True   # False: a cancellation this source reads is only told, it never ends the item (a status page)
 
     @abstractmethod
     def available(self) -> bool:

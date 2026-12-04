@@ -894,7 +894,7 @@ async def test_the_egress_proxy_refuses_every_private_target(host):
 
 async def test_the_egress_proxy_allows_public_addresses_and_connects_to_the_checked_one():
     e = Egress(resolver=resolver_of({"example.com": ["93.184.216.34"]}))
-    assert await e.pick("example.com", 443) == "93.184.216.34" and await e.pick("1.1.1.1", 443) == "1.1.1.1"
+    assert await e.pick("example.com", 443) == ["93.184.216.34"] and await e.pick("1.1.1.1", 443) == ["1.1.1.1"]
     assert split_target("[2606:4700::1111]:443", 443) == ("2606:4700::1111", 443) and split_target("Example.com.", 80) == ("example.com", 80)
 
 
@@ -941,6 +941,106 @@ async def test_the_egress_proxy_answers_403_for_a_lan_connect_and_tunnels_a_publ
         proxy.close()
         up.close()
     assert e.refused == 2
+
+
+async def test_the_egress_proxy_returns_every_checked_address_in_order():
+    e = Egress(resolver=resolver_of({"multi.example": ["93.184.216.35", "2606:2800:220:1::1", "93.184.216.34"]}))
+    assert await e.pick("multi.example", 443) == ["93.184.216.34", "93.184.216.35", "2606:2800:220:1::1"]
+
+
+async def egress_with_opener(addresses, opener, allow=lambda ip: True):
+    e = Egress(resolver=resolver_of({"multi.example": addresses}), allow_ip=allow, opener=opener)
+    proxy = await asyncio.start_server(e.handle, "127.0.0.1", 0)
+    return e, proxy, proxy.sockets[0].getsockname()[1]
+
+
+async def test_the_egress_proxy_tries_the_next_address_when_the_first_refuses():
+    async def upstream(reader, writer):
+        writer.write(b"echo:" + await reader.read(100))
+        await writer.drain()
+        writer.close()
+    up = await asyncio.start_server(upstream, "127.0.0.1", 0)
+    up_port = up.sockets[0].getsockname()[1]
+    calls: list[str] = []
+
+    async def opener(ip, port):
+        calls.append(ip)
+        if len(calls) == 1:
+            raise ConnectionRefusedError()
+        return await asyncio.open_connection("127.0.0.1", up_port)
+    e, proxy, port = await egress_with_opener(["93.184.216.34", "93.184.216.35"], opener)
+    try:
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        w.write(b"CONNECT multi.example:443 HTTP/1.1\r\n\r\n")
+        await w.drain()
+        assert (await r.readuntil(b"\r\n\r\n")).startswith(b"HTTP/1.1 200")
+        w.write(b"hi")
+        await w.drain()
+        assert await r.read(100) == b"echo:hi"
+        w.close()
+    finally:
+        proxy.close()
+        up.close()
+    assert calls == ["93.184.216.34", "93.184.216.35"]
+
+
+async def test_the_egress_proxy_shares_the_connect_timeout_between_addresses(monkeypatch):
+    import assistant.egress as egress_mod
+    monkeypatch.setattr(egress_mod, "CONNECT_TIMEOUT", 0.4)
+    seen: list[str] = []
+
+    async def second_answers(ip, port):
+        seen.append(ip)
+        if len(seen) == 1:
+            await asyncio.sleep(60)
+        return ("reader", "writer")
+    e = Egress(resolver=resolver_of({}), opener=second_answers)
+    t0 = time.monotonic()
+    assert await e.dial("multi.example", ["93.184.216.34", "93.184.216.35"], 443) == ("reader", "writer")
+    assert time.monotonic() - t0 < 0.4 * 1.5 and seen == ["93.184.216.34", "93.184.216.35"]
+
+    async def hangs(ip, port):
+        await asyncio.sleep(60)
+    e = Egress(resolver=resolver_of({}), opener=hangs)
+    t0 = time.monotonic()
+    with pytest.raises(asyncio.TimeoutError):
+        await e.dial("multi.example", ["93.184.216.34", "93.184.216.35"], 443)
+    assert time.monotonic() - t0 < 0.4 * 1.5
+
+
+async def test_when_every_address_fails_the_client_connection_closes_as_before():
+    async def refuses(ip, port):
+        raise ConnectionRefusedError()
+    e, proxy, port = await egress_with_opener(["93.184.216.34", "93.184.216.35"], refuses)
+    try:
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        w.write(b"CONNECT multi.example:443 HTTP/1.1\r\n\r\n")
+        await w.drain()
+        assert await r.read(500) == b""
+        w.close()
+    finally:
+        proxy.close()
+    assert e.refused == 0                                                  # a failed connect is not a policy refusal
+
+
+async def test_a_name_with_one_private_address_is_never_dialled():
+    calls: list[str] = []
+
+    async def opener(ip, port):
+        calls.append(ip)
+        raise AssertionError("must not be dialled")
+    e = Egress(resolver=resolver_of({"mixed.example": ["93.184.216.34", "10.1.1.1"]}), opener=opener)
+    proxy = await asyncio.start_server(e.handle, "127.0.0.1", 0)
+    port = proxy.sockets[0].getsockname()[1]
+    try:
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        w.write(b"CONNECT mixed.example:443 HTTP/1.1\r\n\r\n")
+        await w.drain()
+        assert (await r.read(500)).startswith(b"HTTP/1.1 403")
+        w.close()
+    finally:
+        proxy.close()
+    assert calls == []
 
 
 async def test_recent_mail_is_read_without_marking_it_and_only_from_the_last_minutes(tmp_path):

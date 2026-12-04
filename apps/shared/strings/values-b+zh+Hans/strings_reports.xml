@@ -10,6 +10,9 @@
     <string name="report_reason_privacy">泄露个人信息</string>
     <string name="report_reason_other">其他问题</string>
     <string name="report_comment_hint">还有什么要补充的吗？（选填）</string>
+    <string name="report_reply_cut">举报时只发送回复的前 %1$d 个字符。</string>
+    <string name="report_asked_cut">举报时只发送你的问题的前 %1$d 个字符。</string>
+    <string name="report_comment_cut">举报时只发送评论的前 %1$d 个字符。</string>
     <string name="report_include_asked">同时发送我上一条发出的消息</string>
     <string name="report_sent_title">会发送给 Kelo 开发者的内容</string>
     <string name="report_sent_reply">你举报的回复</string>

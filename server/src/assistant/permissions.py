@@ -48,6 +48,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import effects, forbidden, form_values
+from .activity import host_of
 from .effects import FAMILIES, KINDS, ActionInfo, Effect, all_actions
 from .i18n import N_, t
 from .privacy_guard import URL_TOOLS
@@ -90,6 +91,9 @@ class Verdict:
     connector: str = ""
     kind: str = ""
     trail: list[dict[str, Any]] = field(default_factory=list)   # the data trail's offers for "always for this recipient" (data_trail.py)
+    # ask: the ONLY reason for the card is the outside-text rule's line about reading this host (no privacy-guard or data-trail reason,
+    # not a judged-hostile run, no forbidden.py rule): the owner's allow then holds for this host in the whole job (run_asks.TreeAllows)
+    site_read: str = ""
 
 
 def family_of(cid: str, row: dict[str, Any] | None = None, *, package: Any = None) -> str | None:
@@ -489,7 +493,7 @@ class Gate:
 
     def __init__(self, permissions: Permissions, guard: Any = None, *, browser_step: Any = None, apply_covers: Any = None,
                  outside: Any = None, on_stopped: Any = None, once: Any = None, trail: Any = None,
-                 form_field: Any = None, site_named: Any = None, flagged: Any = None, first_chat: Any = None):
+                 form_field: Any = None, site_named: Any = None, flagged: Any = None, first_chat: Any = None, verdicts: Any = None):
         """`guard`: privacy_guard.PrivacyGuard. `browser_step(tool, args)` (async): (commit kind, site) of a browser click or typing
         step, as commits.py judges it. `apply_covers(site)`: a task's "apply" permission covers this site's form (schedule_grants).
         `outside`: outside_rule.OutsideReview (a send, change or delete after outside text asks unless the owner named the target).
@@ -502,6 +506,7 @@ class Gate:
         self.permissions, self.guard = permissions, guard
         self.browser_step, self.apply_covers = browser_step, apply_covers
         self.outside, self.on_stopped = outside, on_stopped
+        self.verdicts = verdicts   # async () -> bool: the judge answered for every outside document of this run and none steers the assistant
         self.flagged = flagged   # () -> bool: the injection watch's judge found instructions aimed at the assistant in this run's outside text
 
     async def check(self, tool: Any, args: dict[str, Any]) -> Verdict:
@@ -529,7 +534,14 @@ class Gate:
             hit, form_ok = None, True   # the owner's own value typed into a field made for it, on the task's site (T2)
         if hit is not None and hit.leak:   # Kelo's private marker on its way out: not run, whatever is allowed
             return Verdict("off", hit.line, connector=v.connector, kind=v.kind)
-        line = self.outside.line(e, name, args, commit=commit, site=site) if self.outside is not None else None
+        clean = False
+        if self.outside is not None and self.verdicts is not None and name in URL_TOOLS and self.outside.owner_asked():
+            try:   # a read for a job the owner asked for waits for the model's verdicts on the run's outside text (no answer: the card)
+                clean = bool(await self.verdicts())
+            except Exception:  # noqa: BLE001 - fail closed
+                log.exception("the judge's verdicts could not be read")
+        line = self.outside.line(e, name, args, commit=commit, site=site, judged_clean=clean) if self.outside is not None else None
+        site_read = bool(line) and not (self.flagged is not None and self.flagged())   # a judged-hostile run's card is about the run, not the host
         if line is None and self.outside is not None and self.flagged is not None and self.flagged():   # judged hostile text this run: acting steps ask
             line = self.outside.line(e, name, args, commit=commit, site=site, strict=True)
         seen = self._trail_review(tool, name, args, e, commit, site, form_ok)
@@ -541,7 +553,8 @@ class Gate:
             self.on_stopped()
         card = "\n".join(x for x in (hit.line if hit is not None else "", line or "", seen.card if seen is not None else "") if x)
         # even where "allow" is set or a grant covers it
-        return Verdict("ask", card=card, connector=v.connector, kind=v.kind, trail=seen.offers if seen is not None else [])
+        host = host_of(str(args.get("url") or "")) if name in URL_TOOLS and hit is None and seen is None and site_read else ""
+        return Verdict("ask", card=card, connector=v.connector, kind=v.kind, trail=seen.offers if seen is not None else [], site_read=host)
 
     def _trail_review(self, tool: Any, name: str, args: dict[str, Any], e: Any, commit: str, site: str, form_ok: bool = False) -> Any:
         """The data trail's review of what this call sends (data_trail.py): None = nothing to say; else a Review (ask / refuse)."""

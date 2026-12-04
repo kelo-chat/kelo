@@ -16,11 +16,11 @@ from typing import Any, Iterator, NamedTuple
 
 try:
     from .process import _check_early_quota_error
-    from .prompt import _longest_tool_call_prefix_match, _parse_tool_block
+    from .prompt import _parse_tool_block
     from . import native_tools as _native_tools
 except ImportError:
     from process import _check_early_quota_error
-    from prompt import _longest_tool_call_prefix_match, _parse_tool_block
+    from prompt import _parse_tool_block
     import native_tools as _native_tools
 
 logger = logging.getLogger(__name__)
@@ -593,11 +593,10 @@ class AntigravityStream(Iterator[Any]):
 
     def _stream_generator(self) -> Iterator[Any]:
         deadline = time.monotonic() + self.timeout
-        text_buffer = ""
+        unstreamed = ""   # a reply that arrived only in the result event (no text deltas)
         usage_data: dict[str, Any] = {}
         has_tool_calls = False
         has_content = False
-        in_tool_call = False
         error_msg = ""
         status = ""
         # Positive evidence about how the stream ended: did a `result`
@@ -608,6 +607,7 @@ class AntigravityStream(Iterator[Any]):
         success = False
         # agy cut the reply at the output cap (see _is_output_limit_error).
         output_truncated = False
+
         start_time = time.monotonic()
 
         gemini_dir = getattr(self.client, "_isolated_gemini_dir", None)
@@ -662,6 +662,9 @@ class AntigravityStream(Iterator[Any]):
                     break
 
                 line = line.strip()
+                # the no-answer rule (owner 2026-11-29 Q-C12): what agy prints restarts the clock, so a call that keeps answering
+                # is not cut at a total time from its start; only silence for the whole limit ends it
+                deadline = time.monotonic() + self.timeout
                 if not line.startswith("{"):
                     continue
 
@@ -691,7 +694,6 @@ class AntigravityStream(Iterator[Any]):
                             logger.info("Antigravity native tool '%s' re-issued as Hermes tool '%s'.",
                                         step.get("tool_name"), call.function.name)
                             has_tool_calls = True
-                            text_buffer = ""
                             yield self._make_chunk(tool_calls=[call])
                             self.close()
                             neutralized_tool_step = True
@@ -725,52 +727,10 @@ class AntigravityStream(Iterator[Any]):
 
                     text_delta = step.get("text_delta")
                     if text_delta:
-                        if not self.has_tools:
-                            has_content = True
-                            yield self._make_chunk(content=text_delta)
-                        else:
-                            text_buffer += text_delta
-                            while text_buffer:
-                                if in_tool_call:
-                                    end_idx = text_buffer.find("</tool_call>")
-                                    if end_idx != -1:
-                                        full_end = end_idx + len("</tool_call>")
-                                        block = text_buffer[:full_end]
-                                        text_buffer = text_buffer[full_end:]
-                                        in_tool_call = False
-                                        parsed_calls, extra_text = _parse_tool_block(block)
-                                        if parsed_calls:
-                                            has_tool_calls = True
-                                            for call_delta in parsed_calls:
-                                                yield self._make_chunk(tool_calls=[call_delta])
-                                        if extra_text and not has_tool_calls:
-                                            has_content = True
-                                            yield self._make_chunk(content=extra_text)
-                                    else:
-                                        break
-                                else:
-                                    idx = text_buffer.find("<tool_call")
-                                    if idx != -1:
-                                        if idx > 0 and not has_tool_calls:
-                                            safe_text = text_buffer[:idx]
-                                            has_content = True
-                                            yield self._make_chunk(content=safe_text)
-                                        text_buffer = text_buffer[idx:]
-                                        in_tool_call = True
-                                    else:
-                                        k = _longest_tool_call_prefix_match(text_buffer)
-                                        if k > 0:
-                                            safe_text = text_buffer[:-k]
-                                            if safe_text and not has_tool_calls:
-                                                has_content = True
-                                                yield self._make_chunk(content=safe_text)
-                                            text_buffer = text_buffer[-k:]
-                                            break
-                                        else:
-                                            if not has_tool_calls:
-                                                has_content = True
-                                                yield self._make_chunk(content=text_buffer)
-                                            text_buffer = ""
+                        # Tool calls written into the text are read by Kelo's loop (assistant/agent/textcalls.py), once the step is
+                        # complete: the plugin passes all text on, with or without tools offered.
+                        has_content = True
+                        yield self._make_chunk(content=text_delta)
 
                 elif event_type == "result":
                     res = event.get("result", {})
@@ -786,14 +746,14 @@ class AntigravityStream(Iterator[Any]):
                         output_truncated = True
                         error_msg = ""
                     saw_result = True
-                    # Fold a response that never streamed as deltas into the
-                    # buffer so the post-loop flush emits it as content.
+                    # A response that never streamed as deltas is emitted as
+                    # content by the post-loop flush.
                     final_resp = res.get("response", "")
-                    if final_resp and not has_content and not has_tool_calls and not text_buffer:
-                        text_buffer = final_resp
+                    if final_resp and not has_content and not has_tool_calls:
+                        unstreamed = final_resp
                     # POSITIVE success evidence only: status SUCCESS *and* an
                     # answer that actually exists (streamed content, tool
-                    # calls, buffered text, or a response field) *and* no
+                    # calls, or a response field) *and* no
                     # error field. Absence of "ERROR" is NOT evidence: a
                     # persistent worker can emit a result with status
                     # CANCELLED, "" or an unknown value while carrying no
@@ -818,28 +778,15 @@ class AntigravityStream(Iterator[Any]):
                         status == "SUCCESS"
                         and not error_msg
                         and not output_truncated
-                        and bool(has_content or has_tool_calls or text_buffer or final_resp)
+                        and bool(has_content or has_tool_calls or final_resp)
                     )
                     break
 
             self._stop_optional_readers()
             self._join_stdout_reader()
-            if text_buffer and not has_tool_calls:
-                if self.has_tools or "<tool_call>" in text_buffer:
-                    parsed_calls, extra_text = _parse_tool_block(text_buffer)
-                    if parsed_calls:
-                        has_tool_calls = True
-                        for call_delta in parsed_calls:
-                            yield self._make_chunk(tool_calls=[call_delta])
-                    if extra_text and not has_tool_calls:
-                        has_content = True
-                        yield self._make_chunk(content=extra_text)
-                    elif not parsed_calls:
-                        has_content = True
-                        yield self._make_chunk(content=text_buffer)
-                else:
-                    has_content = True
-                    yield self._make_chunk(content=text_buffer)
+            if unstreamed and not has_tool_calls:
+                has_content = True
+                yield self._make_chunk(content=unstreamed)
 
             if not self.is_worker:
                 try:
@@ -1170,13 +1117,8 @@ def collect_stream_completion(stream: AntigravityStream, *, reasoning_emitter=No
 
     full_content = "".join(content_parts).strip() or None
 
-    # Fallback tool call extraction if tools weren't pre-configured in stream
-    if not tool_calls and full_content and "<tool_call>" in full_content:
-        extracted_calls, cleaned = _parse_tool_block(full_content)
-        if extracted_calls:
-            tool_calls = extracted_calls
-            full_content = cleaned or None
-            finish_reason = "tool_calls"
+    # No fallback that reads <tool_call> out of the collected text: Kelo's loop (assistant/agent/textcalls.py) reads calls written into the
+    # text, once the step is complete, and decides which tags are calls; a tag left in the text here is text.
 
     message = SimpleNamespace(
         role="assistant",

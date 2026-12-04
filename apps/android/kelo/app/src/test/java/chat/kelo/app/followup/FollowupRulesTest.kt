@@ -37,11 +37,11 @@ class FollowupRulesTest {
         assertEquals(FollowupStep.Drop("7"), FollowupRules.step(a("drop"), ownId = "7"))
     }
 
-    @Test fun `buttons are unique and capped`() {
+    @Test fun `buttons are unique and every distinct one the server sent is shown`() {
         val list = listOf(a("drop", fid = "1"), a("drop", fid = "1"), a("snooze", fid = "1", minutes = 10), a("snooze", fid = "1", minutes = 60),
             a("resume", worker = "w"), a("approve", approval = "x"), a("nope"))
         val b = FollowupRules.buttons(list)
-        assertEquals(FollowupRules.MAX_BUTTONS, b.size)
+        assertEquals(5, b.size)   // drop, snooze 10, snooze 60, resume, approve: nothing is dropped for a count
         assertEquals(b.map { it.second }.distinct(), b.map { it.second })
     }
 

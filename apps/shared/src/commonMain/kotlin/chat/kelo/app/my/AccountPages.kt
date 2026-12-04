@@ -68,9 +68,9 @@ fun ProfilePage(profile: Profile, onProfile: (Profile) -> Unit, onBack: () -> Un
     SubPage(string(Res.string.profile_title), onBack) {
         MyCard {
             FieldLabel(string(Res.string.profile_user_name))
-            KeloTextField(user, { vm.edited(); user = it }, string(Res.string.profile_user_name), maxLength = 60)
+            KeloTextField(user, { vm.edited(); user = it }, string(Res.string.profile_user_name))
             FieldLabel(string(Res.string.profile_agent_name))
-            KeloTextField(agent, { vm.edited(); agent = it }, string(Res.string.profile_agent_name), maxLength = 60)
+            KeloTextField(agent, { vm.edited(); agent = it }, string(Res.string.profile_agent_name))
             PrimaryButton(string(if (saved) Res.string.saved_check else Res.string.save), onClick = ::save, enabled = agent.isNotBlank())
             if (err.isNotEmpty()) ErrorText(err, small = true)
         }

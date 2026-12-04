@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- th text for strings_multi_account.xml (edit freely, keep the names) -->
+<!-- th text for strings_multi_account.xml (generated from values/strings_multi_account.xml by tools/strings_sync.py; edit freely, keep the names) -->
 <resources>
     <string name="device_add_account">เพิ่มบัญชี %1$s อื่น</string>
     <string name="device_account_problem">การลงชื่อเข้าใช้ของบัญชีนี้ใช้ไม่ได้แล้ว กรุณาลงชื่อเข้าใช้อีกครั้ง</string>

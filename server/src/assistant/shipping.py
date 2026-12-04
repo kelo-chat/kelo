@@ -24,7 +24,6 @@ CREATE TABLE IF NOT EXISTS shipping_profiles (
     sorting_code TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
     is_default INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, last_used REAL);
 """
-MAX_LABEL, MAX_NOTE, MAX_PROFILES = 40, 200, 30
 DEFAULT_LABEL = N_("Home")
 
 
@@ -40,7 +39,7 @@ def _plain(value: Any, limit: int, what: str) -> str:
     if not isinstance(value, str):
         raise ShippingError(f"{what} must be text", field=what)
     v = " ".join(value.split())
-    if len(v) > limit:
+    if limit is not None and len(v) > limit:
         raise ShippingError(f"{what} must be at most {limit} characters", field=what)
     if address.CARD_NUMBER.search(v):
         raise ShippingError(f"{what} must not contain a card number", field=what)
@@ -98,13 +97,11 @@ class ShippingBook:
             addr = address.clean(body, partial=old)
         except AddressError as e:
             raise ShippingError(str(e), field=e.field) from None
-        label = _plain(body["label"], MAX_LABEL, "label") if "label" in body else (old or {}).get("label", "")
-        note = _plain(body["note"], MAX_NOTE, "note") if "note" in body else (old or {}).get("note", "")
+        label = _plain(body["label"], None, "label") if "label" in body else (old or {}).get("label", "")
+        note = _plain(body["note"], None, "note") if "note" in body else (old or {}).get("note", "")   # the delivery note: no cut
         return {**addr, "label": label or t(DEFAULT_LABEL), "note": note}
 
     def add(self, body: dict[str, Any]) -> dict[str, Any]:
-        if len(self.store._all("SELECT id FROM shipping_profiles")) >= MAX_PROFILES:
-            raise ShippingError(f"at most {MAX_PROFILES} shipping profiles")
         v = self._check(body)
         pid = "ship_" + secrets.token_hex(6)
         first = not self.store._all("SELECT 1 FROM shipping_profiles LIMIT 1")

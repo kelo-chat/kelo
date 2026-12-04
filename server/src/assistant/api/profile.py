@@ -8,6 +8,7 @@ from .. import app_updates
 from pydantic import BaseModel, Field
 from .. import i18n
 from ..effort import ORDER as EFFORT_ORDER
+from ..prompt import valid_timezone
 from ..providers import get_provider
 from ..providers.registry import REMOVED_PROVIDERS
 from ..providers.cli_manage import AGY, CLAUDE
@@ -32,6 +33,8 @@ class ProfileIn(BaseModel):
     background_provider: str | None = Field(default=None, max_length=80)
     background_model: str | None = Field(default=None, max_length=120)
     tone: str | None = Field(default=None, pattern="^(friendly|polite)$")
+    # the owner's zone, an IANA name: it goes the way the phone's and the chat's zone goes (zone_follow.py), so schedules move with it
+    timezone: str | None = None   # no length rule of its own: a zone the system does not know is refused below
     # payment approvals need the phone's signature even from a device without an approval key (docs/approval-signing.md); default off
     require_signed_payments: bool | None = None
 
@@ -91,6 +94,9 @@ def router(ctx: AppContext) -> APIRouter:
         if body.effort not in (None, "", *EFFORT_ORDER):
             raise HTTPException(422, f"effort must be one of: {', '.join(EFFORT_ORDER)} (or empty)")
         fields = body.model_dump(exclude_none=True)
+        zone = fields.pop("timezone", None)
+        if zone is not None and valid_timezone(zone.strip()) is None:
+            raise HTTPException(422, f"unknown time zone: {zone[:40]!r}")
         if "require_signed_payments" in fields:
             store.set_meta("require_signed_payments", "1" if fields.pop("require_signed_payments") else "")
         cur = store.profile()
@@ -132,6 +138,9 @@ def router(ctx: AppContext) -> APIRouter:
                     raise HTTPException(422, "the fallback model must come from a different provider than the main model")
                 fields["fallback_provider"], fields["fallback_model"] = "", ""   # the main model moved onto the fallback's provider: empty the fallback
         prof = store.set_profile(**fields)
+        if zone is not None:
+            ctx.zone_follow.moved(zone.strip())   # nothing happens for the zone it already is; a move tells the owner once and moves the schedules
+            prof = store.profile()
         return {**prof, **signing_view(), "avatar_version": avatar.version(), "model_ready": model_ready(prof),
                 "min_app_version": dict(settings.min_app_version)}
 

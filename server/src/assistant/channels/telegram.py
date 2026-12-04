@@ -14,7 +14,8 @@ from typing import Any, AsyncIterator, Callable
 
 from .. import netguard
 from ..netguard import NetGuardError
-from .base import (Button, Callback, Channel, ChannelAuthError, ChannelConflict, ChannelRetry, Incoming, IncomingFile, Membership)
+from .base import (Button, Callback, Channel, retry_seconds, ChannelAuthError, ChannelConflict, ChannelPartFailed, ChannelRetry, Incoming, IncomingFile,
+                   Membership)
 from .markup import telegram_parts
 
 HOST = "api.telegram.org"
@@ -63,7 +64,7 @@ class Telegram(Channel):
         if code == 409:
             raise ChannelConflict(f"another reader for this bot ({method})")
         if code == 429:
-            raise ChannelRetry(float((data.get("parameters") or {}).get("retry_after") or 5))
+            raise ChannelRetry(retry_seconds((data.get("parameters") or {}).get("retry_after")))
         if code >= 500:
             raise ChannelRetry(5)
         raise ValueError(str(data.get("description") or f"{method} failed ({code})"))
@@ -152,24 +153,31 @@ class Telegram(Channel):
             return None                                   # promoted, demoted or muted: nothing changed about being there
         return Membership(str(chat.get("id", "")), str(chat.get("title") or ""), str((mc.get("from") or {}).get("id", "")), now, uid)
 
-    async def send(self, chat_id: str, text: str, buttons: list[list[Button]] | None = None, reply_to: str = "") -> str:
+    async def send(self, chat_id: str, text: str, buttons: list[list[Button]] | None = None, reply_to: str = "", *, start: int = 0) -> str:
         """`text` is Markdown; long text goes out as several messages, the buttons under the last. Returns the last message's id."""
         parts = telegram_parts(text, self.LIMIT) or [("", "")]
         last = ""
         for n, (html, plain) in enumerate(parts):
+            if n < start:
+                continue
             body: dict[str, Any] = {"chat_id": chat_id, "text": html or "-", "parse_mode": "HTML", "disable_web_page_preview": True}
             if reply_to and n == 0 and reply_to.isdigit():
                 body["reply_parameters"] = {"message_id": int(reply_to), "allow_sending_without_reply": True}
             if buttons and n == len(parts) - 1:
                 body["reply_markup"] = {"inline_keyboard": [[{"text": b.text, "callback_data": b.data} for b in row] for row in buttons]}
             try:
-                r = await self._call("sendMessage", body)
+                try:
+                    r = await self._call("sendMessage", body)
+                except ValueError as e:
+                    if not _markup_refused(e):
+                        raise
+                    body.pop("parse_mode")
+                    body["text"] = plain or "-"
+                    r = await self._call("sendMessage", body)
+            except ChannelRetry as e:
+                raise ChannelRetry(e.after, done=n) from None
             except ValueError as e:
-                if not _markup_refused(e):
-                    raise
-                body.pop("parse_mode")
-                body["text"] = plain or "-"
-                r = await self._call("sendMessage", body)
+                raise ChannelPartFailed(str(e), done=n) from e
             last = str((r or {}).get("message_id", ""))
         return last
 

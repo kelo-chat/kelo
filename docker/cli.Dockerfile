@@ -8,13 +8,13 @@
 # (/home/cli/.kelo-cli/<cli>/<version>, at most two kept) and uses the newer of that copy and this image's (cli_update.py).
 
 # --- claude: official npm package, installed with the node binary copied alongside (no apt node)
-FROM node:22-slim AS claude-npm
+FROM node:22-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS claude-npm
 # lets updates delete only Kelo's own unused images (updates.prune_untagged)
 LABEL chat.kelo.image="1"
 RUN npm install -g --prefix /opt/claude @anthropic-ai/claude-code
 
 # --- shared base: python + this project's code
-FROM python:3.12-slim-bookworm AS base
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS base
 # lets updates delete only Kelo's own unused images (updates.prune_untagged)
 LABEL chat.kelo.image="1"
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
@@ -23,7 +23,8 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl tini \
     && rm -rf /var/lib/apt/lists/* \
     && useradd -m -u 1002 cli
-RUN pip install --no-cache-dir uv
+# uv from its image, by digest (uv docs, "Using uv in Docker"): no index fetch at build time
+COPY --from=ghcr.io/astral-sh/uv:0.13.12@sha256:9a080616fc96583cc7014041433121eec66b0e00d255a25b4d9ba81397716fbb /uv /uvx /bin/
 WORKDIR /app
 COPY pyproject.toml uv.lock LICENSE NOTICE ./
 RUN uv sync --frozen --no-dev --no-install-project

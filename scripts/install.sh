@@ -801,6 +801,8 @@ main() {
     section "$(say "Setup (no questions)" "설정 (질문 없이)")"
     KELO_CMD=kelo "$UV" run --quiet --no-dev --frozen assistant setup --yes >>"$LOG" 2>&1
     ok "$(say "Saved the settings in $KELO_HOME/.env" "$KELO_HOME/.env 에 설정을 저장했습니다")"
+    locale_line=$(grep '^Browser language and time zone' "$LOG" 2>/dev/null | tail -n 1) || true   # the one line setup writes about it
+    if [ -n "$locale_line" ]; then note "$locale_line"; fi
     if [ "$FROM_RELEASE" = 1 ]; then
       pull_first_install
     elif [ "$START" = 1 ]; then

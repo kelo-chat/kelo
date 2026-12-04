@@ -89,6 +89,8 @@
     <string name="chat_error_step_limit">Gestopt na het bereiken van de stappenlimiet.</string>
     <string name="chat_error_pick_model">Er is nog geen AI-model gekozen. Tik op de modelknop onder het invoerveld, kies er een en verstuur opnieuw.</string>
     <string name="chat_error_network">De verbinding is weggevallen (netwerkfout). Misschien ging het scherm uit of viel het signaal even weg. Stuur het opnieuw.</string>
+    <string name="chat_error_maybe_sent">Het was niet te controleren of het bericht je Kelo-server heeft bereikt. Het staat er misschien al, dus het is niet opnieuw verstuurd.</string>
+    <string name="chat_error_stored_no_reply">Kelo heeft je bericht ontvangen, maar het antwoord kon niet worden gestart. Tik op Probeer opnieuw.</string>
     <string name="chat_approval_deny">Weigeren</string>
     <string name="chat_approval_allow">Toestaan</string>
     <string name="chat_model_none">Kies een model</string>
@@ -228,6 +230,7 @@
     <string name="key_note_checked">Kelo probeert het eerst één keer en slaat alleen op als het werkt. De waarde wordt versleuteld bewaard en is verborgen voor de agent.</string>
     <string name="key_note_unchecked">Deze dienst rekent zelfs testverzoeken af, dus of het klopt merk je bij het eerste gebruik. De waarde wordt versleuteld bewaard en is verborgen voor de agent.</string>
     <string name="key_file_failed">Kan het bestand niet lezen.</string>
+    <string name="key_file_too_large">Het bestand is %1$d KB, te groot voor een sleutelbestand.</string>
     <string name="browser_saved">Aanmelding opgeslagen in Sleutelhanger · %1$s</string>
     <string name="browser_saved_default">Opgeslagen</string>
     <string name="browser_ask">Laat je aanmelding bij Kelo achter (optioneel)</string>

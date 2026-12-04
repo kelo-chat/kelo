@@ -22,10 +22,10 @@ the reply the turn ends with, shown under it by the app while no newer user mess
 (a question about connecting a service: two or three services, "connect" = their ids in the order of the options, plus a last answer for
 not now). The apps add no answer of their own; the user can always type in the message box. "typed" in older stored messages is still
 read by the apps.
-Choice cards: a choice question may carry "cards" (max 6 options), one per option in the same order: {"image"?: {"image_id", "url":
+Choice cards: a choice question may carry "cards", one per option in the same order: {"image"?: {"image_id", "url":
 "/api/chat-images/<id>" (auth like every chat image), "width", "height"} (a thumbnail, longest side 480 px; a picture that could not be
-fetched is left out), "detail"?: str (one line, at most 80 characters: price · arrival), "recommended"?: true (on at most one)}; an
-option with nothing to show has {}. "kind" stays "choice" and "options"/"says" are unchanged, so an app that ignores "cards" shows the
+fetched is left out), "detail"?: str (one line: price · arrival), "recommended"?: true (on at most one)}; an
+option with nothing to show has {}. "kind" stays "choice" and "options" is unchanged, so an app that ignores "cards" shows the
 plain buttons. The same shape is in the "replies" turn event and in GET /api/messages. Card thumbnails are chat images of the turn
 (table chat_images, turn_id "<turn>#cards"): they go with the message, are not in its "images", and are removed with the chat.
 "kind" (left out = choice): text | number ("min"?, "max"?, "unit"?) | date | time | datetime | weekdays | weekdays_time; each shows the
@@ -89,8 +89,10 @@ from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
 from .agent import Tool, emit_ui
+from .button_text import button_text
 from .i18n import N_, t
 from .shopping import ID_RE, Product
+from .tool_error import ToolError
 
 GOAL_MARK = "[Goal work, not from the user]"   # leads the hidden message of a kickoff / resume turn
 # the goal tools a turn on a goal (and the chat once a goal is saved in it) loads without a search
@@ -103,13 +105,10 @@ SUGGEST_DAYS = 7                # owner 2026-11-20 (decision 16): a nightly goal
 PROMPT_GOALS, PROMPT_CHARS = 8, 2_200
 MAX_QUESTIONS, MAX_OPTIONS, OPTION_MAX, QUESTION_MAX = 1, 3, 60, 120   # owner 2026-11-20 (D11): one question, at most three answers
 MAX_CONNECT_OPTIONS = 4          # a question about connecting a service: two or three services and a last answer for not now
-CARD_DETAIL_MAX = 80             # a choice card's one detail line (price, arrival)
 CARD_IMAGE_MAX = 2000            # a card picture's web address
-SAYS_MAX = 200                   # an option's whole sentence (quick_replies "says")
 # what kind of answer a quick-reply question takes; the app shows the matching picker (choice: buttons, plus "Other" with a text box)
 QUESTION_KINDS = ("choice", "text", "number", "date", "time", "datetime", "weekdays", "weekdays_time")
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
-ANSWER_MAX = 300
 # goals and work items: areas are the seven of the goal-coaching skill's area files; kinds: a goal of the user's own, or a work item
 # Kelo carries for the user
 def _areas() -> tuple[str, ...]:
@@ -202,6 +201,10 @@ def _now() -> float:
 
 def _norm(text: str) -> str:
     return re.sub(r"[\W_]+", " ", str(text or "").lower()).strip()
+
+
+def _squash(v: Any) -> str:
+    return re.sub(r"\s+", " ", str(v if v is not None else "")).strip()
 
 
 def _clip(v: Any, n: int) -> str:
@@ -1052,16 +1055,10 @@ class GoalBook:
             kind = _clip(q.get("kind"), 20).lower() or "choice"
             if kind not in QUESTION_KINDS:
                 raise GoalError(f"kind must be one of {', '.join(QUESTION_KINDS)}")
-            opts = [o for o in (_clip(o, OPTION_MAX) for o in (q.get("options") or []) if isinstance(o, (str, int, float))) if o]
+            # a tap sends exactly the label it shows: there is no separate sentence (a model-written `says` is ignored), and the label
+            # has every invisible character removed (button_text.py)
+            opts = [o for o in (_clip(button_text(o), OPTION_MAX) for o in (q.get("options") or []) if isinstance(o, (str, int, float))) if o]
             opts = list(dict.fromkeys(opts))
-            # "says": per option, the whole sentence the user sends by tapping it (the button keeps the short label); parallel to the
-            # options as given, matched by label after cleaning, so a duplicate or dropped option never shifts the others
-            said_by: dict[str, str] = {}
-            raw_says = q.get("says") if isinstance(q.get("says"), list) else []
-            for o, s in zip(q.get("options") or [], raw_says):
-                label, sentence = _clip(o, OPTION_MAX), _clip(s, SAYS_MAX)
-                if label and sentence and sentence != label:
-                    said_by.setdefault(label, sentence)
             if kind == "choice" and len(opts) < 2:
                 raise GoalError("a choice question needs at least two options (or give it another kind)")
             connect = None
@@ -1097,8 +1094,6 @@ class GoalBook:
                         item["default"] = GoalBook.check_answer(item, q["default"])
                     except GoalError as e:
                         raise GoalError(f"default: {e}") from None
-            if kind == "choice" and said_by:
-                item["says"] = [said_by.get(o, "") for o in opts]
             if kind == "text" and (hint := _clip(q.get("hint"), QUESTION_MAX)):
                 item["hint"] = hint
             if q.get("cards") not in (None, [], ""):
@@ -1131,7 +1126,7 @@ class GoalBook:
                 if not img.lower().startswith("https://"):
                     raise GoalError("a card's image is a public https address")
                 card["image"] = img
-            if detail := _clip(c.get("detail"), CARD_DETAIL_MAX):
+            if detail := re.sub(r"\s+", " ", str(c.get("detail") if c.get("detail") is not None else "")).strip():
                 card["detail"] = detail
             if c.get("product") not in (None, ""):
                 prod = str(c.get("product")).strip()
@@ -1153,7 +1148,7 @@ class GoalBook:
         date: YYYY-MM-DD; time: HH:MM (24-hour); datetime: YYYY-MM-DD HH:MM; weekdays: "mon,wed" (WEEKDAYS codes);
         weekdays_time: "mon,wed 12:00"."""
         kind = q.get("kind") or "choice"
-        v = _clip(value, ANSWER_MAX)
+        v = _squash(value)                                   # whole: no length cut (the owner's words arrive as typed)
         if not v:
             raise GoalError("the answer is empty")
         if kind in ("choice", "text"):
@@ -1230,6 +1225,32 @@ class GoalBook:
         row = self.store._all("SELECT questions FROM message_replies WHERE message_id=?", (message_id,))
         return json.loads(row[0]["questions"] or "[]") if row else []
 
+    def open_reply_sets(self) -> list[tuple[int, list[dict[str, Any]]]]:
+        """(message id, its questions) for every button set still open: on a message no user message of the owner's own chat came after
+        (a hidden message is not one), not past its "until"."""
+        last = next((r["id"] for r in self.store._all("SELECT id, content FROM messages WHERE role = 'user' ORDER BY id DESC LIMIT 50")
+                     if not str(r["content"]).startswith(self.hidden_marks)), 0)
+        out = []
+        for r in self.store._all("SELECT message_id, questions FROM message_replies WHERE message_id > ? ORDER BY message_id", (last,)):
+            try:
+                qs = [q for q in json.loads(r["questions"]) if not (q.get("until") and self.clock() >= float(q["until"]))]
+            except (ValueError, TypeError, AttributeError):
+                continue
+            if qs:
+                out.append((int(r["message_id"]), qs))
+        return out
+
+    def has_option(self, text: str) -> bool:
+        """True when `text` is, once cleaned, an option of any quick-reply set that was ever put under a message (open or closed)."""
+        said = button_text(text)
+        for r in self.store._all("SELECT questions FROM message_replies"):
+            try:
+                if any(said == button_text(o) for q in json.loads(r["questions"]) for o in q.get("options") or []):
+                    return True
+            except (ValueError, TypeError, AttributeError):
+                continue
+        return False
+
     def replies_for(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """GET /api/messages rows with "replies" ({"questions", "goal_id"}) on agent messages no user message came after."""
         if not rows:
@@ -1247,9 +1268,12 @@ class GoalBook:
         for m in rows:
             r = found.get(m["id"])
             if r and m["id"] > last_user:
-                try:
-                    m = {**m, "replies": {"questions": json.loads(r["questions"]), "goal_id": r["goal_id"]}}
-                except ValueError:
+                try:   # a question with an "until" (an offer, situation_offers.py) is shown only until that time
+                    qs = [{k: v for k, v in q.items() if k not in ("until", "by", "says", "owner_msg", "asker")} for q in json.loads(r["questions"])
+                          if not (q.get("until") and self.clock() >= float(q["until"]))]
+                    if qs:
+                        m = {**m, "replies": {"questions": qs, "goal_id": r["goal_id"]}}
+                except (ValueError, TypeError, AttributeError):
                     pass
             out.append(m)
         return out
@@ -1364,7 +1388,7 @@ class GoalBook:
                 try:
                     return await fn(args)
                 except GoalError as e:
-                    return f"Error: {e}"
+                    return ToolError(f"Error: {e}")
             return run
 
         async def goal_get(a: dict[str, Any]) -> str:
@@ -1425,7 +1449,7 @@ class GoalBook:
         async def work_create(a: dict[str, Any]) -> str:
             key = str(a.get("follow_key") or "").strip()
             if key and not self._follow_free(key):
-                return "Error: that follow item is already one of the work items, or there is no such follow item."
+                return ToolError("Error: that follow item is already one of the work items, or there is no such follow item.")
             w = self.create(str(a.get("title") or ""), kind="work", summary=str(a.get("summary") or ""),
                             description=str(a.get("description") or ""), parent_id=a.get("parent_id"), origin="agent")
             if isinstance(a.get("refs"), dict):
@@ -1514,7 +1538,7 @@ class GoalBook:
                 gid = self.need_kind(a.get("goal_id"), "goal")["id"]
             turn = current_turn() or {}
             if not turn.get("turn_id"):
-                return "Error: buttons can only go with a chat reply."
+                return ToolError("Error: buttons can only go with a chat reply.")
             for q in qs:
                 cards = q.get("cards")
                 if not cards:
@@ -1522,18 +1546,18 @@ class GoalBook:
                 if any(c.get("product") for c in cards):
                     for card in cards:
                         if not card.get("product"):
-                            return ("Error: not shown. A choice of products to buy offers only products from a job's report, "
-                                    "each card with its product id; do not mix in items from elsewhere.")
+                            return (ToolError("Error: not shown. A choice of products to buy offers only products from a job's report, "
+                                    "each card with its product id; do not mix in items from elsewhere."))
                     for card in cards:
                         if not card.get("product"):
                             continue
                         pid = card["product"]
                         p = product_of(pid) if product_of is not None else None
                         if p is None:
-                            return (f"Error: not shown. {pid} is not a product a job saw on a seller's page. "
-                                    "Offer only the ids listed in a job's report; never items or prices from search results or articles.")
+                            return (ToolError(f"Error: not shown. {pid} is not a product a job saw on a seller's page. "
+                                    "Offer only the ids listed in a job's report; never items or prices from search results or articles."))
                         detail_text = (f"{p.sale_price} ({p.price})" if p.sale_price else p.price) + f" · {p.seller}"
-                        card["detail"] = detail_text[:CARD_DETAIL_MAX]
+                        card["detail"] = detail_text
                         if p.image_url:
                             card["image"] = p.image_url
                         else:
@@ -1630,7 +1654,8 @@ class GoalBook:
                   "required": ["title", "reason"]}, wrap(goal_suggest)),
             Tool("quick_replies", "Put one tap-to-answer question under the message you are writing; ask one question at a time. A choice has "
                  "two or three concrete answers, your recommendation first; never a catch-all answer (other, not sure, rather not say): the user "
-                 "can always type their own answer. A question about connecting a service may offer two or three real services to connect "
+                 "can always type their own answer. A tap sends exactly the text of the button it shows, so write each answer as the whole thing the "
+                 "user would say. A question about connecting a service may offer two or three real services to connect "
                  "(connect: their ids, in the order of the options) and a last answer for not now. When the user does not answer, go on with "
                  "general advice that does not need it. Options may carry cards (picture, one detail line, one recommended) when looks or price "
                  "matter. A choice of things to buy: each card's product is a result id from a job's product report and the card shows that "
@@ -1650,10 +1675,6 @@ class GoalBook:
                                    "detail": {"type": "string", "description": "one short line, e.g. price · arrival"},
                                    "recommended": {"type": "boolean", "description": "at most one"},
                                    "product": {"type": "string", "description": "a result id from a job's product report (p + 10 hex)"}}}},
-                     "says": {"type": "array", "items": {"type": "string"},
-                              "description": "optional, one per option: the whole sentence the user sends by tapping it, in their "
-                                             "language (option 'Plan B' -> 'Let's go with Plan B, the 500M internet + TV bundle'); the "
-                                             "button keeps the short label"},
                      "hint": {"type": "string", "description": "what to write in a text box, a few words"},
                      "default": {"type": "string", "description": "start value in the kind's format (YYYY-MM-DD, HH:MM, mon,wed ...)"},
                      "min": {"type": "number"}, "max": {"type": "number"},

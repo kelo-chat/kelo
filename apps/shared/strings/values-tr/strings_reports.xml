@@ -10,6 +10,9 @@
     <string name="report_reason_privacy">Kişisel bilgileri açığa çıkarıyor</string>
     <string name="report_reason_other">Başka bir şey</string>
     <string name="report_comment_hint">Eklemek istediğin bir şey var mı? (isteğe bağlı)</string>
+    <string name="report_reply_cut">Bildirimle birlikte yanıtın yalnızca ilk %1$d karakteri gönderilir.</string>
+    <string name="report_asked_cut">Bildirimle yalnızca sorunuzun ilk %1$d karakteri gönderilir.</string>
+    <string name="report_comment_cut">Bildirimle yalnızca yorumun ilk %1$d karakteri gönderilir.</string>
     <string name="report_include_asked">Hemen önce gönderdiğim mesajı da gönder</string>
     <string name="report_sent_title">Kelo geliştiricisine gidenler</string>
     <string name="report_sent_reply">Bildirdiğin yanıt</string>

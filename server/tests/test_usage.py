@@ -30,7 +30,9 @@ def fake(seen: list, *, fail: set[str] = frozenset(), usage=(100, 10, 60, 20)):
 
 
 def utc_today() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    """The owner's day (UTC while no profile zone is set, Store.owner_zone), read from the clock the server reads (time.time), so the
+    test and the server agree at any hour even when the clock is frozen."""
+    return datetime.fromtimestamp(time.time(), timezone.utc).strftime("%Y-%m-%d")
 
 
 async def talk(c: httpx.AsyncClient, text: str) -> None:
@@ -45,17 +47,19 @@ def test_old_database_keeps_its_daily_totals(tmp_path):
     path = tmp_path / "old.db"
     db = sqlite3.connect(path)
     db.execute("CREATE TABLE usage (day TEXT PRIMARY KEY, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0)")
-    db.execute("INSERT INTO usage VALUES ('2026-01-02', 1000, 200), (?, 5, 7)", (time.strftime("%Y-%m-%d"),))
+    today = utc_today()   # the owner's day: no profile zone is set, so UTC (Store.owner_zone), not this host's day
+    db.execute("INSERT INTO usage VALUES ('2026-01-02', 1000, 200), (?, 5, 7)", (today,))
     db.commit()
     db.close()
     store = Store(path)
+    assert store.day() == today
     assert store.usage() == {"today": {"input_tokens": 5, "output_tokens": 7}, "total": {"input_tokens": 1005, "output_tokens": 207}}
     store.add_usage_event("chat", provider="p", model="m", input_tokens=10, output_tokens=3, cache_read_tokens=4)
     assert store.usage()["total"] == {"input_tokens": 1015, "output_tokens": 210}
     assert store.usage_daily("2026-01-01")[0] == {"day": "2026-01-02", "input_tokens": 1000, "output_tokens": 200,
-                                                  "cache_read_tokens": 0, "cache_write_tokens": 0}
+                                                  "cache_read_tokens": 0, "cache_write_tokens": 0, "reasoning_tokens": 0}
     assert store.usage_by("kind", "2026-01-01") == [{"kind": "chat", "calls": 1, "input_tokens": 10, "output_tokens": 3,
-                                                     "cache_read_tokens": 4, "cache_write_tokens": 0}]
+                                                     "cache_read_tokens": 4, "cache_write_tokens": 0, "reasoning_tokens": 0}]
     Store(path)   # opening it again changes nothing
     assert Store(path).usage()["total"] == {"input_tokens": 1015, "output_tokens": 210}
 
@@ -87,6 +91,50 @@ async def test_a_job_outside_the_background_kinds_stays_on_its_model():
     assert seen == [("p", "m")] and records[0]["kind"] == "followup" and records[0]["cache_read_tokens"] == 60
 
 
+def test_an_old_usage_events_table_gains_the_reasoning_column(tmp_path):
+    path = tmp_path / "old.db"
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE usage (day TEXT PRIMARY KEY, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, "
+               "cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0)")
+    db.execute("CREATE TABLE usage_events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, day TEXT NOT NULL, kind TEXT NOT NULL, "
+               "task_id INTEGER, provider TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', input_tokens INTEGER NOT NULL DEFAULT 0, "
+               "output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, "
+               "cache_write_tokens INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '')")
+    today = utc_today()   # the owner's day: no profile zone is set, so UTC (Store.owner_zone), not this host's day
+    db.execute("INSERT INTO usage_events(ts, day, kind, input_tokens, output_tokens) VALUES (?, ?, 'chat', 10, 3)", (time.time(), today))
+    db.commit()
+    db.close()
+    store = Store(path)
+    assert store.day() == today
+    store.add_usage_event("chat", input_tokens=1, output_tokens=2, reasoning_tokens=7)
+    s = store.usage_sum(today)
+    assert s["reasoning_tokens"] == 7 and s["output_tokens"] == 5           # the old row reads 0, the new one counts 7
+    assert store.usage_by("kind", today)[0]["reasoning_tokens"] == 7
+    Store(path)   # opening it again changes nothing
+    assert Store(path).usage_sum(today)["reasoning_tokens"] == 7
+
+
+async def test_reasoning_tokens_are_recorded_and_summed():
+    seen: list = []
+
+    async def reasoning_fn(provider, request, **kw):
+        seen.append(provider)
+        yield TextDelta('[{"title": "Day", "summary": "talked"}]')
+        yield Usage(100, 40, 0, 0, 30)
+        yield Done("stop")
+
+    app = create_app(settings(), tools=[], stream_fn=reasoning_fn)
+    async with Running(app) as srv, httpx.AsyncClient(base_url=srv.url, headers=AUTH) as c:
+        await talk(c, "hello")
+        u = (await c.get("/api/usage")).json()
+        s = (await c.get("/api/usage/summary", params={"days": 7})).json()
+    chat = next(k for k in u["jobs"]["today"]["kinds"] if k["kind"] == "chat")
+    assert chat["reasoning_tokens"] == 30
+    assert u["jobs"]["today"]["reasoning_tokens"] == 30 and s["total"]["reasoning_tokens"] == 30
+    assert s["models"][0]["reasoning_tokens"] == 30 and s["days"][-1]["reasoning_tokens"] == 30
+    assert u["today"] == {"input_tokens": 100, "output_tokens": 40} and set(u["today"]) == {"input_tokens", "output_tokens"}
+
+
 # ---- server
 
 
@@ -103,13 +151,13 @@ async def test_each_model_call_is_recorded_by_kind_with_its_cached_share():
     kinds = {k["kind"]: k for k in u["jobs"]["today"]["kinds"]}
     assert set(kinds) == {"chat", "journal"}
     assert kinds["chat"] == {"kind": "chat", "calls": 1, "input_tokens": 100, "output_tokens": 10, "cache_read_tokens": 60,
-                             "cache_write_tokens": 20, "cache_share": 0.6}
+                             "cache_write_tokens": 20, "reasoning_tokens": 0, "cache_share": 0.6}
     assert u["jobs"]["month"]["input_tokens"] == 200 and u["jobs"]["month"]["cache_share"] == 0.6
     assert u["background"] == {"provider": "", "model": "", "kinds": sorted(usage_meter.BACKGROUND_KINDS), "last_fallback": None}
     assert set(s) == {"since", "days", "kinds", "models", "total", "background"}
     assert s["days"][-1]["input_tokens"] == 200 and s["days"][-1]["cache_share"] == 0.6
     assert s["models"] == [{"provider": "p", "model": "m", "calls": 2, "input_tokens": 200, "output_tokens": 20,
-                            "cache_read_tokens": 120, "cache_write_tokens": 40, "cache_share": 0.6}]
+                            "cache_read_tokens": 120, "cache_write_tokens": 40, "reasoning_tokens": 0, "cache_share": 0.6}]
     assert s["total"]["calls"] == 2
 
 
@@ -167,7 +215,7 @@ async def test_every_background_kind_can_use_the_background_model(kind):
         pass
     assert seen == [("anthropic", "small"), ("p", "m")] and fell[0][0] == kind
     assert records == [{"kind": kind, "task_id": 4, "provider": "p", "model": "m", "input_tokens": 100, "output_tokens": 10,
-                        "cache_read_tokens": 60, "cache_write_tokens": 20, "note": f"background model failed: {fell[0][1]}"}]
+                        "cache_read_tokens": 60, "cache_write_tokens": 20, "reasoning_tokens": 0, "note": f"background model failed: {fell[0][1]}"}]
 
 
 async def test_every_model_call_leaves_one_timing_line_without_text(caplog):

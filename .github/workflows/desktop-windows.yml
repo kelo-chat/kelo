@@ -62,7 +62,7 @@ jobs:
     env:
       VERSION_INPUT: ${{ inputs.version || github.event.inputs.version || '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # the installers' package number lives in one tracked place, apps/desktop/version.properties (docs/versioning.md); a version given
       # to the run overrides it for that run only. The release people see (0.9.0) comes from version.json through the Gradle build.
@@ -110,7 +110,7 @@ jobs:
           $jar = New-KeloZipClock $env:JAVA_HOME
           "KELO_GRADLE_JVMARGS=$(Get-KeloGradleJvmArgs 'apps/desktop' $jar)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - uses: actions/cache@v4   # keeps the Gradle and Kotlin downloads between runs (what setup-java's cache: gradle did)
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0; keeps the Gradle and Kotlin downloads between runs (what setup-java's cache: gradle did)
         with:
           path: |
             ~/.gradle/caches
@@ -118,7 +118,7 @@ jobs:
           key: gradle-${{ runner.os }}-${{ hashFiles('apps/desktop/**/*.gradle*', 'apps/desktop/gradle/wrapper/gradle-wrapper.properties', 'apps/shared/**/*.gradle*', 'apps/shared/gradle/**') }}
           restore-keys: gradle-${{ runner.os }}-
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -145,7 +145,7 @@ jobs:
 
       # what failed, to look at without a Windows machine: the test report, the JUnit XML (with what the tests printed) and the
       # screenshots the UI tests took (build/parity, with a *-zz-failed-* shot of the screen a failed test ended on), the mock servers' output
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: kelo-windows-test-report
@@ -192,14 +192,14 @@ jobs:
 
       - name: Build provenance for the installers
         if: ${{ inputs.attest }}
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             apps/desktop/build/compose/binaries/main/msi/*.msi
             apps/desktop/build/compose/binaries/main/exe/*.exe
             apps/desktop/build/msix/*.msix
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kelo-windows-${{ env.VERSION }}
           path: |

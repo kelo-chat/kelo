@@ -317,10 +317,10 @@ public enum ClipboardRules {
     /// The most text taken from the browser's clipboard for the owner to copy.
     public static let maxOffer = 10_000
 
-    /// The phone's clipboard text to type into the page: nil when there is none (the paste key stays off), cut at what one entry takes.
+    /// The phone's clipboard text to type into the page: nil when there is none (the paste key stays off). Whole: `type` sends it in pieces.
     public static func pasteText(_ clip: String?) -> String? {
         guard let clip, !clip.isEmpty else { return nil }
-        return String(clip.prefix(LiveMessages.maxText))
+        return clip
     }
 
     /// The browser's clipboard text offered to the owner: nil for nothing worth offering, cut at `maxOffer`.

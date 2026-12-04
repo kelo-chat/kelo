@@ -1,34 +1,41 @@
-"""2026-11-17: every forget_plan failed ("the AI model could not judge the matches") because ModelJson capped answers at 500 tokens and
-the judge's JSON was cut off. Default room is now 1500; the forget judge asks for 2000."""
+"""2026-11-17: every forget_plan failed because ModelJson capped the judge's answer at 500 tokens and the JSON was cut off. The fix
+(p-model-json-cap, 2026-11-27) sends no output cap: hidden reasoning and the answer share a cap on the main model's path, so a fixed
+number cut answers. A cut answer (finish "length") is no answer, so the caller's retry or its safe side applies."""
 
 import asyncio
 
-from assistant import forget as forget_mod
-from assistant.model_json import MAX_TOKENS, ModelJson
-from assistant.providers import TextDelta
+from assistant.model_json import ModelJson
+from assistant.providers import Done, TextDelta
 
 
-def test_the_default_room_fits_a_long_answer_and_a_caller_can_ask_for_more():
+def test_the_judge_request_carries_no_output_cap():
     seen = []
 
     async def stream(provider, req, **_k):
         seen.append(req.max_tokens)
         yield TextDelta('{"about": [1, 2]}')
+        yield Done("stop")
 
     mj = ModelJson(stream, lambda: ("p", "m"))
     assert asyncio.run(mj.ask("s", "u")) == {"about": [1, 2]}
-    assert asyncio.run(mj.ask("s", "u", max_tokens=2000)) == {"about": [1, 2]}
-    assert MAX_TOKENS >= 1500 and seen == [MAX_TOKENS, 2000]
+    assert seen == [None]
 
 
-def test_the_forget_judge_asks_for_room_for_a_whole_batch():
-    calls = []
+def test_a_cut_answer_is_no_answer():
+    async def stream(provider, req, **_k):
+        yield TextDelta('{"about": [1]}')
+        yield Done("length")
 
-    async def ask(system, user, *, max_tokens=None):
-        calls.append(max_tokens)
-        return {"about": []}
+    assert asyncio.run(ModelJson(stream, lambda: ("p", "m")).ask("s", "u")) is None
 
-    f = forget_mod.Forget.__new__(forget_mod.Forget)
-    f.ask = ask
-    assert asyncio.run(f._ask_long("s", "u")) == {"about": []}
-    assert calls == [forget_mod.JUDGE_TOKENS] and forget_mod.JUDGE_TOKENS >= 2000
+
+def test_a_finished_answer_still_parses():
+    async def stop(provider, req, **_k):
+        yield TextDelta('{"about": [1]}')
+        yield Done("stop")
+
+    async def no_done(provider, req, **_k):
+        yield TextDelta('{"about": [1]}')
+
+    assert asyncio.run(ModelJson(stop, lambda: ("p", "m")).ask("s", "u")) == {"about": [1]}
+    assert asyncio.run(ModelJson(no_done, lambda: ("p", "m")).ask("s", "u")) == {"about": [1]}

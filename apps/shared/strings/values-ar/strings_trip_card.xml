@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The trip card under a message (server trip_card.py; TripCardView, TripCardRules): one word, line or plural per key. -->
+<resources>
+    <plurals name="trip_card_next_day">
+        <item quantity="zero">+%1$d يوم</item>
+        <item quantity="one">+يوم</item>
+        <item quantity="two">+يومان</item>
+        <item quantity="few">+%1$d أيام</item>
+        <item quantity="many">+%1$d يومًا</item>
+        <item quantity="other">+%1$d يوم</item>
+    </plurals>
+    <string name="trip_card_duration">%1$d س %2$d د</string>
+    <string name="trip_card_reference">الحجز %1$s</string>
+    <string name="trip_card_zone_unknown">المنطقة الزمنية غير معروفة</string>
+    <string name="trip_card_status_scheduled">حسب الجدول</string>
+    <string name="trip_card_status_delayed">متأخرة</string>
+    <string name="trip_card_status_departed">أقلعت</string>
+    <string name="trip_card_status_landed">هبطت</string>
+    <string name="trip_card_status_cancelled">ملغاة</string>
+    <string name="trip_card_status_diverted">محوّلة</string>
+    <string name="trip_card_gate">البوابة %1$s</string>
+    <string name="trip_card_terminal">الصالة %1$s</string>
+    <string name="trip_card_expected">متوقع %1$s</string>
+    <string name="trip_card_departed_at">أقلعت في %1$s</string>
+    <string name="trip_card_checked_page">صفحة الحالة %1$s، تم الفحص %2$s</string>
+    <string name="trip_card_checked">تم فحص الحالة %1$s</string>
+    <string name="trip_card_from_mail">من بريد إلكتروني من %1$s، %2$s</string>
+    <string name="trip_card_unconfirmed">يقول بريد إلكتروني شيئًا مختلفًا عن هذه الرحلة؛ لم يتم تأكيده</string>
+    <string name="trip_card_kind_flight">رحلة طيران</string>
+    <string name="trip_card_kind_trip">رحلة</string>
+    <string name="trip_card_kind_stay">إقامة</string>
+    <string name="trip_card_kind_train">قطار</string>
+    <string name="trip_card_kind_parcel">طرد</string>
+    <string name="trip_card_kind_other">حجز</string>
+</resources>

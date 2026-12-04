@@ -9,6 +9,7 @@ import chat.kelo.app.core.DraftStore
 import chat.kelo.app.core.Profile
 import chat.kelo.app.core.Sessions
 import chat.kelo.app.core.Shared
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -71,7 +72,7 @@ class ChatViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, _state.value.let { it.busy || it.secretAsk != null || it.consentAsk != null })
     private val draft = ChatDraft(host)
     private val sync = ChatSync(host)
-    private val history = ChatHistory(host, sync, kept)
+    internal val history = ChatHistory(host, sync, kept)   // internal: the tests drive one reload and wait for its end
     private val turns = ChatTurns(host, sync, history, draft)
     private val uploads = ChatUploads(host)
     private val cardActions = ChatCardActions(host, sync)
@@ -82,6 +83,7 @@ class ChatViewModel(
         // 마이 → 대화 기록 삭제: the rows on screen are gone on the server; ask again (the server now has none)
         viewModelScope.launch {
             sessions.historyCleared.drop(1).collect {
+                turns.forgetAllPending()
                 history.lastId = 0
                 _state.update { it.copy(items = emptyList(), hasOlder = false) }
                 reload()
@@ -135,8 +137,8 @@ class ChatViewModel(
      * Opens the chat at message [id] (a search result, a notification): [done] gets whether it is shown ([ChatHistory.openAt]).
      * The caller scrolls to it once it is in the list.
      */
-    fun openAt(id: Long, done: (Boolean) -> Unit = {}) {
-        viewModelScope.launch { done(runCatching { history.openAt(id) }.getOrDefault(false)) }
+    fun openAt(id: Long, done: (OpenAt) -> Unit = {}) {
+        viewModelScope.launch { done(runCatching { history.openAt(id) }.getOrDefault(OpenAt.Missing)) }
     }
 
     /** The messages after a search window, when the reader reaches its bottom ([ChatHistory.loadNewer]). */
@@ -168,10 +170,41 @@ class ChatViewModel(
 
     /** 다시 시도 on a reply or an error: the user's message before it goes again, the same way the composer sends it. */
     fun retry(key: String) {
-        if (_state.value.busy) return
+        val item = _state.value.items.firstOrNull { it.key == key }
+        // a send that failed goes again with its own client id, never a new one: a message that did not reach the server is asked first,
+        // a 4xx answer (the server's words) is sent again at once (the server keeps one message per id)
+        when (val error = (item as? ChatItem.Error)?.error) {
+            is ChatError.NotSent -> { turns.resend(error.ref); return }
+            is ChatError.Message -> error.ref?.let { turns.sendAgain(it); return }
+            is ChatError.StoredNoReply -> { turns.repeatFromRow(error.ref); return }
+            else -> {}
+        }
         val text = MessageActions.retryText(_state.value.items, key) ?: return
-        send(text)
+        turns.retryNew(text)   // a deliberate new ask: a reply that runs is followed, otherwise the text is sent as a new message
     }
+
+    /**
+     * The one entry for "the user is back" (a return to the app or the window, a tapped notification): the follower wakes up (a stale
+     * socket is reopened, a backoff ends), the newest-message check runs at once, and a reply this phone started that the server still
+     * runs is picked up again. Nothing is resent here.
+     */
+    fun resumed() {
+        host.wakes.tryEmit(Unit)
+        if (resuming?.isActive == true) return   // one check at a time: a second return while it runs is covered by it
+        turns.reattach()
+        turns.recheckMaybeSent()
+        // the news check is single-flight; its failure must not stop the reply and the rows checked above
+        resuming = viewModelScope.launch {
+            try {
+                history.checkForNews()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private var resuming: Job? = null
 
     /**
      * Follows a reply the server started by itself for this phone (a secure entry saved after the reply that asked had ended): the

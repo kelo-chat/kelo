@@ -82,13 +82,12 @@ struct PinForm: View {
         VStack(alignment: .leading, spacing: 10) {
             if !siteFixed {
                 label(L(R.string.pin_form_site))
-                KeloTextField(L(R.string.pin_form_site_hint), text: Binding(get: { whereTo }, set: { whereTo = String($0.prefix(200)) }),
-                              keyboard: .url, maxLength: 200)
+                KeloTextField(L(R.string.pin_form_site_hint), text: $whereTo,
+                              keyboard: .url)
                     .accessibilityIdentifier("kelo.pin.site")
             }
             label(L(R.string.pin_form_name))
-            KeloTextField(L(R.string.pin_form_name_hint), text: Binding(get: { name }, set: { name = String($0.filter { !$0.isNumber }.prefix(60)) }),
-                          maxLength: 60)
+            KeloTextField(L(R.string.pin_form_name_hint), text: Binding(get: { name }, set: { name = String($0.filter { !$0.isNumber }) }))
                 .accessibilityIdentifier("kelo.pin.name")
             label(L(R.string.pin_form_pin))
             KeloTextField(L(R.string.pin_form_pin_hint), text: Binding(get: { pin }, set: { pin = PinRules.clean($0) }), secure: true,

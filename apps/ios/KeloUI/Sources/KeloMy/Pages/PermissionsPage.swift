@@ -97,7 +97,7 @@ struct PermissionsPage: View {
         }
         .keloConfirm(L(R.string.paycover_remove_order_confirm), isPresented: Binding(get: { removingOrder != nil }, set: { if !$0 { removingOrder = nil } }),
                      yes: L(R.string.agent_rule_revoke_yes)) { if let p = removingOrder { model.removeOrder(p) } }
-        .keloConfirm(removingAllow.map { L(R.string.paycover_remove_allow_confirm, TokenText.fit($0.scheduleName.isEmpty ? L(R.string.paycover_for_a_schedule) : $0.scheduleName, max: 30)) } ?? "",
+        .keloConfirm(removingAllow.map { L(R.string.paycover_remove_allow_confirm, ($0.scheduleName.isEmpty ? L(R.string.paycover_for_a_schedule) : $0.scheduleName)) } ?? "",
                      isPresented: Binding(get: { removingAllow != nil }, set: { if !$0 { removingAllow = nil } }),
                      yes: L(R.string.agent_rule_revoke_yes)) { if let a = removingAllow { model.removeAllow(a) } }
         .toast(model.notice, clear: model.clearNotice)
@@ -109,7 +109,7 @@ struct PermissionsPage: View {
     private func recipientRow(_ r: RecipientAllow) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(trailRecipientWord(r.recipient)).font(KeloFont.bodyLarge).foregroundStyle(c.ink).lineLimit(2)
+                ApprovalValueText(trailRecipientWord(r.recipient)).font(KeloFont.bodyLarge).foregroundStyle(c.ink)
                 Text(trailKindWord(r.kind)).font(KeloFont.small).foregroundStyle(c.muted)
                 if r.createdAt > 0 { Text(L(R.string.recipient_allow_since, MyFormat.agoText(r.createdAt))).font(KeloFont.label).foregroundStyle(c.muted) }
             }
@@ -124,8 +124,8 @@ struct PermissionsPage: View {
     private func ruleRow(_ r: ApprovalRule) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(TokenText.fit(r.site)).font(KeloFont.bodyLarge).foregroundStyle(c.ink).lineLimit(1)
-                Text(r.kind == "browser_action" ? L(R.string.agent_rule_kind_browser) : (r.kind == "login" ? L(R.string.agent_rule_kind_login)
+                ApprovalValueText(r.site).font(KeloFont.bodyLarge).foregroundStyle(c.ink)
+                ApprovalValueText(r.kind == "browser_action" ? L(R.string.agent_rule_kind_browser) : (r.kind == "login" ? L(R.string.agent_rule_kind_login)
                      : (r.kindLabel.isEmpty ? r.kind : r.kindLabel))).font(KeloFont.small).foregroundStyle(c.muted)
                 Text(P(R.plurals.agent_rule_uses, r.uses, r.uses)).font(KeloFont.label).foregroundStyle(c.muted)
             }

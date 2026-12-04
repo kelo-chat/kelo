@@ -83,6 +83,8 @@ object TrayRules {
 /** How a photo is made smaller before it is uploaded. */
 object ImageScale {
     const val MAX_EDGE = 2048
+    /** The most a chat photo may be: the server takes a photo up to this (server photos.py MAX_IMAGE). */
+    const val SERVER_PHOTO_MAX = 15_000_000L   // OPEN: code constant server photos.py MAX_IMAGE, not a provable source kind
     const val JPEG_QUALITY = 85
     const val THUMB_PX = 160
 

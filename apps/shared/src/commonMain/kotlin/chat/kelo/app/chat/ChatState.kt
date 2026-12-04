@@ -16,6 +16,8 @@ data class ChatState(
     val loadingNewer: Boolean = false,
     /** The last refresh did not reach the server: what shows may be old (kept from last time) */
     val offline: Boolean = false,
+    /** The line to the server has been down for a while with the app on screen: the status line says so ([ReconnectRules]); never a row */
+    val reconnecting: Boolean = false,
     /** Photos and files picked with "+", going with the next message */
     val attachments: List<Attachment> = emptyList(),
     /** The follow-up each agent message carries (GET /api/followups, by its message_id): its buttons go under that message */

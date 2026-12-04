@@ -5,6 +5,7 @@
     <string name="pay_step_title_otp">Enter the one-time code</string>
     <string name="pay_step_title_passkey">Confirm with your passkey</string>
     <string name="pay_step_title_pin">Enter your payment PIN</string>
+    <string name="pay_steps_earlier">Earlier payment steps that ended: %1$d</string>
     <string name="pay_step_copy">Copy the code</string>
     <string name="pay_step_tap_copy">Tap the code to copy it</string>
     <string name="pay_step_copied">Copied</string>

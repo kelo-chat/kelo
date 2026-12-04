@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The trip card under a message (server trip_card.py; TripCardView, TripCardRules): one word, line or plural per key. -->
+<resources>
+    <plurals name="trip_card_next_day">
+        <item quantity="one">+%1$d день</item>
+        <item quantity="few">+%1$d дні</item>
+        <item quantity="many">+%1$d днів</item>
+        <item quantity="other">+%1$d дня</item>
+    </plurals>
+    <string name="trip_card_duration">%1$d г %2$d хв</string>
+    <string name="trip_card_reference">Бронювання %1$s</string>
+    <string name="trip_card_zone_unknown">часовий пояс невідомий</string>
+    <string name="trip_card_status_scheduled">За розкладом</string>
+    <string name="trip_card_status_delayed">Затримується</string>
+    <string name="trip_card_status_departed">Вилетів</string>
+    <string name="trip_card_status_landed">Приземлився</string>
+    <string name="trip_card_status_cancelled">Скасовано</string>
+    <string name="trip_card_status_diverted">Перенаправлено</string>
+    <string name="trip_card_gate">Вихід %1$s</string>
+    <string name="trip_card_terminal">Термінал %1$s</string>
+    <string name="trip_card_expected">Очікується %1$s</string>
+    <string name="trip_card_departed_at">Вилетів о %1$s</string>
+    <string name="trip_card_checked_page">Сторінка статусу %1$s, перевірено %2$s</string>
+    <string name="trip_card_checked">Статус перевірено %1$s</string>
+    <string name="trip_card_from_mail">З листа від %1$s, %2$s</string>
+    <string name="trip_card_unconfirmed">Лист каже інше щодо цієї поїздки; це не підтверджено</string>
+    <string name="trip_card_kind_flight">Рейс</string>
+    <string name="trip_card_kind_trip">Подорож</string>
+    <string name="trip_card_kind_stay">Житло</string>
+    <string name="trip_card_kind_train">Потяг</string>
+    <string name="trip_card_kind_parcel">Посилка</string>
+    <string name="trip_card_kind_other">Бронювання</string>
+</resources>

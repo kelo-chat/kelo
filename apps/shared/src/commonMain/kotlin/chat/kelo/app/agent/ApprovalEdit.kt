@@ -107,8 +107,8 @@ fun EditableMessageBlock(approvalId: String, e: EditableMessage, enabled: Boolea
             Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(c.bubble).padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Text(text, style = MaterialTheme.typography.bodyMedium, color = c.ink,
-                modifier = Modifier.fillMaxWidth().heightIn(max = 160.dp).verticalScroll(rememberScrollState()))
+            // the whole message the phone will send, in the card itself (no inner scroll box), through the one component
+            chat.kelo.app.chat.ApprovalValueText(text, style = MaterialTheme.typography.bodyMedium, color = c.ink, modifier = Modifier.fillMaxWidth())
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (ApprovalEditRules.toSend(e, draft) != null) {

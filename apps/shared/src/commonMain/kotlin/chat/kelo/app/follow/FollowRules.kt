@@ -33,7 +33,7 @@ object FollowRules {
 
     /**
      * Builds one line of what Kelo does from the plan:
-     * e.g. "출발 하루 전 알림 · 체크인 열리면 준비" from the plan.
+     * e.g. "출발 하루 전 알림 · 예약 확인서 준비" from the plan.
      */
     fun planSummary(item: FollowItem, isKo: Boolean = true): String {
         val parts = mutableListOf<String>()
@@ -57,10 +57,7 @@ object FollowRules {
 
         // 2. Preparation
         val allPreps = if (item.prep.isNotEmpty()) item.prep else item.plan?.prep.orEmpty()
-        val checkInPrep = allPreps.firstOrNull { it.kind == "check_in" }
-        if (checkInPrep != null) {
-            parts += if (isKo) "체크인 열리면 준비" else "Prepare check-in when open"
-        } else if (allPreps.isNotEmpty()) {
+        if (allPreps.isNotEmpty()) {
             val first = allPreps.first().what
             if (first.isNotBlank()) {
                 parts += if (isKo) "$first 준비" else "Prepare $first"
@@ -115,10 +112,7 @@ fun followPlanSummary(item: FollowItem): String {
     }
 
     val allPreps = if (item.prep.isNotEmpty()) item.prep else item.plan?.prep.orEmpty()
-    val checkInPrep = allPreps.firstOrNull { it.kind == "check_in" }
-    if (checkInPrep != null) {
-        parts += string(Res.string.follow_summary_prep_checkin)
-    } else if (allPreps.isNotEmpty()) {
+    if (allPreps.isNotEmpty()) {
         val first = allPreps.first().what
         if (first.isNotBlank()) {
             parts += string(Res.string.follow_summary_prep_general, first)

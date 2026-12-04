@@ -13,16 +13,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..compaction import est_tokens
+
 KINDS = ("never", "allow")
 MAX_RULES = 20
 MAX_HELD = 10
 MAX_SUGGESTIONS = 10
-TITLE_LEN, TEXT_LEN, HELD_LEN = 60, 200, 4000
+TITLE_LEN = 60                # OPEN p-caps-memory-reads: no source (title length, not in this brief)
+log = logging.getLogger(__name__)
 UNCLEAR = "unclear"      # the reason of a reply held because it could not be checked: its release never suggests a rule
 SUGGEST_AFTER = 2          # releases of the same kind of reply in one room before a rule is suggested
 
@@ -114,7 +118,10 @@ class Rooms:
     def set_rule(self, cid: str, gid: str, kind: str, title: Any, text: Any) -> Change:
         if kind not in KINDS:
             raise RoomError("kind must be never or allow")
-        title, text = _one_line(title, TITLE_LEN, "title").replace(":", " ").strip(), _one_line(text, TEXT_LEN, "text")
+        title = _one_line(title, TITLE_LEN, "title").replace(":", " ").strip()
+        text = re.sub(r"\s+", " ", str(text or "")).strip()
+        if not text:
+            raise RoomError("text is empty")
         rid = rule_id(kind, title)
 
         def go(room: dict[str, Any]) -> Change:
@@ -154,7 +161,7 @@ class Rooms:
 
         def go(room: dict[str, Any]) -> str:
             held = [h for h in room.get("held") or [] if h["id"] != hid]
-            held.append({"id": hid, "chat_id": chat_id, "text": text[:HELD_LEN], "reason": reason, "why": why[:6], "at": self.clock()})
+            held.append({"id": hid, "chat_id": chat_id, "text": text, "reason": reason, "why": why[:6], "at": self.clock()})
             room["held"] = held[-MAX_HELD:]
             return hid
         return self._edit(cid, gid, go)
@@ -178,7 +185,7 @@ class Rooms:
             suggestions = [dict(s) for s in room.get("suggestions") or []]
             if hit["reason"] != UNCLEAR and counts[hit["reason"]] >= SUGGEST_AFTER and not any(s["reason"] == hit["reason"] for s in suggestions):
                 title = ", ".join(hit.get("why") or [])[:TITLE_LEN] or "this kind of reply"
-                text = re.sub(r"\s+", " ", hit["text"]).strip()[:TEXT_LEN]   # the reply the owner let through, as they saw it
+                text = re.sub(r"\s+", " ", hit["text"]).strip()   # the reply the owner let through, as they saw it
                 made = {"id": "s" + hashlib.sha1(hit["reason"].encode("utf-8")).hexdigest()[:6], "kind": "allow", "title": title,
                         "text": text, "reason": hit["reason"], "count": counts[hit["reason"]],
                         "rule": rule_id("allow", title.replace(":", " ").strip())}
@@ -205,19 +212,32 @@ class Rooms:
         self._edit(cid, gid, go)
 
 
+def judge_payload(rules: list[dict[str, Any]], reply: str) -> str:
+    """What the judge is asked: the room's never-rules and the reply."""
+    return json.dumps({"rules": [{"id": r["id"], "title": r["title"], "text": r["text"]} for r in rules], "reply": reply}, ensure_ascii=False)
+
+
+def judge_size(rules: list[dict[str, Any]], reply: str) -> int:
+    """The tokens of the judge's whole input (its instructions and the payload), estimated as compaction.py does."""
+    return est_tokens(JUDGE_SYSTEM) + est_tokens(judge_payload(rules, reply))
+
+
 class RoomJudge:
     """`ask(system, user)` -> dict | None (model_json.ModelJson.ask: the owner's main model)."""
 
     def __init__(self, ask: Callable[[str, str], Any]) -> None:
         self.ask = ask
 
-    async def breaks(self, rules: list[dict[str, Any]], reply: str) -> list[str] | None:
-        """The ids of the never-rules the reply goes against ([] = none), or None when it could not be checked."""
+    async def breaks(self, rules: list[dict[str, Any]], reply: str, room: int | None = None) -> list[str] | None:
+        """The ids of the never-rules the reply goes against ([] = none), or None when it could not be checked. `room` is the tokens the
+        judge's model has for its input: a rules-and-reply text that does not fit is not sent (None: could not check, the reply is held)."""
         ids = {r["id"] for r in rules}
+        payload = judge_payload(rules, reply)
+        if room is not None and judge_size(rules, reply) > room:
+            log.info("room judge: the rules and the reply do not fit the model's room (%d tokens); the reply is held", room)
+            return None
         try:
-            got = await self.ask(JUDGE_SYSTEM, json.dumps(
-                {"rules": [{"id": r["id"], "title": r["title"], "text": r["text"]} for r in rules], "reply": reply[:4000]},
-                ensure_ascii=False))
+            got = await self.ask(JUDGE_SYSTEM, payload)
         except Exception:  # noqa: BLE001 - unavailable: the caller holds the reply
             return None
         raw = got.get("breaks") if isinstance(got, dict) else None

@@ -369,3 +369,25 @@ def test_the_schedule_card_shows_the_whole_task_not_a_cut(tmp_path):
     updated = tools["schedule_update"].approval_extra("a2", {"id": weekly["id"], "prompt": runbook})
     assert any(line["value"] == runbook for line in created["lines"])
     assert any(line["value"] == runbook for line in updated["lines"])
+
+
+async def test_task_allow_is_refused_when_the_account_check_breaks(tmp_path):
+    """account_hold asks the step judge before the card. If the judge's check itself raises, the call is refused (no card, no grant)."""
+    from assistant.agent.loop import HOLD_FAILED, _execute
+    from assistant.providers import ToolCall
+    store, wallet, schedules, grants, weekly, daily, _ = world(tmp_path)
+    tool = {t.name: t for t in task_allow_tools(grants, wallet)}["task_allow"]
+
+    async def broken(texts):
+        raise RuntimeError("the judge is down")
+    grants.account_check = broken
+    args = {"schedule_id": weekly["id"], "login": "shop-login", "trigger": "every Monday at 9", "action": "buy the usual beans",
+            "purchase": {"site": "https://shop.example.com/", "what": "coffee beans", "max_amount": 5000, "currency": "KRW"}}
+    asked: list = []
+
+    async def approve(req):
+        asked.append(req)
+        return True
+    out, err, approved, _ = await _execute(ToolCall("t1", "task_allow", json.dumps(args)), {"task_allow": tool}, approve)
+    assert err and out == HOLD_FAILED.format(name="task_allow", error="RuntimeError") and asked == []
+    assert grants.list(weekly["id"]) == []

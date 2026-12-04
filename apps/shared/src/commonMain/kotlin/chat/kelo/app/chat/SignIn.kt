@@ -197,7 +197,7 @@ fun SignInBox(provider: ProviderInfo, gate: ConsentGate, onSignedIn: () -> Unit)
                 } else {
                     Text(string(Res.string.signin_step_paste), style = MaterialTheme.typography.bodyMedium, color = Kelo.colors.ink)
                     KeloTextField(
-                        paste, { paste = it; err = "" }, string(Res.string.signin_paste_placeholder), maxLength = 4096,
+                        paste, { paste = it; err = "" }, string(Res.string.signin_paste_placeholder),
                         modifier = Modifier.fillMaxWidth(),
                         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
                     )

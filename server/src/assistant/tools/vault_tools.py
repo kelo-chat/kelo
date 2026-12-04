@@ -25,6 +25,7 @@ from ..vault import KEYCHAIN, Transient, VaultError
 from ..workers import current_turn, current_worker
 from .sites import registrable as site_key
 from .browser import BrowserPolicyError, BrowserSession, LoginOptions, NoSignInForm, SignIn, browser_owner
+from ..tool_error import ToolError
 
 
 def _when(t: float | None) -> str:
@@ -212,7 +213,7 @@ def vault_tools(store: Store, session: BrowserSession | None = None, transient: 
             host = site_host(str(args.get("site", "")))
             name = clean_name(str(args.get("name") or "login-" + host.replace(":", "-").replace(".", "-")))
         except NetGuardError as e:
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
         label = str(args.get("label") or host).strip()[:80] or host
         hint = clean_username_hint(args.get("username"))
         if (current_turn.get() or {}).get("unattended") and not host.startswith("app:") and not any(
@@ -262,7 +263,7 @@ def vault_tools(store: Store, session: BrowserSession | None = None, transient: 
                 try:
                     store.save_credential(name, label, store.credential(name)["hosts"] if store.credential(name) else [host], {}, "", kind="login")
                 except VaultError as e:
-                    return f"error: {e}"
+                    return ToolError(f"error: {e}")
                 store.add_vault_log(name, "requested", f"website login for {host}")
                 item = store.credential(name)
                 if item and item["secret"]:
@@ -425,7 +426,7 @@ def vault_tools(store: Store, session: BrowserSession | None = None, transient: 
         async def android_login(args: dict[str, Any]) -> str:
             step = str(args.get("step") or "both")
             if step not in ("both", "username", "password"):
-                return "error: step must be both, username or password"
+                return ToolError("error: step must be both, username or password")
             submit = bool(args.get("submit", True))
             secrets: tuple[str, ...] = ()
             try:
@@ -435,7 +436,7 @@ def vault_tools(store: Store, session: BrowserSession | None = None, transient: 
                 try:
                     screen = (await android.look())[0]   # the screen as it is now: the fields and the app come from it
                 except DeviceError as e:
-                    return f"error: {e}"
+                    return ToolError(f"error: {e}")
                 package = screen.package
                 if not package or not login_site_ok("app:" + package.lower(), item["hosts"]):
                     # an app may hand its sign-in to a browser: that page is the app's sign-in when the device says so (android/browser_signin.py)
@@ -513,7 +514,7 @@ def vault_tools(store: Store, session: BrowserSession | None = None, transient: 
                             "type it on the phone's screen themselves.").strip()
                 return f"[sign-in result: {shown_outcome(result)} — {detail}]\n{note}\n\n{shown}"
             except (NetGuardError, VaultError) as e:
-                return f"error: {e}"
+                return ToolError(f"error: {e}")
 
         def android_auto(args: dict[str, Any]) -> bool:
             item = item_for(args)
@@ -555,7 +556,7 @@ def vault_tools(store: Store, session: BrowserSession | None = None, transient: 
     async def browser_login(args: dict[str, Any]) -> str:
         step = str(args.get("step") or "both")
         if step not in ("both", "username", "password"):
-            return "error: step must be both, username or password"
+            return ToolError("error: step must be both, username or password")
         submit = bool(args.get("submit", True))
         via = str(args.get("via") or "").strip()
         keep = None if args.get("keep") is None else (str(args.get("keep")).strip() or "none")
@@ -605,8 +606,8 @@ def vault_tools(store: Store, session: BrowserSession | None = None, transient: 
                         result = await fill()
                     except NoSignInForm:
                         store.add_vault_log(name, "used", f"browser_login on {parts.hostname}: no sign-in form after the click", False)
-                        return (f"error: after the click the page ({parts.hostname}) still shows no sign-in form; nothing was typed. Read "
-                                "the page: if it asks something first, do that, then call browser_login again on the page with the form.")
+                        return (ToolError(f"error: after the click the page ({parts.hostname}) still shows no sign-in form; nothing was typed. Read "
+                                "the page: if it asks something first, do that, then call browser_login again on the page with the form."))
             except LoginOptions as e:
                 session.wait_keep_choice(name)
                 store.add_vault_log(name, "used", f"browser_login on {parts.hostname}: the form's options were listed, nothing typed", True)
@@ -654,7 +655,7 @@ def vault_tools(store: Store, session: BrowserSession | None = None, transient: 
                 note = f"{note} {REMEMBER_NOTE}".strip()
             return f"[sign-in result: {shown_outcome(result)} — {result.detail}]\n{note}{back}\n\n{result.text}"
         except (NetGuardError, BrowserPolicyError) as e:
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
 
     async def describe(args: dict[str, Any]) -> str:
         item = item_for(args)

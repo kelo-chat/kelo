@@ -19,7 +19,7 @@ import httpx
 
 from ..i18n import N_, t
 from .cli_update import BUSY as UPDATE_BUSY
-from .types import ChatRequest, Done, Event, ListUnavailable, ProviderError, TextDelta, Thinking, ToolCall, Usage
+from .types import ChatRequest, Done, Event, ListUnavailable, ProviderError, Reasoning, TextDelta, Thinking, ToolCall, Usage
 
 _URL_ENV = {
     "claude-subscription-directsdk-experimental": "ASSISTANT_CLI_CLAUDE_URL",
@@ -146,15 +146,19 @@ def runner_token() -> str:
 
 def encode_event(ev: Event) -> dict[str, Any]:
     match ev:
+        case Reasoning():
+            return {"type": "thinking", "text": ev.text}   # an older reader of this wire ignores the field and sees the status
         case Thinking():
             return {"type": "thinking"}
         case TextDelta():
             return {"type": "text", "text": ev.text}
         case ToolCall():
-            return {"type": "tool_call", "id": ev.id, "name": ev.name, "arguments": ev.arguments}
+            call = {"type": "tool_call", "id": ev.id, "name": ev.name, "arguments": ev.arguments}
+            return {**call, "cut": True} if ev.cut else call   # an older reader ignores the field; a call that is not cut is sent as before
         case Usage():
             return {"type": "usage", "input_tokens": ev.input_tokens, "output_tokens": ev.output_tokens,
-                    "cache_read_tokens": ev.cache_read_tokens, "cache_write_tokens": ev.cache_write_tokens, "session": ev.session}
+                    "cache_read_tokens": ev.cache_read_tokens, "cache_write_tokens": ev.cache_write_tokens,
+                    "reasoning_tokens": ev.reasoning_tokens, "session": ev.session}
         case Done():
             return {"type": "done", "finish_reason": ev.finish_reason}
     raise TypeError(type(ev))
@@ -163,14 +167,15 @@ def encode_event(ev: Event) -> dict[str, Any]:
 def decode_event(d: dict[str, Any]) -> Event:
     match d.get("type"):
         case "thinking":
-            return Thinking()
+            return Reasoning(d["text"]) if isinstance(d.get("text"), str) and d["text"] else Thinking()
         case "text":
             return TextDelta(str(d["text"]))
         case "tool_call":
-            return ToolCall(str(d["id"]), str(d["name"]), str(d["arguments"]))
+            return ToolCall(str(d["id"]), str(d["name"]), str(d["arguments"]), d.get("cut") is True)
         case "usage":
             return Usage(int(d.get("input_tokens", 0)), int(d.get("output_tokens", 0)), int(d.get("cache_read_tokens", 0) or 0),
-                         int(d.get("cache_write_tokens", 0) or 0), session=str(d.get("session") or "")[:120])   # an older sidecar sends no cache fields
+                         int(d.get("cache_write_tokens", 0) or 0), reasoning_tokens=int(d.get("reasoning_tokens", 0) or 0),
+                         session=str(d.get("session") or "")[:120])   # an older sidecar sends no cache or reasoning fields
         case "done":
             return Done(d.get("finish_reason", "stop"))
         case "error":
@@ -212,7 +217,9 @@ async def stream(provider: str, req: ChatRequest, *, client: httpx.AsyncClient |
     if not url:
         raise ProviderError(f"{provider}: no sidecar URL configured")
     http = client or await _shared()
-    limit = httpx.Timeout(600.0, connect=5.0)
+    from .client import stall_seconds   # lazy: client.py imports this module
+    # the read timeout is the owner's no-answer rule (owner 2026-11-29 Q-C12): silence from the runner ends the call, not 600 s
+    limit = httpx.Timeout(stall_seconds(), connect=5.0)
     _open_streams[provider] = _open_streams.get(provider, 0) + 1
     try:
         async with http.stream("POST", f"{url}/run", headers=_auth(), json={"request": request_to_json(req)}, timeout=limit) as r:
@@ -220,9 +227,17 @@ async def stream(provider: str, req: ChatRequest, *, client: httpx.AsyncClient |
                 raise SidecarUnreachable(provider, "the server and the runner have different CLI_RUNNER_TOKEN values")
             if r.status_code != 200:
                 raise SidecarUnreachable(provider, f"HTTP {r.status_code}")
+            ended = arrived = False   # the runner's own `done`; text or a call came
             async for line in r.aiter_lines():
                 if line.startswith("data: "):
-                    yield decode_event(json.loads(line[6:]))
+                    ev = decode_event(json.loads(line[6:]))
+                    ended = ended or isinstance(ev, Done)
+                    arrived = arrived or isinstance(ev, (TextDelta, ToolCall))
+                    yield ev
+            if not ended:   # the body ended cleanly with no `done` (the runner was cut short): a failed request, or a cut reply
+                if not arrived:
+                    raise ProviderError(f"{provider}: the runner's reply ended before anything arrived")
+                yield Done("dropped")
     except httpx.ConnectError:
         raise SidecarUnreachable(provider, "not reachable") from None
     except httpx.HTTPError as e:

@@ -20,8 +20,9 @@ def test_full_width_letters_equal_their_ascii_form():
     assert query_terms(["ＡＢＣ"]) == ["abc"]
 
 
-def test_at_most_twenty_terms_are_kept():
-    assert len(query_terms([f"w{i}" for i in range(40)])) == 20
+def test_every_term_is_kept_no_word_is_dropped():
+    words = [f"w{i}" for i in range(40)]
+    assert query_terms(words) == words   # the search keeps every word the model gave
 
 
 def test_no_terms_match_everything_and_any_one_term_is_enough():

@@ -25,7 +25,6 @@
     <string name="follow_summary_lead_flight">出発前日に通知</string>
     <string name="follow_summary_lead_general">前日に通知</string>
     <string name="follow_summary_lead_hours">%1$d時間前に通知</string>
-    <string name="follow_summary_prep_checkin">チェックイン開始時に準備</string>
     <string name="follow_summary_prep_general">%1$sの準備</string>
     <string name="follow_summary_watch_changes">変更を確認</string>
     <string name="follow_summary_default">予定を見守る</string>

@@ -103,6 +103,7 @@ LABELS: dict[str, tuple[str, bool]] = {
     "follow_list": (N_("Checking what is coming up"), False),
     "follow_stop": (N_("Stopping what is watched"), False),
     "follow_remove": (N_("Removing what is watched from the list"), False),
+    "follow_confirm_change": (N_("Taking a change from a mail into what is watched"), False),
     "big_event_notice": (N_("Setting when to mention big events"), False),
     "offer_post": (N_("Offering something I can do next"), True),
     "calendar_events": (N_("Checking the calendars"), False),
@@ -197,6 +198,7 @@ LABELS: dict[str, tuple[str, bool]] = {
     "finish_first_chat": (N_("Working"), True),   # the reply itself carries on
     "quick_replies": (N_("Adding answer buttons"), True),
     "compare_options": (N_("Putting the options side by side"), True),
+    "show_trip": (N_("Setting out the trip"), True),
     "storage_cleanup_list": (N_("Checking what can be cleaned up"), False),
     "storage_cleanup": (N_("Cleaning up storage"), False),
 }
@@ -227,9 +229,12 @@ DONE: dict[str, str] = {
 DONE_ANY = N_("{label} · {n} times")
 
 # The title of an approval card, as a whole question in the user's language ("Sign in?" -> ko "로그인할까요?"), for every tool that asks.
-# Sent as "ask" with the approval (turn event and GET /api/approvals/pending); "" for a tool without one (the app then builds the
-# question from the label, as older servers expect).
+# Sent as "ask" with the approval (turn event and GET /api/approvals/pending). Never empty: a tool without an entry gets ASK_ANY. The
+# apps' own question built from the progress label ("<label> 허용할까요?") remains only for servers older than this.
+ASK_ANY = N_("Allow this step?")
 ASKS: dict[str, str] = {
+    "web_fetch": N_("Allow reading this web page?"),
+    "browser_open": N_("Allow opening this site?"),
     "add_service_key": N_("Send the saved key to new hosts?"),   # only when it would move a stored key (a new key needs no card)
     "android_tap": N_("Tap this in the app?"),
     "android_login": N_("Sign in?"),
@@ -338,7 +343,11 @@ MAIL_ASKS = {"read": N_("Mark these messages as read?"), "unread": N_("Mark thes
 
 
 def ask(name: str, args: dict[str, Any] | None = None) -> str:
-    """The approval card's question for this tool in the user's language, or "" (see ASKS)."""
+    """The approval card's question for this tool in the user's language: its ASKS entry, else ASK_ANY. Never empty."""
+    return _ask(name, args) or t(ASK_ANY)
+
+
+def _ask(name: str, args: dict[str, Any] | None = None) -> str:
     if name not in ASKS:
         return ""
     if name == "email_update" and str((args or {}).get("action") or "").strip().lower() in MAIL_ASKS:

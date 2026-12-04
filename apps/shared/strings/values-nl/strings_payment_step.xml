@@ -5,6 +5,7 @@
     <string name="pay_step_title_otp">Voer de eenmalige code in</string>
     <string name="pay_step_title_passkey">Bevestig met je passkey</string>
     <string name="pay_step_title_pin">Voer je betaalpincode in</string>
+    <string name="pay_steps_earlier">Eerdere betaalstappen die al zijn afgerond: %1$d</string>
     <string name="pay_step_copy">Code kopiëren</string>
     <string name="pay_step_tap_copy">Tik op de code om te kopiëren</string>
     <string name="pay_step_copied">Gekopieerd</string>

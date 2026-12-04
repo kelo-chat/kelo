@@ -169,3 +169,29 @@ def weather_dns_is_fake(monkeypatch):
     yield
     weather._ALT.clear()
     weather._NORMAL_DOWN_UNTIL.clear()
+
+
+@pytest.fixture(autouse=True)
+def no_app_left_registered():
+    """A test's app that never ran its lifespan (TestClient(app) without `with`, httpx.ASGITransport(app=...)) keeps its module-level
+    registrations: reach._listeners (server.py: reach.on_reached(push.reached), dropped only at shutdown) and humanize.pointer_listeners
+    (tools/live.py LiveHub, removed only in LiveHub.close). Each such app then stays alive for the whole run, and the gen-2 GC pauses
+    grow with the heap (up to 4.8 s; the 5 s client read timeout was hit). Found in the
+    test-process investigation of 2026-12-02. This removes only what this test added; what was there before the test stays."""
+    from assistant import reach
+    from assistant.tools import humanize
+    from fastapi.dependencies import models as fastapi_models
+
+    reach_before = list(reach._listeners)          # kept by reference, so the identity check below is exact
+    pointer_before = list(humanize.pointer_listeners)
+    yield
+    # Identity, not the length: a test that drops an older listener (the shutdown of an app does that) shifts the positions, so a
+    # length cut would keep this test's own listeners and remove an older one.
+    reach._listeners[:] = [fn for fn in reach._listeners if any(fn is old for old in reach_before)]
+    humanize.pointer_listeners[:] = [fn for fn in humanize.pointer_listeners if any(fn is old for old in pointer_before)]
+    # FastAPI's dependency-analysis lru_caches (fastapi/dependencies/models.py, maxsize 4096) are keyed by the route handlers of every
+    # app built so far, so the last ~4096 handlers of old apps stay alive. Clearing them is safe: they only cache the classification of a
+    # callable, and the next app recomputes it.
+    fastapi_models._is_gen_callable_cached.cache_clear()
+    fastapi_models._is_async_gen_callable_cached.cache_clear()
+    fastapi_models._is_coroutine_callable_cached.cache_clear()

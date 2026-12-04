@@ -49,6 +49,9 @@ URL_TOOLS = frozenset({"web_fetch", "browser_open"})         # a request to an a
 FOUND_READS = frozenset({"web_fetch", "browser_open"})   # reading or opening an address a search of the run listed, as listed, is no send
 SUBMIT_COMMITS = frozenset({"form", "personal", "apply"})   # a typing step (tools/commits.py) that puts something on a site
 OWNER_SOURCES = ("chat", "api")                              # turns whose request is the owner's own words (a group's is not)
+# runs the owner asked for, besides his own words: a task handed over from the work screen, an offer he tapped, and a run that goes on for
+# him (a watcher he set up, a job's report coming back: source "handoff"); a schedule he set up is "schedule:<id>"
+ASKED_SOURCES = ("background", "offer", "handoff")
 MAX_SHOWN = 3
 
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
@@ -87,6 +90,24 @@ def _site(domain: str) -> str:
 def _scheduled(turn: dict[str, Any]) -> bool:
     """A scheduled run, or a job one handed its work to (`delegate`: source "worker", parent_source "schedule:<id>")."""
     return any(str(turn.get(k) or "").startswith("schedule:") for k in ("source", "parent_source"))
+
+
+def asked_by_owner(turn: dict[str, Any]) -> bool:
+    """Provenance, from what code recorded when the run started: this run is one the owner asked for (his own words, a schedule or watcher
+    he set up, a task he handed over, an offer he tapped, a job any of those handed work to). A chat turn counts when it answers his own
+    message or a button he tapped (owner_tap); never one that answers a forward or a turn the server wrote, in the turn or in a job it
+    handed work to. Never a run Kelo started on its own (self_started, or a look-around or proactive run: any other source)."""
+    if turn.get("self_started"):
+        return False
+    source = str(turn.get("source") or "")
+    if source == "worker":   # a job: the run that handed it its work decides, by what was recorded of it when the job started
+        source = str(turn.get("parent_source") or "")
+        kelo, tap = turn.get("parent_kelo_words"), turn.get("parent_owner_tap")
+    else:
+        kelo, tap = turn.get("kelo_words"), turn.get("owner_tap")
+    if source in OWNER_SOURCES:
+        return not kelo or bool(tap)
+    return source in ASKED_SOURCES or source.startswith("schedule:")
 
 
 def named_targets(text: str, people: Iterable[Person] = ()) -> set[str]:
@@ -273,13 +294,19 @@ class OutsideReview:
     def __init__(self, rule: OutsideTextRule, owner: OwnerWords, *, seen: Callable[[], bool], turn: Callable[[], dict[str, Any] | None],
                  ordered_site: Callable[[], str] = lambda: "", derive: Callable[[list[str], str], Derived | None] | None = None,
                  given: Callable[[str], bool] | None = None, sources: Callable[[], set[str]] = lambda: set(),
-                 found: Callable[[str], bool] | None = None):
+                 found: Callable[[str], bool] | None = None, saved_reads: Callable[[], Iterable[str]] | None = None):
         """`derive(targets, text)`: what of a step comes from outside text (None: no outside text in the run); without it, outside text
         anywhere earlier in the run (`seen`) counts for every step (the turn latch)."""
         self.rule, self.owner, self.seen, self.turn, self.ordered_site, self.derive = rule, owner, seen, turn, ordered_site, derive
         self.given = given   # given(url): the whole address is a link in outside text this run read (data_trail.given_link)
         self.sources = sources   # the kinds of this run's outside text (data_trail_guard.outside_sources), for the card's words
         self.found = found   # found(url): the address is one a search of this run listed (data_trail.found_link)
+        # the sites the owner said "always" for (a recipient allow, a saved web-read rule), as "site:<host>": a host he named, for reads only
+        self.saved_reads = saved_reads
+
+    def owner_asked(self) -> bool:
+        """The running turn is a run the owner asked for (asked_by_owner)."""
+        return asked_by_owner(dict(self.turn() or {}))
 
     def names_site(self, host: str) -> bool:
         """The task's own site: the site of the order the owner started, or one the owner's own words name verbatim, or one the running
@@ -295,9 +322,10 @@ class OutsideReview:
         return bool(value) and value in " ".join(self.owner.text(turn).split()).casefold()
 
     def line(self, effect: Effect | None, tool: str = "", args: dict[str, Any] | None = None, *, commit: str = "", site: str = "",
-             strict: bool = False) -> str | None:
+             strict: bool = False, judged_clean: bool = False) -> str | None:
         """The card line for a step, or None. `commit` / `site`: a browser typing step's class and place. `strict`: the outside text of this
-        run was judged to steer the assistant: the step counts as derived from it and nothing the owner said names its target."""
+        run was judged to steer the assistant: the step counts as derived from it and nothing the owner said names its target.
+        `judged_clean`: every outside document of this run was judged and none steers the assistant (injection_watch.verdicts)."""
         if effect is None and tool in ("browser_type", "android_type") and commit in SUBMIT_COMMITS and site:   # typing into a form is a send
             effect = Effect("send", None, [f"app:{site.casefold()}" if tool == "android_type" else _site(site)], str((args or {}).get("text") or ""), tool)
         if effect is None and tool in URL_TOOLS and str((args or {}).get("url") or "").strip():   # a GET is a way to send data to its host
@@ -315,6 +343,11 @@ class OutsideReview:
                 # an address a search of this run listed, read as listed: nothing Kelo wrote rides in it. Reading it is never asked; opening
                 # it in the browser still asks in a scheduled run or a job it handed off (owner 2026-11-26, item 22) and in a self-started
                 # run (its step is skipped, never carded)
+                return None
+            if tool in FOUND_READS and judged_clean and not strict and asked_by_owner(turn):
+                # a job the owner asked for reads the sites it needs (owner 2026-12-03): the model judged every outside document of the run
+                # and none steers Kelo. What is done ON a page (a click, a typed value, a send) keeps its own rules; so do the privacy
+                # guard and the data trail, which the gate asks separately.
                 return None
             if strict:
                 return self.rule.needs_card(effect, True, set(), "", sources=self._sources())
@@ -334,6 +367,8 @@ class OutsideReview:
             ordered = self.ordered_site()
             if ordered:
                 named.add(_site(ordered))
+            if tool in URL_TOOLS and self.saved_reads is not None:   # "always" for a site, kept for reading it (never for a send)
+                named |= {x for x in self.saved_reads() if x}
             return self.rule.needs_card(effect, outside, named, self.owner.text(turn), sources=self._sources())
         except Exception:  # noqa: BLE001 - a broken lookup must not let a step through unchecked: ask
             return t(UNCHECKED_LINE)

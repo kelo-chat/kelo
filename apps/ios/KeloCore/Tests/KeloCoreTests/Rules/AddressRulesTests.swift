@@ -246,7 +246,9 @@ enum AddressSamples {
     @Test func smallTexts() {
         #expect(AddressRules.oneLine("서울특별시 강남구 테헤란로 152\n\n 10층 \n06236") == "서울특별시 강남구 테헤란로 152, 10층, 06236")
         #expect(AddressRules.startLabel("  ", fallback: "집") == "집")
-        #expect(AddressRules.startLabel(String(repeating: "a", count: 50), fallback: "집").count == AddressRules.maxLabel)
+        let long = String(repeating: "a", count: 50)        // a nickname is never cut: no count limit on the app or the server (round 5)
+        #expect(AddressRules.startLabel(long, fallback: "집") == long)
+        #expect(ShippingFormRules.body(address: [:], save: true, label: long, payment: nil).objectValue?["label"] == .string(long))
         #expect(ShippingFormRules.doneLine(label: "집", oneLine: "테헤란로 152") == "집 · 테헤란로 152")
         #expect(ShippingFormRules.doneLine(label: nil, oneLine: "테헤란로 152") == "테헤란로 152")
         #expect(ShippingFormRules.open(expiresAt: 100, now: 99) && !ShippingFormRules.open(expiresAt: 100, now: 100))

@@ -10,6 +10,7 @@ from typing import Any, Callable
 import pytest
 
 from assistant.compaction import Compactor
+from assistant.windows import Window
 from assistant.home import Home
 from assistant.memory_inbox import inbox_tools
 from assistant.owner_messages import OwnerMessages
@@ -151,7 +152,7 @@ async def page_flush(tmp_path, m):
     store, home, _, clock, _ = setup(tmp_path, brain(), memory=CLEAN)
     fake = Fake(summaries=["summary"])
     say(store, clock.t - 600, "user", f"Job report: the page says the owner moved to {m}", author="")
-    await Compactor(store, fake)._flush("p", "m", [{"id": 1, "role": "user", "content": m, "created_at": clock.t - 600}])
+    await Compactor(store, fake)._flush("p", "m", Window(128_000, None, "override"), [{"id": 1, "role": "user", "content": m, "created_at": clock.t - 600}])
     return home, store
 
 

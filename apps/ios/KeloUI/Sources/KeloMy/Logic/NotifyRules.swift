@@ -92,6 +92,9 @@ public enum NotifyRules {
         case NoteTypes.serverUpdate: return .serverUpdate
         case NoteTypes.keyguardLocked: return .unlock   // Kelo is locked: unlock it with this phone
         case NoteTypes.storage: return .storage   // 마이 → Kelo 서버 자원 (its 정리하기 action: the cleanup screen)
+        // a chat reply that ended while nobody followed it opens the chat (an older server names no source: the Work page)
+        case NoteTypes.taskDone, NoteTypes.taskFailed:
+            return n.taskSource == "chat" ? .chat : (n.taskId.map { .work(.task($0)) } ?? .chat)
         default: return n.taskId.map { .work(.task($0)) } ?? .chat
         }
     }
@@ -109,29 +112,13 @@ public enum NotifyRules {
         NoteTypes.all.contains(n.type) ? nil : (n.title.isEmpty ? hint : n.title)
     }
 
-    /// The cursor after a check: never backwards.
-    public static func nextCursor(_ lastPosted: Int64, serverLast: Int64, items: [ServerNotification]) -> Int64 {
-        max(lastPosted, serverLast, items.map(\.id).max() ?? 0)
-    }
+    /// The text a phone notification shows for a server notification: its body, or its title when it has none. Kept whole and as
+    /// written (Markdown marks included), the same as Android and desktop.
+    public static func bodyText(title: String, body: String) -> String { body.isEmpty ? title : body }
 
-    /// The first line of an answer, Markdown marks off, at most `max` characters.
-    public static func firstLine(_ answer: String, max: Int = 120) -> String {
-        var inCode = false
-        var line = ""
-        for raw in answer.components(separatedBy: .newlines) {
-            let t = raw.trimmingCharacters(in: .whitespaces)
-            if t.hasPrefix("```") { inCode.toggle(); continue }
-            if inCode || t.isEmpty || t.range(of: #"^[-*_=|:\s]+$"#, options: .regularExpression) != nil { continue }
-            line = t
-            break
-        }
-        var plain = line
-        for (p, r) in [(#"^#{1,6}\s+"#, ""), (#"^([-*+]|\d+[.)])\s+"#, ""), (#"^>\s*"#, ""), (#"\[([^\]]*)\]\([^)]*\)"#, "$1"), (#"[*_`~]+"#, "")] {
-            plain = plain.replacingOccurrences(of: p, with: r, options: .regularExpression)
-        }
-        plain = plain.trimmingCharacters(in: .whitespaces)
-        if plain.count <= max { return plain }
-        return String(plain.prefix(max - 1)).trimmingCharacters(in: .whitespaces) + "…"
+    /// The cursor after a check: never backwards, and always the last id actually received (never the server's lastId).
+    public static func nextCursor(_ lastPosted: Int64, items: [ServerNotification]) -> Int64 {
+        max(lastPosted, items.map(\.id).max() ?? 0)
     }
 
     /// The id of the waiting item a notification is about (the server's approval id), or nil when it only tells something. The same
@@ -161,11 +148,37 @@ public enum NotifyRules {
         }
     }
 
+    /// Chunks shown waiting item ids into 200-id pages for GET /api/notifications/settled.
+    public static func settledChunks(_ ids: [String]) -> [[String]] {
+        var seen = Set<String>()
+        let unique = ids.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty && seen.insert($0).inserted }
+        // OPEN: no source yet (page of 200 ids)
+        return stride(from: 0, to: unique.count, by: 200).map { Array(unique[$0..<min($0 + 200, unique.count)]) }
+    }
+
     /// The notification's own id: a waiting item's own id (see [itemId]); else per kind, so one task never shows twice and a newer
     /// one replaces the older.
     public static func identifier(_ n: ServerNotification) -> String {
         if let item = itemId(n) { return item }
         if let t = n.taskId { return "task:\(t)" }
         return "note:\(n.id)"
+    }
+}
+
+public enum NotePolling {
+    public static let pageSize = 50   // OPEN: no source yet (page size)
+
+    /// Pages GET /api/notifications?after=...&limit=50&order=asc (oldest first, so no note between two pages is skipped) until caught
+    /// up (< pageSize items); returns the last id received. A failed page returns the cursor of the pages before it.
+    public static func fetchAll(api: KeloApi, lastPosted: Int64, onPage: ([ServerNotification]) async -> Void) async -> Int64 {
+        var cursor = lastPosted
+        while true {
+            guard let page = try? await api.notifications(after: cursor > 0 ? cursor : nil, limit: pageSize, oldestFirst: true) else { return cursor }
+            await onPage(page.items)
+            let next = NotifyRules.nextCursor(cursor, items: page.items)
+            let more = page.items.count >= pageSize && next > cursor
+            cursor = next
+            if !more { return cursor }
+        }
     }
 }

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from datetime import datetime
 
 from assistant.goals import GOAL_MARK, KICKOFF, RESUME, GoalBook, GoalError
 from assistant.home import Home
@@ -154,27 +155,13 @@ def test_answers_that_ask_for_typing_open_no_box_of_their_own():
     assert q == {"question": "When", "options": ["Today", "Tomorrow"]}                # a hint goes only with a text question
 
 
-def test_quick_replies_says_whole_sentence():
+def test_quick_replies_send_exactly_their_label():
+    """A tap sends the label the button shows: a model-written `says` is never kept (p-tapped-not-owner)."""
     _, b = book()
-    # options ["A", "B"], says ["Go with A, the cheaper one", "B please"] → item["says"] == the same two
     qs = b.clean_questions([{"question": "Q", "options": ["A", "B"], "says": ["Go with A, the cheaper one", "B please"]}])
-    assert qs[0]["says"] == ["Go with A, the cheaper one", "B please"]
-
-    # says shorter than options → the missing ones are ""
-    qs = b.clean_questions([{"question": "Q", "options": ["A", "B"], "says": ["Go with A, the cheaper one"]}])
-    assert qs[0]["says"] == ["Go with A, the cheaper one", ""]
-
-    # a duplicate option ["A", "A", "B"] with says ["x", "y", "z"] → options ["A", "B"], says ["x", "z"]
-    qs = b.clean_questions([{"question": "Q", "options": ["A", "A", "B"], "says": ["x", "y", "z"]}])
+    assert "says" not in qs[0] and qs[0]["options"] == ["A", "B"]
+    qs = b.clean_questions([{"question": "Q", "options": ["A\u202e", "A", "B\u200b"]}])   # invisible characters are removed, duplicates fold
     assert qs[0]["options"] == ["A", "B"]
-    assert qs[0]["says"] == ["x", "z"]
-
-    # a say equal to its label is dropped (""), and when no option has a sentence, there is no "says" key at all
-    qs = b.clean_questions([{"question": "Q", "options": ["A", "B"], "says": ["A", "B"]}])
-    assert "says" not in qs[0]
-    qs = b.clean_questions([{"question": "Q", "options": ["A", "B"], "says": ["Go with A, the cheaper one", "B"]}])
-    assert qs[0]["says"] == ["Go with A, the cheaper one", ""]
-
 
 
 def test_a_goal_shows_working_while_something_runs_for_it_and_waiting_only_after():
@@ -457,7 +444,7 @@ async def test_a_schedule_check_asks_once_with_buttons_when_something_is_missing
     fn = schedule_check_model("ask")
     app = create_app(settings(db_path=str(tmp_path / "a.db")), tools=[], stream_fn=fn, with_goal_tools=True, with_schedule_check=True)
     async with Running(app) as srv, httpx.AsyncClient(base_url=srv.url, headers=AUTH) as c:
-        await c.post("/api/schedules", json={"name": "Mail", "prompt": "Sort my mail", "run_at": "2030-01-02T08:00"})
+        await c.post("/api/schedules", json={"name": "Mail", "prompt": "Sort my mail", "run_at": f"{datetime.now().year + 3}-01-02T08:00"})
 
         async def asked():
             ms = (await c.get("/api/messages")).json()
@@ -478,10 +465,17 @@ def test_the_repeat_guard_keeps_one_copy_of_text_said_again_after_a_tool():
     g = RepeatGuard()
     out = []
     for ev in [{"type": "text", "text": INTRO[:40]}, {"type": "text", "text": INTRO[40:]}, {"type": "tool_started", "name": "quick_replies"},
-               {"type": "tool_result"}, {"type": "text", "text": "\n" + INTRO[:30]}, {"type": "text", "text": INTRO[30:].replace("\n", " ")},
+               {"type": "tool_result"}, {"type": "text", "text": "\n" + INTRO[:30]}, {"type": "text", "text": INTRO[30:] + "\n"},
                {"type": "done"}]:
         out += g.feed(ev)
     assert "".join(e.get("text", "") for e in out) == INTRO and out[-1]["type"] == "done"
+    folded = INTRO[30:].replace("\n", " ")                        # the list written again on one line: another text, shown (C)
+    g, out = RepeatGuard(), []
+    for ev in [{"type": "text", "text": INTRO}, {"type": "tool_started", "name": "quick_replies"}, {"type": "tool_result"},
+               {"type": "text", "text": "\n" + INTRO[:30]}, {"type": "text", "text": folded}, {"type": "done"}]:
+        out += g.feed(ev)
+    assert "".join(e.get("text", "") for e in out) == INTRO + "\n" + INTRO[:30] + folded
+    assert collapse_repeat(INTRO + "\n\n" + INTRO[:30] + folded) == INTRO + "\n\n" + INTRO[:30] + folded
     g = RepeatGuard()                                              # a different answer after the tool goes through whole
     out = []
     for ev in [{"type": "text", "text": "Looking."}, {"type": "tool_started"}, {"type": "text", "text": "Look"}, {"type": "text", "text": "s fine."},
@@ -490,17 +484,17 @@ def test_the_repeat_guard_keeps_one_copy_of_text_said_again_after_a_tool():
     assert "".join(e.get("text", "") for e in out) == "Looking.Looks fine."
     assert collapse_repeat(INTRO + "\n\n" + INTRO) == INTRO
     reworded = INTRO.replace("어느 정도인가요", "어느 정도예요").replace("여쭤볼게요", "물어볼게요")   # said again in slightly other words
-    assert collapse_repeat(INTRO + "\n\n" + reworded) == INTRO
+    assert collapse_repeat(INTRO + "\n\n" + reworded) == INTRO + "\n\n" + reworded   # not the same words: kept (A1, 2026-12-02)
     g, out = RepeatGuard(), []
     for ev in [{"type": "text", "text": INTRO}, {"type": "tool_started"}, *[{"type": "text", "text": reworded[i:i + 12]} for i in range(0, len(reworded), 12)],
                {"type": "done"}]:
         out += g.feed(ev)
-    assert "".join(e.get("text", "") for e in out) == INTRO
+    assert "".join(e.get("text", "") for e in out) == INTRO + reworded
     g, out = RepeatGuard(), []                                     # a short answer that only starts alike is not lost
     for ev in [{"type": "text", "text": "Done with the first part."}, {"type": "tool_started"}, {"type": "text", "text": "Done."}, {"type": "done"}]:
         out += g.feed(ev)
     assert "".join(e.get("text", "") for e in out) == "Done with the first part.Done."
-    assert collapse_repeat(INTRO) == INTRO and collapse_repeat("ok ok") == "ok ok"
+    assert collapse_repeat(INTRO) == INTRO and collapse_repeat("ok ok") == "ok" and collapse_repeat("ok okay") == "ok okay"
 
 
 async def test_a_kickoff_that_repeats_its_message_after_the_buttons_is_stored_once(tmp_path):

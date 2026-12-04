@@ -4,9 +4,10 @@ limit) is covered end to end in test_memory_pass.py, step by step in test_memory
 ever leaves the process."""
 
 import httpx
+from types import SimpleNamespace
 
-from assistant.memory_upkeep import (CAPS, MemoryUpkeep, budget_from_env, fit_budget, in_layout, line_changes, migrate_layout, scrub)
-from assistant.home import Home
+from assistant.memory_upkeep import (MemoryUpkeep, budget_from_env, fit_budget, in_layout, line_changes, migrate_layout, scrub)
+from assistant.home import INJECT_CAPS, Home
 from assistant.server import Settings, create_app
 from assistant.store import Store
 
@@ -20,8 +21,8 @@ def test_finished_logs_go_first_and_durable_facts_stay_when_the_budget_bites():
     out = fit_budget(text, 1_000)
     assert len(out) <= 1_000 and "Shoe size 255 mm" in out and "office front desk" in out and "Renew the passport" in out
     assert out.count("Finished job") < 20 and "Finished job 19" in out                  # the oldest finished items went first
-    assert all(len(line) <= 170 for line in out.splitlines() if "Finished job" in line)
-    assert CAPS == {"user.md": 1_500, "AGENTS.md": 1_500} and in_layout(out)
+    assert all(line in text for line in out.splitlines() if "Finished job" in line)   # R7: the per-line cut is gone; kept lines are whole
+    assert INJECT_CAPS == {"user.md": 3_000, "assistant.md": 3_000, "AGENTS.md": 3_000} and in_layout(out)
     assert budget_from_env({"ASSISTANT_MEMORY_BUDGET": "5000"}) == 5000 and budget_from_env({}) == 20000
     assert budget_from_env({"ASSISTANT_MEMORY_BUDGET": "12"}) == 800 and budget_from_env({"ASSISTANT_MEMORY_BUDGET": "a lot"}) == 20000
 
@@ -151,3 +152,13 @@ def test_memory_md_size_counts_bytes_and_other_files_characters(tmp_path):
     assert pin(home, "user.md", "2026-11-16", 1500).over_budget is False
     home.write("user.md", "a" * 1600, by="system")
     assert pin(home, "user.md", "2026-11-16", 1500).over_budget is True
+
+
+def test_the_pass_log_append_keeps_a_300000_byte_log_whole(tmp_path):
+    home = Home(tmp_path / "home")
+    old = "- an old line that stays\n" * 12_000                 # 300,000 bytes: past the agent's read cut
+    home.write("memory/log/2026-11-16.md", old, by="system")
+    upkeep = MemoryUpkeep(Store(), home, None, None, lambda: None)
+    upkeep._log_append(SimpleNamespace(log_path="memory/log/2026-11-16.md"))("## Verified extraction runZ 10:00\n- claim:x")
+    saved = home.read("memory/log/2026-11-16.md", whole=True)
+    assert saved.startswith(old) and saved.endswith("- claim:x\n") and "[truncated" not in saved

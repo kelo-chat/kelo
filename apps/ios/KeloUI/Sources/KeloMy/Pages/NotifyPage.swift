@@ -286,13 +286,11 @@ struct NotifyPage: View {
             }
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(c.line, lineWidth: 1))
         }
-        if items.count < NotifySettingsRules.maxItems {
-            KeloTextField(L(R.string.heads_list_hint), text: $draft, maxLength: NotifySettingsRules.maxItem)
-            SecondaryButton(L(R.string.heads_list_add), enabled: !draft.trimmingCharacters(in: .whitespaces).isEmpty) {
-                let next = NotifySettingsRules.added(items, draft)
-                if next != items { model.putChecklist(next) }
-                draft = ""
-            }
+        KeloTextField(L(R.string.heads_list_hint), text: $draft)
+        SecondaryButton(L(R.string.heads_list_add), enabled: !draft.trimmingCharacters(in: .whitespaces).isEmpty) {
+            let next = NotifySettingsRules.added(items, draft)
+            if next != items { model.putChecklist(next) }
+            draft = ""
         }
     }
 

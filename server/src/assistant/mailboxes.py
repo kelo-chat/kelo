@@ -182,12 +182,13 @@ class Mailboxes:
         b, name = self._pick(account)
         return await b.list(name, folder, query, limit, unread, skip_bulk=skip_bulk)
 
-    async def look(self, account: str = "", folder: str = "INBOX", query: str = "", limit: int = 10, unread: bool = False) -> dict[str, Any]:
+    async def look(self, account: str = "", folder: str = "INBOX", query: str = "", limit: int = 10, unread: bool = False,
+                   offset: int = 0) -> dict[str, Any]:
         """list() and where it looked: {"rows", "account", "address", "folder", "total"} ("total": the folder's message count when the
         backend says it, else None). email_list names these when nothing matched."""
         b, name = self._pick(account)
         if hasattr(b, "look"):
-            got = await b.look(name, folder, query, limit, unread)
+            got = await b.look(name, folder, query, limit, unread, **({"offset": offset} if offset else {}))
         else:   # a backend without look() (a test double): the rows, and no count
             got = {"rows": await b.list(name, folder, query, limit, unread), "folder": folder or "INBOX", "total": None}
         mine = next((a for a in self.accounts() if a["name"] == got.get("account", name)), {})
@@ -216,10 +217,24 @@ class Mailboxes:
         b, name = self._pick(account)
         return await b.update(name, action, sel, to, approved)
 
-    async def send(self, account: str, to: list[str], subject: str, body: str, cc: list[str] | None = None, reply_to_uid: str = "",
-                   folder: str = "INBOX", reply_to: str = "", bcc: list[str] | None = None, html: str = "") -> str:
+    async def file_limit(self, account: str) -> int | None:
+        """The most ONE file may be for this mailbox (its provider's own documented number), or None when it gives none."""
         b, name = self._pick(account)
-        return await b.send(name, to, subject, body, cc, reply_to_uid, folder, reply_to, bcc=bcc, html=html)
+        got = getattr(b, "file_limit", None)
+        return await got(name) if got is not None else None
+
+    async def attachment_limit(self, account: str) -> int | None:
+        """The most one message may hold for this mailbox, in bytes (its provider's own number), or None when it gives none."""
+        b, name = self._pick(account)
+        got = getattr(b, "attachment_limit", None)
+        return await got(name) if got is not None else None
+
+    async def send(self, account: str, to: list[str], subject: str, body: str, cc: list[str] | None = None, reply_to_uid: str = "",
+                   folder: str = "INBOX", reply_to: str = "", bcc: list[str] | None = None, html: str = "",
+                   attachments: list[Any] | None = None) -> str:
+        b, name = self._pick(account)
+        extra = {"attachments": attachments} if attachments else {}
+        return await b.send(name, to, subject, body, cc, reply_to_uid, folder, reply_to, bcc=bcc, html=html, **extra)
 
     async def recent(self, minutes: float = 15, limit: int = 12, tool: str = "find_login_code") -> list[dict[str, Any]]:
         """The last minutes of mail from every connected mailbox, newest first (sign-in codes)."""

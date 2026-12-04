@@ -11,6 +11,7 @@ from ..nest_drafts import NEST_SHARE_MARK
 from ..nest_routes import nest_routes
 from ..server import TalkIn
 from .context import AppContext
+from ..activity import owner_title
 
 
 def router(ctx: AppContext) -> APIRouter:
@@ -29,7 +30,7 @@ def router(ctx: AppContext) -> APIRouter:
     async def nest_agent(shown: str, note: str, request: Request) -> str:
         """A button in a package's screen asked Kelo for something: a normal chat reply. The chat shows what was tapped; the package's
         words go to Kelo only as fenced third-party text (nest.py), so its rules and approvals apply as for any message."""
-        provider, model, ctx, observe, started = await prepare_talk(TalkIn(text=shown[:200]), request)
+        provider, model, ctx, observe, started = await prepare_talk(TalkIn(text=shown[:200]), request, taps=False, tapped_by=True)
         ctx.tail[-1]["content"] = f"{ctx.tail[-1]['content']}\n\n{note}"
         return started(start_turn(provider, model, ctx.tail, observe, context=ctx)).id
 
@@ -59,7 +60,7 @@ def router(ctx: AppContext) -> APIRouter:
                 f"and whether it should be public (suggest public), with quick replies. "
                 f"When they confirm, call nest_share_github. When it worked, give them the repository link and say anyone can "
                 f"install it by pasting that link in My -> Nest -> Install from link in their Kelo app.")
-        provider, model, talk_ctx, observe, started = await prepare_talk(TalkIn(text=text), request)
+        provider, model, talk_ctx, observe, started = await prepare_talk(TalkIn(text=text), request, taps=False, hidden=True)
         return started(start_turn(provider, model, talk_ctx.tail, observe, context=talk_ctx)).id
 
     nest.start_share_turn = nest_share_turn
@@ -67,7 +68,7 @@ def router(ctx: AppContext) -> APIRouter:
     nest.feeds = {
         "calendar.upcoming": lambda n: [{"title": e["title"], "start": nest_when(e["start"]), "where": e.get("where") or ""}
                                         for e in phone_cals.upcoming(48)][:n],
-        "tasks.recent": lambda n: [{"title": r["title"], "status": r["status"], "started": nest_when(r["started_at"]), "result": r.get("result") or ""}
+        "tasks.recent": lambda n: [{"title": owner_title(r), "status": r["status"], "started": nest_when(r["started_at"]), "result": r.get("result") or ""}
                                    for r in activity.tasks(limit=n)],
         "files.recent": lambda n: [{"name": f["name"], "kind": f["kind"], "bytes": f["bytes"], "created": nest_when(f["created"])}
                                    for f in (deliverables.list() if deliverables else [])][:n],

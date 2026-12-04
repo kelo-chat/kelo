@@ -123,7 +123,7 @@ private fun FoldedToolChip(t: ChatItem.Tool) {
 }
 
 @Composable
-fun StatusLine(p: Phase) {
+fun StatusLine(p: Phase, reconnecting: Boolean = false) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(p.since) {
         while (true) {
@@ -142,6 +142,8 @@ fun StatusLine(p: Phase) {
         },
     )
     val text = when {
+        // the line is down while the app is on screen: the answer is still made on the server (the same words as before, never a row)
+        reconnecting -> string(Res.string.chat_notice_reconnecting)
         p.label.isNullOrEmpty() -> string(Res.string.chat_status, phase)
         // a tool's own words already say what is going on ("사이트 여는 중")
         p.kind == PhaseKind.TOOL -> string(Res.string.chat_status, p.label!!)
@@ -157,7 +159,8 @@ fun StatusLine(p: Phase) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Dots()
-        Text(text, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        // the connection line is a sentence that wraps on two lines, as on iPhone; the other lines stay on one
+        Text(text, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = if (reconnecting) 2 else 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
         Text(string(Res.string.chat_seconds, seconds), style = MaterialTheme.typography.bodySmall, color = c.muted)
     }
 }

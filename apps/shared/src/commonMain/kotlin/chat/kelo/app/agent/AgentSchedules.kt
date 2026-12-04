@@ -16,6 +16,9 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
+/** The run history asks this many runs at a time (the same count as before paging). */
+const val RUN_PAGE = 20 // OPEN: page size, no provable source (listed for the guard)
+
 /** Schedules: the list, saving and changing one, the archive (restore, delete for good with an undo window) and the grants. */
 class AgentSchedules(private val host: AgentHost) {
     private val _schedules = MutableStateFlow(Loadable<ScheduleList>())
@@ -96,7 +99,9 @@ class AgentSchedules(private val host: AgentHost) {
         }
     }
 
-    suspend fun scheduleRuns(id: Long): List<ScheduleRun> = host.api().get<ScheduleRuns>("/api/schedules/$id/runs?limit=20").items
+    /** The newest [limit] runs; the history page asks one page more each time "more" is tapped ([ListPaging.nextLimit]). */
+    suspend fun scheduleRuns(id: Long, limit: Int = RUN_PAGE): List<ScheduleRun> =
+        host.api().get<ScheduleRuns>("/api/schedules/$id/runs?limit=$limit").items
 
     /** What a schedule may do without asking (allowed once at setup), and taking one back. */
     suspend fun scheduleGrants(id: Long): List<ScheduleGrant> = ScheduleGrantCalls.list(host.api(), id)

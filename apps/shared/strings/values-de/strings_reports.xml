@@ -10,6 +10,9 @@
     <string name="report_reason_privacy">Gibt persönliche Daten preis</string>
     <string name="report_reason_other">Etwas anderes</string>
     <string name="report_comment_hint">Noch etwas hinzuzufügen? (optional)</string>
+    <string name="report_reply_cut">Mit der Meldung werden nur die ersten %1$d Zeichen der Antwort gesendet.</string>
+    <string name="report_asked_cut">Mit der Meldung werden nur die ersten %1$d Zeichen deiner Frage gesendet.</string>
+    <string name="report_comment_cut">Mit der Meldung werden nur die ersten %1$d Zeichen des Kommentars gesendet.</string>
     <string name="report_include_asked">Auch meine Nachricht direkt davor senden</string>
     <string name="report_sent_title">Was an den Kelo-Entwickler geht</string>
     <string name="report_sent_reply">Die Antwort, die du meldest</string>

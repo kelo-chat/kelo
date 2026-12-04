@@ -23,6 +23,13 @@ object TokenText {
     /** Whether [text] is a single token (no spaces): such text gets one line with an ellipsis, never a wrap. */
     fun isToken(text: String): Boolean = text.isNotEmpty() && text.none { it.isWhitespace() }
 
-    /** about what a row's text fits on a phone in one line */
+    /** The length of the longest run of non-space characters in [text]. */
+    fun longestToken(text: String): Int = text.split(Regex("\\s+")).maxOfOrNull { it.length } ?: 0
+
+    /**
+     * about what a row's text fits on a phone in one line. A layout threshold only (bookkeeping: nothing is cut, a value with a longer
+     * token is drawn as a block in the card itself). On a card the owner approves nothing is ever shortened with an ellipsis: what he
+     * approves is what he reads (owner 2026-11-29, silent-caps plan A1).
+     */
     const val ROW_MAX = 32
 }

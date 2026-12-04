@@ -1,6 +1,6 @@
 {
  "release": "ios-0.10.8",
- "recorded_from": "iPhone API client (KeloCore, KeloUI) at the release commit 0c1f686c (tag ios-1.0.6): iPhone 1.0.6, release 0.10.8, build 26112502; sends X-Kelo-App-Channel appstore. Starts from ios-0.10.7.json: no route or read field changed since bf1d2ff2; per-item routes, writes and approval-key registration are left out.",
+ "recorded_from": "iPhone API client (KeloCore, KeloUI) at the release commit 0c1f686c (tag ios-1.0.6): iPhone 1.0.6, release 0.10.8, build 26112502; sends X-Kelo-App-Channel appstore. Starts from ios-0.10.7.json: no route or read field changed since bf1d2ff2; per-item routes, writes and approval-key registration are left out. PUT /api/phone-calendar added by p-phone-calendar-own-flag, body from PhoneCalendarRules.kt / PhoneDataRules.swift at the release, no own key.",
  "headers": {
   "X-Kelo-App": "ios/0.10.8+26112502",
   "X-Kelo-App-Channel": "appstore"
@@ -453,6 +453,54 @@
   {
    "method": "GET",
    "path": "/api/home-trash"
+  },
+  {
+   "method": "PUT",
+   "path": "/api/phone-calendar",
+   "body": {
+    "device_name": "Test phone",
+    "timezone": "Asia/Seoul",
+    "window_start": 1795478400.0,
+    "window_end": 1801440000.0,
+    "can_write": false,
+    "events": [
+     {
+      "id": 4711,
+      "title": "KE123 Seoul-Tokyo",
+      "all_day": false,
+      "start": 1796083200.0,
+      "end": 1796090400.0,
+      "location": "Gimpo",
+      "calendar": "Personal",
+      "attendees": 0,
+      "notes": "check in online",
+      "account": "iCloud",
+      "account_type": "caldav"
+     },
+     {
+      "id": 4712,
+      "title": "Family trip",
+      "all_day": true,
+      "day": "2026-12-05",
+      "last_day": "2026-12-06",
+      "start": 1796425200.0,
+      "end": 1796598000.0,
+      "location": "Jeju",
+      "calendar": "Family",
+      "attendees": 2,
+      "account": "iCloud",
+      "account_type": "caldav"
+     }
+    ]
+   },
+   "expect": [
+    200
+   ],
+   "fields": [
+    "ok",
+    "count",
+    "uploaded_at"
+   ]
   }
  ]
 }

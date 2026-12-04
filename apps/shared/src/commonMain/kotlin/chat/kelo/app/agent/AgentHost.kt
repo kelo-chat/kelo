@@ -42,11 +42,14 @@ class AgentHost(val scope: CoroutineScope, private val sessions: Sessions, val p
 
     fun <T> refresh(flow: MutableStateFlow<Loadable<T>>, block: suspend () -> T): kotlinx.coroutines.Job? {
         if (flow.value.loading) return null
+        val before = flow.value.data
         flow.update { it.copy(loading = true) }
         return scope.launch {
             try {
                 val v = block()
-                flow.update { Loadable(v) }
+                // the list was changed here while the answer was on its way (a row removed, a switch turned): the answer is older than
+                // that change, so it must not cover it; the change's own call asks again
+                flow.update { if (it.data != before) it.copy(loading = false) else Loadable(v) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

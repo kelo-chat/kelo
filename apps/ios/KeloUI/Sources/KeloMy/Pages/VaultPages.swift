@@ -391,11 +391,11 @@ struct SecureEntryForm: View {
         VStack(alignment: .leading, spacing: 10) {
             if login {
                 FieldLabel(L(R.string.vault_username))
-                KeloTextField(L(R.string.vault_username), text: $user, keyboard: .email, maxLength: 200)
+                KeloTextField(L(R.string.vault_username), text: $user, keyboard: .email)
                     .modifier(ContentType(kind: .username))
             }
             FieldLabel(login ? L(R.string.vault_password) : L(R.string.vault_key))
-            KeloTextField(login ? L(R.string.vault_password) : L(R.string.vault_key), text: $pass, secure: true, keyboard: .ascii, maxLength: 512)
+            KeloTextField(login ? L(R.string.vault_password) : L(R.string.vault_key), text: $pass, secure: true, keyboard: .ascii)
                 .modifier(ContentType(kind: login ? .password : .none))
             if login {
                 FieldLabel(L(R.string.vault_mode))
@@ -452,7 +452,7 @@ struct AddLoginPage: View {
                 FieldLabel(L(R.string.vault_login_site))
                 KeloTextField(L(R.string.vault_login_site_placeholder), text: $site, keyboard: .url)
                 FieldLabel(L(R.string.vault_login_name))
-                KeloTextField(L(R.string.vault_login_name_placeholder), text: $label, maxLength: 80)
+                KeloTextField(L(R.string.vault_login_name_placeholder), text: $label)
                 MutedText(L(R.string.vault_login_site_help), small: true)
                 if !vault.message.isEmpty { ErrorText(vault.message, small: true) }
                 PrimaryButton(L(R.string.onboarding_next), enabled: !site.trimmingCharacters(in: .whitespaces).isEmpty) { add() }
@@ -493,7 +493,7 @@ struct AiKeyPage: View {
             }
             MyCard {
                 FieldLabel(L(R.string.model_key_replace))
-                KeloTextField(L(R.string.model_key_paste), text: $key, secure: true, keyboard: .ascii, maxLength: 512)
+                KeloTextField(L(R.string.model_key_paste), text: $key, secure: true, keyboard: .ascii)
                 PrimaryButton(L(R.string.save), enabled: KeyRules.keyReady(key)) { vault.saveAiKey(name, key: key) }
                 if vault.aiSaved { MutedText(L(R.string.operator_saved), small: true) }
                 else if !vault.message.isEmpty { MutedText(vault.message, small: true) }
@@ -537,6 +537,9 @@ struct VaultLogPage: View {
                         Spacer(minLength: 0)
                     }
                     .padding(.vertical, 8)
+                }
+                if vault.logMore != nil {
+                    SecondaryButton(L(R.string.goal_log_more), fill: true) { vault.loadMoreLog() }
                 }
             } else {
                 SkeletonRows(rows: 4)

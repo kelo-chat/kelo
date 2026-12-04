@@ -30,12 +30,6 @@ object AttachmentReader {
         return name to size
     }
 
-    /**
-     * The most a photo may be while the phone reads it whole (a PNG that already fits goes up as it is; the scaled JPEG is made in memory).
-     * This is the phone's own memory limit, not the server's: the server's photo limit (15 MB) comes from the upload limits.
-     */
-    const val PHOTO_MEMORY_MAX = 32_000_000L
-
     /** A file as it is, read only while it goes up (any size: the upload plan decides, with the server's limits). */
     fun document(resolver: ContentResolver, uri: Uri): Prepared {
         val (display, size) = displayName(resolver, uri)
@@ -60,7 +54,12 @@ object AttachmentReader {
         } ?: throw AttachmentUnreadable()
 
     /** A photo: upright, at most [ImageScale.MAX_EDGE] on the long edge, as JPEG (a PNG that already fits goes as it is). */
-    fun photo(resolver: ContentResolver, uri: Uri, max: Long = PHOTO_MEMORY_MAX, now: Long = System.currentTimeMillis()): Prepared {
+    /**
+     * A photo as the upload takes it: [max] is the most it may be (the server's photo limit for a chat photo, the 2 MB avatar limit for
+     * the agent's picture). A picture is never refused for its size before it is read: a PNG too big to keep goes re-encoded, a JPEG that
+     * is still over [max] is halved in size until it fits (round 4; the reason shown is "too large" with the limit, never "unreadable").
+     */
+    fun photo(resolver: ContentResolver, uri: Uri, max: Long = ImageScale.SERVER_PHOTO_MAX, now: Long = System.currentTimeMillis()): Prepared {
         val (display, _) = displayName(resolver, uri)
         val mime = resolver.getType(uri)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -72,11 +71,13 @@ object AttachmentReader {
         val rotation = runCatching { resolver.openInputStream(uri)?.use { rotationOf(ExifInterface(it)) } }.getOrNull() ?: 0
 
         if (rotation == 0 && ImageScale.keepOriginal(w, h, mime)) {
-            val bytes = readAll(resolver, uri, max)
-            val thumb = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply {
-                inSampleSize = ImageScale.sampleSize(w, h, ImageScale.THUMB_PX)
-            })
-            return Prepared(display ?: "image-$now.png", bytes, "image/png", thumb?.let(::thumbOf))
+            // a PNG over [max] is not kept: it falls through to the re-encoded JPEG below
+            runCatching { readAll(resolver, uri, max) }.getOrNull()?.let { bytes ->
+                val thumb = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply {
+                    inSampleSize = ImageScale.sampleSize(w, h, ImageScale.THUMB_PX)
+                })
+                return Prepared(display ?: "image-$now.png", bytes, "image/png", thumb?.let(::thumbOf))
+            }
         }
 
         val decoded = resolver.openInputStream(uri)?.use {
@@ -91,13 +92,23 @@ object AttachmentReader {
             if (turned !== bmp) bmp.recycle()
             bmp = turned
         }
-        val out = ByteArrayOutputStream()
-        bmp.compress(Bitmap.CompressFormat.JPEG, ImageScale.JPEG_QUALITY, out)
+        var bytes = jpegOf(bmp)
+        while (bytes.size > max && bmp.width > 1 && bmp.height > 1) {   // halved until it fits the limit the upload takes
+            val half = Bitmap.createScaledBitmap(bmp, bmp.width / 2, bmp.height / 2, true)
+            bmp.recycle()
+            bmp = half
+            bytes = jpegOf(bmp)
+        }
         val thumb = thumbOf(bmp)
         bmp.recycle()
-        val bytes = out.toByteArray()
         if (bytes.size > max) throw AttachmentTooLarge(max)
         return Prepared(ImageScale.jpegName(display, now), bytes, "image/jpeg", thumb)
+    }
+
+    private fun jpegOf(bmp: Bitmap): ByteArray {
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, ImageScale.JPEG_QUALITY, out)
+        return out.toByteArray()
     }
 
     private fun thumbOf(bmp: Bitmap): ImageBitmap =

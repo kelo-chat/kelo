@@ -81,7 +81,7 @@ internal fun KeyConnect(c: Connector, onChanged: () -> Unit, onNotify: ((String)
                 )
                 KeloTextField(
                     values["key"].orEmpty(), { values = values + ("key" to it) }, string(Res.string.key_paste_json),
-                    singleLine = false, maxLength = 20_000,
+                    singleLine = false,
                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                 )
             } else {

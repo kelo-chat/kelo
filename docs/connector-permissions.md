@@ -48,6 +48,8 @@ API: `GET/PUT/DELETE /api/connectors/{id}/permissions` (see `server/src/assistan
 | `phone_call` | Start phone calls | send | `phone_call` |
 | `phone_calendar_delete` | Delete calendar events | delete | `phone_calendar_delete` |
 
+Kelo keeps a mark (event id and version, no content) of each event it added, changed or deleted, so a later change by someone else can be told apart; it is removed 60 days after the event.
+
 ## Services connected with a key or sign-in, and apps on your own network
 
 | Action id | Label | Kind | Tool |

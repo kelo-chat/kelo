@@ -62,15 +62,15 @@ class ConnectorData:
                       if match(cid) and (self.library.dir / name).is_file() and not (self.library.dir / name).is_symlink())
 
     def _keyed_rows(self, connector_id: str) -> list[tuple[str, int]]:
-        """(table, row id) of the alert and held rows that came from this connector."""
+        """(table, row id) of the alert, held, plan and waiting rows that came from this connector (their keys start "mail:<account>:")."""
         match = self._key_match(connector_id)
         out: list[tuple[str, int]] = []
-        for tbl in ("proactive_log", "proactive_held"):
+        for tbl, col in (("proactive_log", "key"), ("proactive_held", "key"), ("mail_plans", "message_key"), ("mail_waiting", "message_key")):
             try:
-                rows = self.store._all(f"SELECT rowid AS rid, key FROM {tbl} WHERE substr(key, 1, 4) = 'mail'")
-            except sqlite3.OperationalError:   # no alert log in this installation yet
+                rows = self.store._all(f"SELECT rowid AS rid, {col} AS k FROM {tbl} WHERE substr({col}, 1, 4) = 'mail'")
+            except sqlite3.OperationalError:   # no such table in this installation yet
                 continue
-            out += [(tbl, int(r["rid"])) for r in rows if match(str(r["key"]))]
+            out += [(tbl, int(r["rid"])) for r in rows if match(str(r["k"]))]
         return out
 
     def summary(self, connector_id: str) -> dict[str, int]:

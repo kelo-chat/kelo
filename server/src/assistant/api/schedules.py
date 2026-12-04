@@ -13,8 +13,8 @@ from .context import AppContext
 
 
 class ScheduleIn(BaseModel):
-    name: str = Field(min_length=1, max_length=60)
-    prompt: str = Field(min_length=1, max_length=2000)
+    name: str = Field(min_length=1)
+    prompt: str = Field(min_length=1)
     cron: str | None = Field(default=None, max_length=120)
     run_at: str | float | None = None
     timezone: str | None = Field(default=None, max_length=64)
@@ -27,8 +27,8 @@ class ScheduleIn(BaseModel):
 
 
 class SchedulePatch(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=60)
-    prompt: str | None = Field(default=None, min_length=1, max_length=2000)
+    name: str | None = Field(default=None, min_length=1)
+    prompt: str | None = Field(default=None, min_length=1)
     cron: str | None = Field(default=None, max_length=120)
     run_at: str | float | None = None
     timezone: str | None = Field(default=None, max_length=64)
@@ -108,7 +108,7 @@ def router(ctx: AppContext) -> APIRouter:
     @router.post("/api/schedules/{sid}/run", dependencies=[Depends(require_auth)])
     async def run_schedule_now(sid: int) -> dict[str, Any]:
         s = need_schedule(sid)
-        if not scheduler.start_run(s):
+        if not scheduler.start_run(s, manual=True):
             raise HTTPException(409, "this schedule is already running")
         for _ in range(20):   # the run starts its turn on its first step: wait for that to say which task it is
             await asyncio.sleep(0)

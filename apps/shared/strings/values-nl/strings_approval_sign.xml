@@ -5,5 +5,7 @@
     <string name="approval_sign_subtitle">Bevestig met je vingerafdruk of gezicht</string>
     <string name="approval_sign_failed">Deze betaling kon op deze telefoon niet worden goedgekeurd. Probeer het opnieuw.</string>
     <string name="approval_sign_key_lost">De goedkeuringssleutel van deze telefoon ontbreekt. Koppel deze telefoon opnieuw aan de server.</string>
+    <string name="approval_key_pair_again">Betalingen kunnen op deze telefoon niet worden goedgekeurd: de server heeft een andere goedkeuringssleutel voor deze telefoon. Verwijder de telefoon bij Apparaten en koppel hem opnieuw.</string>
+    <string name="approval_key_not_registered">De goedkeuringssleutel voor betalingen van deze telefoon kon niet bij de server worden geregistreerd. Kelo probeert het later opnieuw.</string>
     <string name="approval_pay_on_phone">Keur betalingen goed in de Kelo-app op de telefoon.</string>
 </resources>

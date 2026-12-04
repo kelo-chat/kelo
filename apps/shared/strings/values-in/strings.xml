@@ -89,6 +89,8 @@
     <string name="chat_error_step_limit">Berhenti karena mencapai batas langkah.</string>
     <string name="chat_error_pick_model">Belum ada model AI yang dipilih. Ketuk tombol model di bawah kotak pesan, pilih satu, lalu kirim lagi.</string>
     <string name="chat_error_network">Sambungan terputus (galat jaringan). Mungkin layar mati atau sinyal sempat hilang sebentar. Kirim lagi, ya.</string>
+    <string name="chat_error_maybe_sent">Tidak bisa memastikan pesan sudah sampai ke server Kelo. Mungkin pesan itu sudah ada di sana, jadi tidak dikirim lagi.</string>
+    <string name="chat_error_stored_no_reply">Kelo sudah menerima pesan Anda, tetapi jawabannya tidak bisa dimulai. Ketuk Coba lagi.</string>
     <string name="chat_approval_deny">Tolak</string>
     <string name="chat_approval_allow">Izinkan</string>
     <string name="chat_model_none">Pilih model</string>
@@ -228,6 +230,7 @@
     <string name="key_note_checked">Kelo mencobanya sekali dulu dan hanya menyimpan kalau berhasil. Nilainya disimpan terenkripsi dan disembunyikan dari agen.</string>
     <string name="key_note_unchecked">Layanan ini mengenakan biaya bahkan untuk permintaan uji, jadi kamu baru tahu benar atau tidaknya saat pertama kali dipakai. Nilainya disimpan terenkripsi dan disembunyikan dari agen.</string>
     <string name="key_file_failed">Tidak bisa membaca file.</string>
+    <string name="key_file_too_large">File berukuran %1$d KB, terlalu besar untuk menjadi file kunci.</string>
     <string name="browser_saved">Data masuk tersimpan di Keychain · %1$s</string>
     <string name="browser_saved_default">Tersimpan</string>
     <string name="browser_ask">Titipkan data masukmu ke Kelo (opsional)</string>

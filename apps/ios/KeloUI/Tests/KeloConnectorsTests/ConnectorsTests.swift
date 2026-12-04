@@ -104,6 +104,7 @@ private func cred(_ name: String, hasSecret: Bool = true, kind: String = "", las
         #expect(!ConnectorLogic.loginReady(user: "u", password: ""))
         #expect(ConnectorLogic.keyFileText(Data("{}".utf8)) == "{}")
         #expect(ConnectorLogic.keyFileText(Data(count: ConnectorLogic.maxKeyFile + 1)) == nil)
+        #expect(ConnectorLogic.keyFileTooLargeKB(ConnectorLogic.maxKeyFile + 1) == 65 && ConnectorLogic.keyFileTooLargeKB(100) == nil)
         #expect(ConnectorLogic.showsSupportLink("https://x") && !ConnectorLogic.showsSupportLink("http://x"))
     }
 

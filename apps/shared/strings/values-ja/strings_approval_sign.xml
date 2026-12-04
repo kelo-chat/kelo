@@ -5,5 +5,7 @@
     <string name="approval_sign_subtitle">指紋または顔で確認してください</string>
     <string name="approval_sign_failed">このスマホで支払いを承認できませんでした。もう一度お試しください。</string>
     <string name="approval_sign_key_lost">このスマホの支払い承認キーが見つかりません。このスマホをサーバーに再度ペアリングしてください。</string>
+    <string name="approval_key_pair_again">このスマートフォンでは支払いを承認できません。サーバーにこの端末の別の承認キーが登録されています。端末一覧でこの端末を削除し、もう一度ペアリングしてください。</string>
+    <string name="approval_key_not_registered">この端末の支払い承認キーをサーバーに登録できませんでした。Keloが後でもう一度試します。</string>
     <string name="approval_pay_on_phone">支払いの承認は Kelo のスマホアプリで行ってください。</string>
 </resources>

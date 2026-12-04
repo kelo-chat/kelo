@@ -17,7 +17,7 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from ..agent import Ours, Tool, ToolOutput
+from ..agent import Ours, OursError, Tool, ToolOutput
 from ..i18n import N_, current as language, t
 from ..tool_labels import label
 from ..tools.browser import _COMMIT_WARNINGS, BrowserPolicyError, browser_owner
@@ -32,7 +32,6 @@ TAP_SLOP = 30              # a swipe whose two ends are closer than this many pi
 KEYS = ("back", "home", "enter", "recent", "delete", "tab")
 DIRECTIONS = ("up", "down", "left", "right")
 SETUP_QUIET = 2            # an app's screens stop being offered to the setup judge after this many "none" in a row (until it is opened again)
-SETUP_NODES = 60
 SETUP_NOTES = 12           # lines of "what was answered" kept per app
 PERMISSION_ACTION = "android.content.pm.action.REQUEST_PERMISSIONS"   # the intent the system's permission dialog answers (its package is asked)
 PACKAGE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$")
@@ -151,10 +150,10 @@ class AndroidSession:
             if self._quiet.get((owner, screen.package), 0) >= SETUP_QUIET:
                 return
         app = self._front.get(owner, "") if dialog else screen.package
-        nodes = [{"ref": i.ref, "kind": i.kind, "text": i.words[:80], **({"checked": i.checked} if i.checked is not None else {}),
-                  "clickable": i.clickable} for i in screen.items[:SETUP_NODES]]
+        nodes = [{"ref": i.ref, "kind": i.kind, "text": i.words, **({"checked": i.checked} if i.checked is not None else {}),
+                  "clickable": i.clickable} for i in screen.items]
         verdict = await judge({"surface": "phone app screen", "package": screen.package, "screen": screen.activity,
-                               "system_permission_dialog": dialog, "app_in_front_before": app, "the_job": self.task()[:1500],
+                               "system_permission_dialog": dialog, "app_in_front_before": app, "the_job": self.task(),
                                "answered_before_for_this_app": self._remembered(app), "controls": nodes})
         if verdict is None:
             return
@@ -264,9 +263,9 @@ class AndroidSession:
         item, screen = self.target(args), self.screen()
         if item is None or screen is None or not item.clickable or item.editable:
             return
-        nodes = [{"class": i.cls, "text": i.text[:60], "desc": i.desc[:60]} for i in screen.items[:60] if i.ref != item.ref]
-        verdict = await self.step_judge.phone(screen.package, screen.activity, {"class": item.cls, "text": item.text[:80],
-                                                                                 "desc": item.desc[:80], "hint": item.hint[:60]}, nodes)
+        nodes = [{"class": i.cls, "text": i.text, "desc": i.desc} for i in screen.items if i.ref != item.ref]
+        verdict = await self.step_judge.phone(screen.package, screen.activity, {"class": item.cls, "text": item.text,
+                                                                                 "desc": item.desc, "hint": item.hint}, nodes)
         self._net[self._net_key(item)] = "unknown" if verdict is None else verdict.kind
         if len(self._net) > 300:
             self._net.pop(next(iter(self._net)))
@@ -281,8 +280,8 @@ class AndroidSession:
         key = (self.owner, item.ref, (screen.app or screen.package) + "|enter")
         if key in self._net:
             return self._net[key]
-        nodes = [{"class": i.cls, "text": i.text[:60], "desc": i.desc[:60]} for i in screen.items[:60] if i.ref != item.ref]
-        field = {"class": item.cls, "text": item.text[:80], "desc": item.desc[:80], "hint": item.hint[:60], "editable": True,
+        nodes = [{"class": i.cls, "text": i.text, "desc": i.desc} for i in screen.items if i.ref != item.ref]
+        field = {"class": item.cls, "text": item.text, "desc": item.desc, "hint": item.hint, "editable": True,
                  "multiline": item.multiline, "typed_length": len(item.text), "action": "the Enter key is pressed in this text field"}
         verdict = await self.step_judge.phone(screen.package, screen.activity, field, nodes)
         kind = "unknown" if verdict is None else verdict.kind
@@ -428,7 +427,7 @@ def android_tools(client: DeviceClient, reader: ScreenReader | None = None, *, g
         try:
             screen, png = await s.look(image)
         except DeviceError as e:
-            return Ours(f"Error: {e}")
+            return OursError(f"Error: {e}")
         if pending:   # the owner's notes from the hold (taken by hand while the agent waited) come first
             head, pending[:] = "\n".join([*pending, head]), []
         if note := s.setup_note():
@@ -469,7 +468,7 @@ def android_tools(client: DeviceClient, reader: ScreenReader | None = None, *, g
         try:
             await client.tap(int(x or 0), int(y or 0))
         except DeviceError as e:
-            return Ours(f"Error: {e}")
+            return OursError(f"Error: {e}")
         said = f"Tapped {args['ref']}." if args.get("ref") else f"Tapped ({x}, {y})."
         if first_run and (line := s.setup_done(args)):
             said += f" First-run step, for your report: {line}."
@@ -478,7 +477,7 @@ def android_tools(client: DeviceClient, reader: ScreenReader | None = None, *, g
     async def type_(args: dict[str, Any]) -> ToolOutput | Ours:
         text = str(args.get("text") or "")
         if not text:
-            return Ours("Error: text is needed")
+            return OursError("Error: text is needed")
         if (why := refuse(args, typing=True)) is not None:
             return Ours(why if why.startswith("Error") else "Error: " + why)
         try:
@@ -490,7 +489,7 @@ def android_tools(client: DeviceClient, reader: ScreenReader | None = None, *, g
             if args.get("submit"):
                 await client.key("enter")
         except DeviceError as e:
-            return Ours(f"Error: {e}")
+            return OursError(f"Error: {e}")
         return await after("Typed into " + (str(args["ref"]) if args.get("ref") else "the field in focus") + ".", t("Typing on the phone"))
 
     async def swipe(args: dict[str, Any]) -> ToolOutput | Ours:
@@ -500,7 +499,7 @@ def android_tools(client: DeviceClient, reader: ScreenReader | None = None, *, g
         try:
             if d:
                 if d not in DIRECTIONS:
-                    return Ours(f"Error: direction must be one of {', '.join(DIRECTIONS)}")
+                    return OursError(f"Error: direction must be one of {', '.join(DIRECTIONS)}")
                 # "down" shows what is further down: the finger moves up
                 cx, cy = w // 2, h // 2
                 dx, dy = {"up": (0, 1), "down": (0, -1), "left": (1, 0), "right": (-1, 0)}[d]
@@ -508,30 +507,30 @@ def android_tools(client: DeviceClient, reader: ScreenReader | None = None, *, g
             else:
                 pts = [args.get(k) for k in ("x1", "y1", "x2", "y2")]
                 if any(isinstance(p, bool) or not isinstance(p, (int, float)) for p in pts):
-                    return Ours("Error: direction (up, down, left, right) or x1, y1, x2, y2 are needed")
+                    return OursError("Error: direction (up, down, left, right) or x1, y1, x2, y2 are needed")
                 tap = _tap_point(args)
                 if tap is not None:   # no real swipe: a tap, as android_tap does it (the same judging above)
                     await client.tap(tap["x"], tap["y"])
                 else:
                     await client.swipe(*(int(p) for p in pts), int(args.get("ms") or 300))
         except DeviceError as e:
-            return Ours(f"Error: {e}")
+            return OursError(f"Error: {e}")
         return await after("Scrolled." if d else "Swiped.", t("Scrolling the phone"))
 
     async def key(args: dict[str, Any]) -> ToolOutput | Ours:
         k = str(args.get("key") or "")
         if k not in KEYS:
-            return Ours(f"Error: key must be one of {', '.join(KEYS)}")
+            return OursError(f"Error: key must be one of {', '.join(KEYS)}")
         try:
             await client.key(k)
         except DeviceError as e:
-            return Ours(f"Error: {e}")
+            return OursError(f"Error: {e}")
         return await after(f"Pressed {k}.", t("Pressing a key on the phone"))
 
     async def open_(args: dict[str, Any]) -> ToolOutput | Ours:
         app = str(args.get("app") or "").strip()
         if not app:
-            return Ours("Error: app (a package name or the app's name) is needed")
+            return OursError("Error: app (a package name or the app's name) is needed")
         try:
             package = app
             if not PACKAGE.match(app):
@@ -540,13 +539,13 @@ def android_tools(client: DeviceClient, reader: ScreenReader | None = None, *, g
                 found = [a for a in every if want in (str(a.get("label", "")).casefold(), str(a.get("package", "")).casefold())]
                 found = found or [a for a in every if want in f"{a.get('label', '')} {a.get('package', '')}".casefold()]
                 if not found:
-                    return Ours(f"Error: no app matches {app!r}; android_apps lists what can be opened")
+                    return OursError(f"Error: no app matches {app!r}; android_apps lists what can be opened")
                 if len(found) > 1:
-                    return Ours("Error: several apps match; use one package name: " + ", ".join(str(a.get("package")) for a in found[:8]))
+                    return OursError("Error: several apps match; use one package name: " + ", ".join(str(a.get("package")) for a in found[:8]))
                 package = str(found[0].get("package"))
             await client.open(package)
         except DeviceError as e:
-            return Ours(f"Error: {e}")
+            return OursError(f"Error: {e}")
         s.opened(package)
         return await after(f"Opened {package}.", t("Opening an app on the phone"))
 
@@ -554,19 +553,19 @@ def android_tools(client: DeviceClient, reader: ScreenReader | None = None, *, g
         try:
             items = (await client.apps()).get("items") or []
         except DeviceError as e:
-            return Ours(f"Error: {e}")
+            return OursError(f"Error: {e}")
         lines = [f"{a.get('package')} — {a.get('label')}" for a in items if isinstance(a, dict)]
         return ToolOutput("\n".join(lines) or "(no apps)", head="Apps that can be opened (android_open with a package name):")
 
     async def show(args: dict[str, Any]) -> ToolOutput | Ours:
         reason = " ".join(str(args.get("reason") or "").split())
         if not reason:
-            return Ours("Error: reason is needed: one short line telling the owner why they should look at or use the screen")
+            return OursError("Error: reason is needed: one short line telling the owner why they should look at or use the screen")
         assert handover is not None
         try:
             how = await handover.show(reason[:200], lang=language())
         except (BrowserPolicyError, DeviceError) as e:
-            return Ours(f"Error: {e}")
+            return OursError(f"Error: {e}")
         said = {"done": "The user used the phone's screen and is done.",
                 "timeout": f"The user did not finish in {round(LIMIT_SECONDS / 60)} minutes; the phone's live view was released.",
                 "error": f"The phone's screen could not be shown to the user ({handover.detail or 'the bridge failed'}). Nothing was opened in the browser.",

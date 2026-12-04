@@ -176,9 +176,9 @@ async def test_reasoning_content_never_becomes_answer_text_and_its_tokens_are_co
             "[DONE]"))
 
     ev = await run(req("low"), handler)
-    assert [type(e).__name__ for e in ev] == ["Thinking", "TextDelta", "Thinking", "Usage", "ToolCall", "Done"]
+    assert [type(e).__name__ for e in ev] == ["Thinking", "Reasoning", "TextDelta", "Thinking", "Reasoning", "Usage", "ToolCall", "Done"]
     assert [e.text for e in ev if isinstance(e, TextDelta)] == ["답이에요"]
-    assert all(secret not in repr(e) for e in ev)
+    assert all(secret not in repr(e) for e in ev if type(e).__name__ not in ("Reasoning",))   # never answer text or status; it is its own private record (p-step-reason-record)
     assert next(e for e in ev if isinstance(e, Usage)).reasoning_tokens == 42
     assert openai_chat.reasoning_tokens({"reasoning_tokens": 7}) == 7 and openai_chat.reasoning_tokens({}) == 0
 

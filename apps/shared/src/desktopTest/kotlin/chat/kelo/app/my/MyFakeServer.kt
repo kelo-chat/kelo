@@ -40,7 +40,7 @@ class MyFakeServer(private val answer: (method: String, path: String, body: Stri
 
     fun sessions(): Sessions {
         val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-        val store = SecureStore(MapStore(), AesGcmCipher { key }).apply { saveSession(Session(server.url("/").toString().trimEnd('/'), "tok")) }
+        val store = SecureStore(MapStore(), AesGcmCipher { key }).apply { saveSession(Session(server.url("/").newBuilder().host("127.0.0.1").build().toString().trimEnd('/'), "tok")) }
         return Sessions(store, requireE2e = false)
     }
 

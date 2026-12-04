@@ -53,9 +53,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true                 # the uv download cache, keyed on uv.lock
           cache-dependency-glob: uv.lock
@@ -68,7 +68,7 @@ jobs:
       # the browser tools are tested against real Chromium pages (server/tests/fixtures); the browser is cached between runs
       - name: Playwright's Chromium (cached)
         id: pw-cache
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('uv.lock') }}
@@ -83,11 +83,15 @@ jobs:
       - name: E2E vectors match the generator
         run: uv run python server/tests/e2e_vectors_gen.py --check
 
+      - name: Lint (ruff, errors only)
+        run: uvx ruff@0.17.6 check server/src server/tests
+
       - name: Tests
         env:
           TZ: Asia/Seoul
           KELO_REQUIRE_VECTORS: "1"   # the apps' vectors tests fail, not skip, when the file is missing
-        run: uv run pytest -q -p no:cacheprovider
+        # Trial A (-n 4 --dist loadfile on Mac, public export): 10225 passed, 23 skipped, 10 xfailed in 29m15s and 27m54s (baseline serial: 30m11s on 8910 tests; ubuntu-latest public runner has 4 vCPU, 16 GB RAM).
+        run: uv run pytest -q -p no:cacheprovider -n auto --dist loadfile
 
   android:
     name: Android unit tests and strings
@@ -97,19 +101,19 @@ jobs:
       run:
         working-directory: apps/android/kelo
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21"   # the shared Kotlin code hits a Kotlin backend error on 17 (BriefingWeather.copy$default); local builds use 21
 
       # caches ~/.gradle (wrapper, dependencies, build cache); only the main branch writes it, other branches read it
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -139,7 +143,7 @@ jobs:
           KELO_REQUIRE_VECTORS: "1"
         run: ./gradlew --no-daemon --console=plain --max-workers=1 -Pkotlin.daemon.jvmargs=-Xmx4g :app:testFullDebugUnitTest
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: android-unit-test-report
@@ -158,18 +162,18 @@ jobs:
       run:
         working-directory: apps/desktop
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21"   # the shared Kotlin code hits a Kotlin backend error on 17 (BriefingWeather.copy$default); local builds use 21
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -183,7 +187,7 @@ jobs:
           KELO_REQUIRE_VECTORS: "1"
         run: ./gradlew --no-daemon --console=plain test
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: desktop-linux-test-report

@@ -86,6 +86,7 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+# source: owner 2026-11-22 (limits-decisions.md: the silence limit 300 s, Claude 180 s): the same value as providers/client.py STALL_SECONDS; each line restarts it
 _DEFAULT_TIMEOUT_SECONDS = 300.0
 
 # Issue #4 (Windows, WinError 32): terminating agy's process tree

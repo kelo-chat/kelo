@@ -10,6 +10,9 @@
     <string name="report_reason_privacy">Раскрывает личные данные</string>
     <string name="report_reason_other">Другое</string>
     <string name="report_comment_hint">Хотите что-то добавить? (необязательно)</string>
+    <string name="report_reply_cut">С жалобой отправляются только первые %1$d символов ответа.</string>
+    <string name="report_asked_cut">С жалобой отправляются только первые %1$d символов вашего вопроса.</string>
+    <string name="report_comment_cut">С жалобой отправляются только первые %1$d символов комментария.</string>
     <string name="report_include_asked">Также отправить моё предыдущее сообщение</string>
     <string name="report_sent_title">Что получит разработчик Kelo</string>
     <string name="report_sent_reply">Ответ, на который вы жалуетесь</string>

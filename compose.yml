@@ -50,7 +50,7 @@ services:
       KELO_ROUTE_DIR: /run/kelo-route                    # the VPN connector: route file for egress, files for the vpn container (vpn.py)
       KELO_VPN_DIR: /run/kelo-vpn
       BROWSER_DOWNLOADS_DIR: /browser-downloads          # what pages downloaded (read-only here; copied to the library on request)
-      BROWSER_LANG: ${BROWSER_LANG:-ko-KR}               # the browser's language, also used for the tabs' date/number formats
+      BROWSER_LANG: ${BROWSER_LANG:-ko-KR}               # the browser's language, also used for the tabs' date/number formats (a new install sets it in .env from this computer; this default when .env has none)
       ASSISTANT_UPDATER_URL: http://updater:9400         # updates from the app; used only with UPDATER_TOKEN (the main copy)
       KEYRING_URL: http://keyring:9500                   # the key container (docs/keyring.md)
       KEYRING_TOKEN: ${KEYRING_TOKEN:-}
@@ -90,8 +90,8 @@ services:
       ROLE: browser                    # no env_file: this container never sees keys or the token
       BROWSER_CACHE_MB: ${BROWSER_CACHE_MB:-0}   # caps the browser's page cache on disk; 0 = browser default
       BROWSER_PROXY: http://egress:3128          # its only way out (see `egress` below)
-      BROWSER_LANG: ${BROWSER_LANG:-ko-KR}       # Accept-Language / navigator.languages (the user's language)
-      TZ: ${BROWSER_TZ:-Asia/Seoul}              # the browser's own clock zone; each tab also gets the profile's time zone over DevTools
+      BROWSER_LANG: ${BROWSER_LANG:-ko-KR}       # Accept-Language / navigator.languages (a new install sets it in .env from this computer; this default when .env has none)
+      TZ: ${BROWSER_TZ:-Asia/Seoul}              # the browser's own clock zone (a new install sets it in .env from this computer; this default when .env has none); each tab also gets the profile's time zone over DevTools
     shm_size: 1gb
     volumes: ["browser-data:/data", "browser-downloads:/downloads"]   # profile + downloads only; nothing from the host
     depends_on: [egress]

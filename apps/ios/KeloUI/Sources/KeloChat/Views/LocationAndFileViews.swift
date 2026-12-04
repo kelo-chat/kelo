@@ -31,7 +31,7 @@ struct LocationAskCard: View {
                         .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityAddTraits(.isHeader)
                 }
-                Text(item.reason.isEmpty ? L(R.string.location_ask_body) : item.reason).font(KeloFont.body).foregroundStyle(c.ink)
+                ApprovalValueText(item.reason.isEmpty ? L(R.string.location_ask_body) : item.reason).font(KeloFont.body).foregroundStyle(c.ink)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(L(R.string.location_ask_private)).font(KeloFont.small).foregroundStyle(c.muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -169,13 +169,18 @@ private struct FileThumb: View {
 private struct FileChip: View {
     let file: MessageFile
     @Environment(\.kelo) private var c
+    @State private var whole = false
 
     var body: some View {
+        let short = MessageFileRules.chipName(file.name)
         HStack(spacing: 8) {
             KeloIconView(.file, size: 18, tint: c.ink)
-            // one line (a file name is one value): a long one cut in the middle, its extension kept
-            Text(MessageFileRules.chipName(file.name)).font(KeloFont.body).foregroundStyle(c.ink).lineLimit(1).truncationMode(.middle)
+            // one line; a long name is cut in the middle (extension kept) and a tap shows the whole name (it wraps)
+            Text(whole ? file.name : short).font(KeloFont.body).foregroundStyle(c.ink)
+                .lineLimit(whole ? nil : 1).truncationMode(.middle)
         }
+        .contentShape(Rectangle())
+        .onTapGesture { if short != file.name { whole.toggle() } }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .frame(maxWidth: 260, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 12).fill(c.mine))

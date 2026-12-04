@@ -25,7 +25,6 @@
     <string name="follow_summary_lead_flight">Kalkıştan 1 gün önce bildirim</string>
     <string name="follow_summary_lead_general">1 gün önce bildirim</string>
     <string name="follow_summary_lead_hours">%1$d saat önce bildirim</string>
-    <string name="follow_summary_prep_checkin">Check-in açıldığında hazırla</string>
     <string name="follow_summary_prep_general">%1$s hazırla</string>
     <string name="follow_summary_watch_changes">Değişiklikleri kontrol et</string>
     <string name="follow_summary_default">Programla ilgilen</string>

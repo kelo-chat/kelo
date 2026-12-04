@@ -60,10 +60,12 @@ class PreparedSend:
     thread: str
     subject: str
     body: str
+    attachments: tuple[tuple[str, str], ...] = ()   # (file name, sha256 of its bytes) of each attached file: a file that changed asks again
 
     @property
     def digest(self) -> str:
-        blob = json.dumps([self.tool, self.account, sorted(self.recipients), self.thread, self.subject, self.body], ensure_ascii=False)
+        blob = json.dumps([self.tool, self.account, sorted(self.recipients), self.thread, self.subject, self.body]
+                          + ([[list(a) for a in sorted(self.attachments)]] if self.attachments else []), ensure_ascii=False)
         return hashlib.blake2b(blob.encode("utf-8", "replace"), digest_size=16).hexdigest()
 
 
@@ -75,5 +77,7 @@ def freeze(tool: str, args: dict[str, Any] | None) -> PreparedSend | None:
     if e is None or e.kind != "send":
         return None
     thread = next((str(args[k]) for k in THREAD_ARGS if args.get(k)), "")
+    from .mail_attachments import content_digests
+    files = tuple(content_digests(args.get("attachments"), keep=True)) if tool == "email_send" and args.get("attachments") else ()
     return PreparedSend(tool, str(args.get("account") or "").strip().casefold(), tuple(e.targets), thread,
-                        str(args.get("subject") or ""), e.text or str(args.get("body") or args.get("text") or ""))
+                        str(args.get("subject") or ""), e.text or str(args.get("body") or args.get("text") or ""), files)

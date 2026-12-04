@@ -46,8 +46,7 @@ def test_write_is_limited_to_core_files_and_the_three_folders(home):
     for bad in ("evil.md", "memory.md", "memory", "skills/x.md", "MEMORY.exe", "notes/run.sh"):
         with pytest.raises(HomeError):
             home.write(bad, "x")
-    with pytest.raises(HomeError, match="too large"):
-        home.write("notes/big.md", "x" * 100_001)
+    assert home.write("notes/big.md", "x" * 100_001) == "notes/big.md"   # no size cut: the whole text is saved
 
 
 def test_overwrites_keep_history_and_it_is_capped(home):
@@ -256,7 +255,7 @@ def test_page_returns_a_part_with_a_pointer_to_the_rest():
     second = page(text, nxt, cap=1000)
     assert second.startswith(f"line {nxt} ") and second.splitlines()[0] != first.splitlines()[0]
     assert "[showing" not in page("short\ntext") and page("a\nb\nc", 2) == "b\nc"
-    assert page("x" * 5000, cap=100).startswith("x" * 100)                  # one huge line cannot blow the cap
+    assert page("x" * 5000, cap=1000).startswith("x" * 100)              # one huge line cannot blow the cap (the page keeps room for its pointer)
 
 
 async def test_long_listings_and_files_are_clipped_so_they_stay_in_the_conversation(home):
@@ -265,9 +264,11 @@ async def test_long_listings_and_files_are_clipped_so_they_stay_in_the_conversat
     home.write("notes/big.md", "\n".join(f"row {i} " + "y" * 80 for i in range(1, 600)))
     tools = {t.name: t for t in home_tools(home, None)}
     listing = await tools["list_files"].handler({"path": "notes"})
-    assert len(listing) < 5200 and "more entries not shown; narrow it" in listing
+    assert "more entries; call again with offset=" in listing and "- notes/n078.md" in listing and "- notes/n079.md" not in listing   # a page of LIST_LINES; the rest one call away
+    rest = await tools["list_files"].handler({"path": "notes", "offset": 80})
+    assert "- notes/n119.md" in rest and "more entries" not in rest
     part = await tools["read_file"].handler({"path": "notes/big.md"})
-    assert len(part) < 12_300 and "call again with offset=" in part
+    assert "call again with offset=" in part
     nxt = int(part.rsplit("offset=", 1)[1].split()[0])
     assert (await tools["read_file"].handler({"path": "notes/big.md", "offset": nxt})).startswith(f"row {nxt} ")
     assert (await tools["read_file"].handler({"path": "notes/big.md", "offset": 1})).startswith("row 1 ")   # a CLI's StartLine
@@ -343,4 +344,39 @@ def test_memory_log_refuses_agent_writes_and_deletes_allows_system(tmp_path):
 
     # File is still there
     assert home.read("memory/log/2026-11-16.md") == "system text"
+
+
+
+def test_a_text_that_holds_the_note_words_is_saved_as_written(home):
+    """The guard against a stripped cut read is the agent tool's (it knows what it read); Home saves the text it is given, the owner's
+    own words included."""
+    home.write("notes/owner.md", "# log\n- wrote [truncated: 3 more bytes] here\n", by="user")
+    assert home.read("notes/owner.md", whole=True) == "# log\n- wrote [truncated: 3 more bytes] here\n"
+
+
+def test_an_update_reads_every_byte_and_refuses_what_is_not_utf8(home):
+    big = "- a line that stays\n" * 12_000                      # 240,000 bytes: past the agent's cut
+    home.write("memory/log/2026-11-16.md", big, by="system")
+    assert home.read_for_update("memory/log/2026-11-16.md") == big
+    assert home.read_for_update("memory/log/none.md") == ""     # a missing file starts empty
+    (home.root / "memory/log/bad.md").write_bytes(b"\xff\xfe not text")
+    with pytest.raises(HomeError, match="UTF-8"):
+        home.read_for_update("memory/log/bad.md")
+
+
+async def test_a_cut_read_is_never_saved_back_as_the_file(home, tmp_path):
+    """The agent's read of a file longer than MAX_READ is a part (read on by offset). Writing the stripped text back from that read is refused
+    (told); the owner's own text may hold the note, and a text the agent did not read cut is saved as it is."""
+    from assistant.home import MAX_READ
+    (tmp_path / "s").mkdir()
+    tools = {t.name: t for t in home_tools(home, Skills(tmp_path / "s"))}
+    big = "a" * (MAX_READ + 500)
+    home.write("notes/big.md", big, by="user")
+    # read_file now reads on by offset (the card's one size): a read of a file longer than MAX_READ is a part, told with its pointer
+    assert "call again with offset=" in await tools["read_file"].handler({"path": "notes/big.md", "offset": 2})
+    reply = await tools["write_file"].handler({"path": "notes/big.md", "content": big[:MAX_READ]})   # the note stripped by the model
+    assert reply.startswith("error:") and "cut" in reply
+    assert home.read("notes/big.md", whole=True) == big                                              # the file is intact
+    home.write("notes/own.md", "a note [truncated: 3 more bytes] in the owner's own words", by="user")   # the owner's editor: allowed
+    assert (await tools["write_file"].handler({"path": "notes/other.md", "content": "[truncated: 3 more bytes]"})).startswith("saved")
 

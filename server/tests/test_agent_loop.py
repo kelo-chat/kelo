@@ -1,9 +1,9 @@
 import json
 import re
 
-from assistant.agent import AgentDone, AssistantText, StepLimit, Tool, ToolResult, ToolStarted, run_agent
+from assistant.agent import AgentDone, AssistantText, StepLimit, Tool, ToolError, ToolResult, ToolStarted, run_agent
 from assistant.agent.loop import LIMIT_NOTE, MAX_TOOL_OUTPUT_CHARS, NO_PROGRESS_NOTE
-from assistant.providers import Done, TextDelta, ToolCall, Usage
+from assistant.providers import Done, TextDelta, ToolCall, Usage, cli_agents
 
 
 def scripted(*turns):
@@ -20,10 +20,10 @@ def scripted(*turns):
     return fn
 
 
-async def run(tools, fn, approve=None, **kw):
+async def run(tools, fn, approve=None, provider: str = "p", **kw):
     msgs = [{"role": "user", "content": "do it"}]
     extra = {"approve": approve} if approve else {}
-    return [e async for e in run_agent("p", "m", msgs, tools, stream_fn=fn, **extra, **kw)]
+    return [e async for e in run_agent(provider, "m", msgs, tools, stream_fn=fn, **extra, **kw)]
 
 
 def echo_tool(**flags):
@@ -131,7 +131,7 @@ async def test_large_output_truncated():
 
     fn = scripted([ToolCall("c1", "big", "{}")], [TextDelta("ok"), Done("stop")])
     res = next(e for e in await run([Tool("big", "b", {"type": "object"}, big)], fn) if isinstance(e, ToolResult))
-    assert len(res.output) < MAX_TOOL_OUTPUT_CHARS + 100 and "truncated 500 chars" in res.output
+    assert len(res.output) < MAX_TOOL_OUTPUT_CHARS + 300 and f"showed the first {MAX_TOOL_OUTPUT_CHARS:,} of {MAX_TOOL_OUTPUT_CHARS + 500:,} characters" in res.output
 
 
 async def test_step_limit_stops_runaway_loops():
@@ -366,19 +366,20 @@ async def test_text_after_a_call_within_one_step_starts_a_new_paragraph():
     assert said(events) == "자동/수동만 알려주세요.\n\n대기 중이에요.\n\n끝."
 
 
-async def test_text_around_a_call_written_into_the_text_is_two_paragraphs():
-    """A tool call written as text in the middle of the reply is taken out; the words on either side do not run together."""
+async def test_words_before_a_call_written_into_the_text_are_shown_and_words_after_it_are_left_out():
+    """A tool call written as text in the middle of the reply is taken out. The words before it are shown and the next step's words come
+    as a new paragraph. The words agy wrote after the call are left out (its protocol ends the step at the call; review R3, Q-A b)."""
     block = '<tool_call>{"name": "echo", "arguments": {"x": "A"}}</tool_call>'
     for size in (1, 5, 1000):
         text = "자동/수동만 알려주세요." + block + "대기 중이에요."
         fn = scripted([TextDelta(text[i:i + size]) for i in range(0, len(text), size)] + [Done("stop")],
                       [TextDelta("끝."), Done("stop")])
-        events = await run([echo_tool()], fn)
-        assert said(events) == "자동/수동만 알려주세요.\n\n대기 중이에요.\n\n끝.", size
+        events = await run([echo_tool()], fn, provider=cli_agents.AGY)
+        assert said(events) == "자동/수동만 알려주세요.\n\n끝.", size
         assert [e.output for e in events if isinstance(e, ToolResult)] == ["echo:A"]
-    # a block at the very start leaves nothing to separate from
+    # a block at the very start: the words after it are left out, the next step's words stand alone
     fn = scripted([TextDelta(block + "네."), Done("stop")], [TextDelta("끝."), Done("stop")])
-    assert said(await run([echo_tool()], fn)) == "네.\n\n끝."
+    assert said(await run([echo_tool()], fn, provider=cli_agents.AGY)) == "끝."
 
 
 async def test_stray_marks_after_a_tool_call_are_dropped():
@@ -424,7 +425,7 @@ async def test_closes_reply_tool_goes_on_when_nothing_is_written_yet_or_it_faile
     assert said(events) == "몇 게임을 살까요?" and len(fn.seen) == 2
 
     async def failing(args):
-        return "Error: buttons can only go with a chat reply."
+        return ToolError("Error: buttons can only go with a chat reply.")   # a failure is marked (the flag only: p-loop-call-key)
 
     tool = Tool("echo", "echo", {"type": "object"}, failing, closes_reply=True)
     fn = scripted([TextDelta("Q?"), ToolCall("c1", "echo", "{}"), Done("tool_calls")], [TextDelta("Q again"), Done("stop")])
@@ -444,12 +445,23 @@ async def test_an_answer_cut_by_the_output_limit_goes_on_where_it_stopped():
     assert isinstance(events[-1], AgentDone) and events[-1].steps == 2
 
 
-async def test_a_cut_answer_goes_on_at_most_twice():
-    from assistant.agent.loop import MAX_CUT_RESUMES
-    fn = scripted(*[[TextDelta(f"part{k} "), Done("length")] for k in range(MAX_CUT_RESUMES + 1)])
+async def test_a_cut_answer_keeps_going_while_each_continuation_adds_text():
+    """Owner decision Q-C3 (2026-11-29): no fixed count. Three cut steps that each add text: all four parts arrive, nothing is told."""
+    fn = scripted([TextDelta("one "), Done("length")], [TextDelta("two "), Done("length")], [TextDelta("three "), Done("length")],
+                  [TextDelta("four."), Done("stop")])
     events = await run([], fn)
-    assert len(fn.seen) == MAX_CUT_RESUMES + 1
-    assert isinstance(events[-1], AgentDone)
+    assert "".join(e.text for e in events if isinstance(e, AssistantText)) == "one two three four."
+    assert len(fn.seen) == 4 and isinstance(events[-1], AgentDone)
+    assert not any("length limit" in str(e) for e in events)
+
+
+async def test_a_cut_continuation_that_adds_no_text_ends_and_tells_the_owner_once():
+    """Q-C3: a continuation that brings no new text ends the reply; the owner is told once that it may be cut off here."""
+    fn = scripted([TextDelta("start "), Done("length")], [Done("length")], [TextDelta("never"), Done("stop")])
+    events = await run([], fn)
+    assert len(fn.seen) == 2 and isinstance(events[-1], AgentDone)
+    told = [e for e in events if isinstance(e, AssistantText) and "length limit" in e.text]
+    assert len(told) == 1
 
 
 async def test_a_reply_without_a_tool_call_ends_the_run_whatever_it_says():
@@ -667,18 +679,20 @@ def look_tool(answer="looked", **flags):
     return Tool("look", "look", {"type": "object"}, look, read_only=True, **flags)
 
 
-async def test_a_closing_call_right_after_an_unreported_look_up_is_held_once():
+async def test_a_closing_call_right_after_an_unreported_look_up_is_kept_until_words():
     from assistant.agent.loop import CLOSER_HELD_NOTE
 
     fn = scripted([TextDelta("I'll check."), ToolCall("c1", "look", "{}"), Done("tool_calls")],
                   [ToolCall("c2", "echo", '{"x":"A"}'), Done("tool_calls")],
-                  [ToolCall("c3", "echo", '{"x":"B"}'), Done("tool_calls")])
+                  [ToolCall("c3", "echo", '{"x":"B"}'), Done("tool_calls")],
+                  [TextDelta("Found: B."), Done("stop")])
     events = await run([echo_tool(closes_reply=True), look_tool(fetches=True)], fn)
-    results = {e.id: e for e in events if isinstance(e, ToolResult)}
     assert held_note(fn, "c2") == CLOSER_HELD_NOTE.format(name="echo")
-    assert not any(isinstance(e, (ToolStarted, ToolResult)) and e.id == "c2" for e in events)   # the held call reaches no app
-    assert not results["c3"].is_error
-    assert len(fn.seen) == 3 and isinstance(events[-1], AgentDone)
+    assert not any(isinstance(e, (ToolStarted, ToolResult)) and e.id in ("c2", "c3") for e in events)   # kept calls reach no app yet
+    text_at = next(i for i, e in enumerate(events) if isinstance(e, AssistantText) and "Found" in e.text)
+    started = ran(events, "echo")
+    assert len(started) == 1 and started[0].arguments == {"x": "B"} and events.index(started[0]) > text_at   # kept until words, then run once
+    assert len(fn.seen) == 4 and isinstance(events[-1], AgentDone)
 
 
 async def test_a_closing_call_after_words_about_the_look_up_ends_the_reply_as_before():
@@ -699,8 +713,10 @@ async def test_a_call_that_does_not_fetch_or_no_words_yet_does_not_hold_the_clos
     fn = scripted([ToolCall("c1", "look", "{}"), Done("tool_calls")], [ToolCall("c2", "echo", '{"x":"A"}'), Done("tool_calls")],
                   [TextDelta("Q?"), Done("stop")])
     events = await run([echo_tool(closes_reply=True), look_tool(fetches=True)], fn)   # fetches, but no words written yet
-    results = [e for e in events if isinstance(e, ToolResult) and e.id == "c2"]
-    assert not results[0].is_error
+    text_at = next(i for i, e in enumerate(events) if isinstance(e, AssistantText) and "Q?" in e.text)
+    started = ran(events, "echo")   # kept while nothing was told, run after "Q?" (its own id, not c2)
+    assert len(started) == 1 and events.index(started[0]) > text_at and not started[0].id == "c2"
+    assert not [e for e in events if isinstance(e, ToolResult) and e.id == "c2"]
 
 
 async def test_a_look_up_that_failed_does_not_hold_the_closing_call():
@@ -708,7 +724,7 @@ async def test_a_look_up_that_failed_does_not_hold_the_closing_call():
         raise RuntimeError("the service is down")
 
     for failing in (Tool("look", "look", {"type": "object"}, raises, read_only=True, fetches=True),
-                    look_tool("error: the service is down", fetches=True)):
+                    look_tool(ToolError("error: the service is down"), fetches=True)):
         fn = scripted([TextDelta("I'll check."), ToolCall("c1", "look", "{}"), Done("tool_calls")],
                       [ToolCall("c2", "echo", '{"x":"A"}'), Done("tool_calls")])
         events = await run([echo_tool(closes_reply=True), failing], fn)
@@ -726,3 +742,385 @@ async def test_words_then_a_new_look_up_then_a_closing_call_in_one_step_is_held(
     assert not any(isinstance(e, (ToolStarted, ToolResult)) and e.id == "c2" for e in events)
     assert [e.id for e in events if isinstance(e, ToolResult)] == ["c1", "c3"]
     assert len(fn.seen) == 2 and isinstance(events[-1], AgentDone)
+
+
+# ---- a tool's hold that raises refuses the call (it never goes on as if there were none)
+def _holding(hold, requires_approval=True):
+    ran: dict[str, list] = {"handler": [], "validate": []}
+
+    async def handler(args):
+        ran["handler"].append(args)
+        return "done"
+
+    def validate(args):
+        ran["validate"].append(args)
+        return None
+    tool = Tool("echo", "echo", {"type": "object", "properties": {"x": {"type": "string"}}}, handler,
+                requires_approval=requires_approval, validate=validate, hold=hold)
+    return tool, ran
+
+
+async def test_a_hold_that_raises_refuses_the_call_and_runs_nothing(caplog):
+    import logging
+    from assistant.agent.loop import HOLD_FAILED
+
+    async def boom(args):
+        raise RuntimeError("boom")
+    tool, ran = _holding(boom)
+    asked: list = []
+
+    async def approve(req):
+        asked.append(req)
+        return True
+    fn = scripted([ToolCall("c1", "echo", '{"x": "1"}'), Done("tool_calls")], [TextDelta("ok"), Done("stop")])
+    with caplog.at_level(logging.ERROR, logger="assistant.agent"):
+        events = await run([tool], fn, approve=approve)
+    result = next(e for e in events if isinstance(e, ToolResult))
+    assert ran == {"handler": [], "validate": []} and asked == []
+    assert result.is_error is True and result.output == HOLD_FAILED.format(name="echo", error="RuntimeError")
+    assert [r for r in caplog.records if r.name == "assistant.agent" and r.levelno >= logging.ERROR and "echo" in r.getMessage()]
+
+
+async def test_a_hold_that_raises_on_a_tool_without_a_card_still_runs_nothing():
+    from assistant.agent.loop import HOLD_FAILED
+
+    async def boom(args):
+        raise OSError("socket")
+    tool, ran = _holding(boom, requires_approval=False)
+    fn = scripted([ToolCall("c1", "echo", '{"x": "1"}'), Done("tool_calls")], [TextDelta("ok"), Done("stop")])
+    events = await run([tool], fn)
+    result = next(e for e in events if isinstance(e, ToolResult))
+    assert ran["handler"] == [] and result.is_error and result.output == HOLD_FAILED.format(name="echo", error="OSError")
+
+
+async def test_a_hold_that_returns_nothing_goes_on():
+    for empty in (None, ""):
+        async def quiet(args, empty=empty):
+            return empty
+        tool, ran = _holding(quiet, requires_approval=False)
+        fn = scripted([ToolCall("c1", "echo", '{"x": "1"}'), Done("tool_calls")], [TextDelta("ok"), Done("stop")])
+        await run([tool], fn)
+        assert ran["handler"] == [{"x": "1"}]
+
+
+async def test_a_stopped_reply_during_a_hold_is_not_turned_into_a_refusal():
+    import asyncio
+    import pytest
+
+    async def stopped(args):
+        raise asyncio.CancelledError()
+    tool, ran = _holding(stopped, requires_approval=False)
+    fn = scripted([ToolCall("c1", "echo", '{"x": "1"}'), Done("tool_calls")], [TextDelta("ok"), Done("stop")])
+    with pytest.raises(asyncio.CancelledError):
+        await run([tool], fn)
+    assert ran["handler"] == []
+
+async def test_identical_call_that_failed_before_running_is_not_run_again():
+    """Part D: an invalid-arguments call fails before any handler runs. The same call again is not run; it gets REPEAT_FAILED_NOTE
+    and counts as a repeat, so after the third repeat tools are switched off."""
+    from assistant.agent.loop import REPEAT_FAILED_NOTE
+
+    ran = []
+
+    async def handler(args):
+        ran.append(args)
+        return "ok"
+
+    tool = Tool("echo", "echo x", {"type": "object", "properties": {"x": {"type": "string"}}}, handler)
+    bad = '{"x": '   # not JSON: invalid arguments
+    fn = scripted(*[[ToolCall(f"c{i}", "echo", bad), Done("tool_calls")] for i in range(1, 5)], [TextDelta("answer"), Done("stop")])
+    events = await run([tool], fn)
+    results = [e for e in events if isinstance(e, ToolResult)]
+    assert ran == []
+    assert len(results) == 4 and all(r.is_error for r in results)
+    assert "invalid arguments" in results[0].output
+    assert all(r.output.startswith(REPEAT_FAILED_NOTE) for r in results[1:])
+    assert fn.seen[4].tools == []   # the third repeat: tools are off, the model is asked to answer
+
+
+async def test_a_call_that_failed_inside_its_handler_is_run_again():
+    """Handler failures (network, provider) may pass the next time: they are not remembered."""
+    ran = []
+
+    async def handler(args):
+        ran.append(args)
+        if len(ran) == 1:
+            raise RuntimeError("network down")
+        return "fine"
+
+    tool = Tool("echo", "echo x", {"type": "object", "properties": {"x": {"type": "string"}}}, handler)
+    fn = scripted([ToolCall("c1", "echo", '{"x":"A"}'), Done("tool_calls")],
+                  [ToolCall("c2", "echo", '{"x":"A"}'), Done("tool_calls")],
+                  [TextDelta("done"), Done("stop")])
+    events = await run([tool], fn)
+    results = [e for e in events if isinstance(e, ToolResult)]
+    assert len(ran) == 2 and results[1].output == "fine"
+
+
+async def test_a_refused_call_runs_once_the_situation_has_changed():
+    """R1: a call refused before it ran is not refused again after a successful call changed the situation."""
+    state = {"listed": False}
+    ran = []
+
+    async def send(args):
+        ran.append(args)
+        return "sent"
+
+    async def list_mail(args):
+        state["listed"] = True
+        return "mail list"
+
+    def needs_listing(args):
+        return None if state["listed"] else "list the mailbox first"
+
+    tools = [
+        Tool("email_send", "send", {"type": "object", "properties": {"to": {"type": "string"}}}, send, validate=needs_listing),
+        Tool("email_list", "list mail", {"type": "object"}, list_mail, read_only=True),
+    ]
+    fn = scripted([ToolCall("c1", "email_send", '{"to":"a"}'), Done("tool_calls")],
+                  [ToolCall("c2", "email_list", "{}"), Done("tool_calls")],
+                  [ToolCall("c3", "email_send", '{"to":"a"}'), Done("tool_calls")],
+                  [TextDelta("ok"), Done("stop")])
+    events = await run(tools, fn)
+    sends = [e for e in events if isinstance(e, ToolResult) and e.name == "email_send"]
+    assert sends[0].is_error and "list the mailbox first" in sends[0].output
+    assert ran == [{"to": "a"}] and not sends[1].is_error and sends[1].output == "sent"
+
+
+async def test_a_continuation_that_repeats_an_earlier_part_counts_as_no_new_text():
+    """Kelo Bot review (P3): a reply that repeats itself is no new text. The repeat stops the continuation at once and the owner is
+    told once, instead of the step budget running out."""
+    fn = scripted([TextDelta("alpha "), Done("length")], [TextDelta("beta "), Done("length")],
+                  [TextDelta("beta"), Done("length")], [TextDelta("never"), Done("stop")])
+    events = await run([], fn)
+    assert len(fn.seen) == 3 and isinstance(events[-1], AgentDone)
+    told = [e for e in events if isinstance(e, AssistantText) and "length limit" in e.text]
+    assert len(told) == 1
+
+
+async def test_a_repeat_of_the_first_part_after_a_different_one_also_stops():
+    fn = scripted([TextDelta("one "), Done("length")], [TextDelta("two "), Done("length")], [TextDelta(" one "), Done("length")],
+                  [TextDelta("never"), Done("stop")])
+    events = await run([], fn)
+    assert len(fn.seen) == 3
+    assert len([e for e in events if isinstance(e, AssistantText) and "length limit" in e.text]) == 1
+
+
+async def test_an_endless_stream_of_new_text_cut_at_the_limit_ends_at_the_step_budget():
+    """Q-C3 bound table (Kelo Bot standing question): a continuation that brings new, different text on every step is still bounded by
+    the step budget of the run (chat turns) or the progress window (stretch runs), not by the output limit alone. The owner is told once."""
+    import itertools
+    counter = itertools.count()
+    calls = []
+
+    async def fn(provider, request, **_):
+        calls.append(1)
+        yield TextDelta(f"new text {next(counter)} ")
+        yield Done("length")
+
+    events = [e async for e in run_agent("p", "m", [{"role": "user", "content": "go"}], [], stream_fn=fn, max_steps=4)]
+    assert isinstance(events[-1], AgentDone) and len(calls) == 5   # the 4 steps of the budget and one closing pass, then it ends
+    assert len([e for e in events if isinstance(e, AssistantText) and "length limit" in e.text]) == 1
+
+
+async def test_an_endless_stream_of_new_text_ends_in_a_stretch_run_with_no_progress():
+    import itertools
+    counter = itertools.count()
+    calls = []
+
+    async def fn(provider, request, **_):
+        calls.append(1)
+        yield TextDelta(f"new text {next(counter)} ")
+        yield Done("length")
+
+    events = [e async for e in run_agent("p", "m", [{"role": "user", "content": "go"}], [], stream_fn=fn, stretch=3)]
+    assert isinstance(events[-1], AgentDone) and len(calls) <= 4
+
+
+def closer_tool(name, **flags):
+    async def handler(args):
+        return f"{name}:{args.get('x')}"
+
+    return Tool(name, "closes", {"type": "object", "properties": {"x": {"type": "string"}}}, handler, closes_reply=True, **flags)
+
+
+def ran(events, name):
+    return [e for e in events if isinstance(e, ToolStarted) and e.name == name]
+
+
+async def test_a_stray_mark_after_a_look_up_does_not_tell_so_the_closing_call_is_kept():
+    from assistant.agent.loop import CLOSER_HELD_NOTE
+
+    fn = scripted([TextDelta("I'll check."), ToolCall("c1", "look", "{}"), Done("tool_calls")],
+                  [TextDelta("??"), ToolCall("c2", "echo", '{"x":"A"}'), Done("tool_calls")],
+                  [TextDelta("Found: 42."), Done("stop")])
+    events = await run([echo_tool(closes_reply=True), look_tool(fetches=True)], fn)
+    assert held_note(fn, "c2") == CLOSER_HELD_NOTE.format(name="echo")
+    assert not any(isinstance(e, (ToolStarted, ToolResult)) and e.id == "c2" for e in events)
+    assert [e.name for e in ran(events, "echo")] == ["echo"]    # ran once, after the words
+    assert len(fn.seen) == 3 and isinstance(events[-1], AgentDone)
+    last_text = max(i for i, e in enumerate(events) if isinstance(e, AssistantText) and "Found" in e.text)
+    assert events.index(ran(events, "echo")[0]) > last_text
+
+
+async def test_words_before_a_look_up_in_the_same_step_do_not_tell_it_so_the_closing_call_is_kept():
+    from assistant.agent.loop import CLOSER_HELD_NOTE
+
+    fn = scripted([TextDelta("I'll check."), ToolCall("c1", "look", "{}"), ToolCall("c2", "echo", '{"x":"A"}'), Done("tool_calls")],
+                  [TextDelta("Found: 42."), Done("stop")])
+    events = await run([echo_tool(closes_reply=True), look_tool(fetches=True)], fn)
+    assert held_note(fn, "c2") == CLOSER_HELD_NOTE.format(name="echo")
+    assert not any(isinstance(e, (ToolStarted, ToolResult)) and e.id == "c2" for e in events)
+    assert len(ran(events, "echo")) == 1 and len(fn.seen) == 2 and isinstance(events[-1], AgentDone)
+
+
+async def test_kept_closing_calls_run_after_the_words_once_each():
+    fn = scripted([TextDelta("I'll check."), ToolCall("c1", "look", "{}"), ToolCall("c2", "quick_replies", '{"x":"Yes"}'), Done("tool_calls")],
+                  [TextDelta("Found: 42."), ToolCall("c3", "echo", '{"x":"A"}'), Done("tool_calls")])
+    tools = [echo_tool(closes_reply=True), closer_tool("quick_replies"), look_tool(fetches=True)]
+    events = await run(tools, fn)
+    assert len(ran(events, "quick_replies")) == 1 and len(ran(events, "echo")) == 1
+    last_text = max(i for i, e in enumerate(events) if isinstance(e, AssistantText) and "Found" in e.text)
+    assert all(events.index(e) > last_text for e in ran(events, "quick_replies") + ran(events, "echo"))
+    assert len(fn.seen) == 2 and isinstance(events[-1], AgentDone)
+
+
+async def test_a_kept_closing_call_called_again_while_hidden_is_replaced_and_nothing_ends_the_run():
+    from assistant.agent.loop import CLOSER_HELD_NOTE
+
+    fn = scripted([TextDelta("I'll check."), ToolCall("c1", "look", "{}"), ToolCall("c2", "echo", '{"x":"A"}'), Done("tool_calls")],
+                  [ToolCall("c3", "echo", '{"x":"B"}'), Done("tool_calls")],
+                  [TextDelta("Found: 42."), Done("stop")])
+    events = await run([echo_tool(closes_reply=True), look_tool(fetches=True)], fn)
+    assert held_note(fn, "c2") == CLOSER_HELD_NOTE.format(name="echo") and held_note(fn, "c3") == CLOSER_HELD_NOTE.format(name="echo")
+    assert len(fn.seen) == 3 and not any(isinstance(e, AgentDone) for e in events[:-1])
+    started = ran(events, "echo")
+    assert len(started) == 1 and started[0].arguments == {"x": "B"}   # the latest arguments win; one run
+
+
+async def test_a_job_shaped_run_does_not_end_on_a_kept_closing_call_but_after_its_words():
+    from assistant.agent.loop import CLOSER_HELD_NOTE
+
+    fn = scripted([TextDelta("I'll check."), ToolCall("c1", "look", "{}"), Done("tool_calls")],
+                  [ToolCall("c2", "echo", '{"x":"A"}'), Done("tool_calls")],
+                  [ToolCall("c3", "echo", '{"x":"B"}'), Done("tool_calls")],
+                  [TextDelta("Found: 42."), Done("stop")])
+    events = [e async for e in run_agent("p", "m", [{"role": "user", "content": "do it"}],
+                                         [echo_tool(closes_reply=True), look_tool(fetches=True)],
+                                         stream_fn=fn, wrap_up=False, stretch=5)]
+    assert len(fn.seen) == 4 and held_note(fn, "c2") == CLOSER_HELD_NOTE.format(name="echo")
+    assert isinstance(events[-1], AgentDone) and len(ran(events, "echo")) == 1
+    assert any(isinstance(e, AssistantText) and "Found" in e.text for e in events)
+    assert not any(isinstance(e, StepLimit) for e in events)
+
+
+async def test_no_words_and_no_calls_after_a_held_closing_call_get_a_told_line_not_a_silent_end():
+    from assistant.agent.loop import CLOSER_HELD_NOTE
+
+    fn = scripted([TextDelta("I'll check."), ToolCall("c1", "look", "{}"), Done("tool_calls")],
+                  [ToolCall("c2", "echo", '{"x":"A"}'), Done("tool_calls")],
+                  [Done("stop")], [Done("stop")], [Done("stop")])
+    events = await run([echo_tool(closes_reply=True), look_tool(fetches=True)], fn)
+    assert held_note(fn, "c2") == CLOSER_HELD_NOTE.format(name="echo") and not ran(events, "echo")
+    told = [e for e in events if isinstance(e, AssistantText) and e.text.strip()]
+    assert len(told) == 2 and "looked something up" in told[-1].text    # the words, then the told line
+    assert isinstance(events[-1], AgentDone) and events[-1].steps == 5
+
+
+async def test_a_run_says_how_it_ended_and_which_closing_calls_were_left_unrun():
+    from assistant.agent.loop import END_CLOSING_CALL, END_FINAL_REPORT, END_NO_WORDS, END_WORDS
+
+    fn = scripted([TextDelta("I'll check."), ToolCall("c1", "look", "{}"), Done("tool_calls")],
+                  [ToolCall("c2", "echo", '{"x":"A"}'), Done("tool_calls")],
+                  [Done("stop")], [Done("stop")], [Done("stop")])
+    events = await run([echo_tool(closes_reply=True), look_tool(fetches=True)], fn)
+    assert events[-1].end == END_NO_WORDS and events[-1].kept == ("echo",)
+
+    fn = scripted([TextDelta("Found it."), Done("stop")])
+    events = await run([echo_tool(closes_reply=True)], fn)
+    assert events[-1].end == END_WORDS and events[-1].kept == ()
+
+    fn = scripted([TextDelta("I'll check."), ToolCall("c1", "look", "{}"), Done("tool_calls")],
+                  [TextDelta("Found it."), ToolCall("c2", "echo", '{"x":"A"}'), Done("tool_calls")])
+    events = await run([echo_tool(closes_reply=True), look_tool(fetches=True)], fn)
+    assert events[-1].end == END_CLOSING_CALL
+
+    async def report(args):
+        return "reported"
+    fn = scripted([TextDelta("Done."), ToolCall("c1", "report", "{}"), Done("tool_calls")])
+    events = await run([Tool("report", "d", {"type": "object"}, report, ends_turn=True)], fn)
+    assert events[-1].end == END_FINAL_REPORT
+
+
+async def test_markup_dropped_beside_real_calls_is_logged_by_size_only(caplog):
+    import logging
+
+    caplog.set_level(logging.WARNING, logger="assistant.agent")
+    fn = scripted([TextDelta('<tool_call>{"name": "echo", SECRETWORDS'), TextDelta("</tool_call>"),
+                   ToolCall("c1", "echo", '{"x":"A"}'), Done("tool_calls")],
+                  [TextDelta("Done."), Done("stop")])
+    events = await run([echo_tool()], fn, provider=cli_agents.AGY)
+    assert [e.name for e in events if isinstance(e, ToolStarted)] == ["echo"]
+    lines = [r.getMessage() for r in caplog.records if "markup dropped" in r.getMessage()]
+    assert len(lines) == 1 and "SECRETWORDS" not in lines[0] and "characters" in lines[0]
+    assert "SECRETWORDS" not in caplog.text
+
+
+async def test_an_emoji_alone_after_a_look_up_does_not_tell_so_the_closing_call_stays_kept():
+    from assistant.agent.loop import CLOSER_HELD_NOTE
+
+    fn = scripted([TextDelta("I'll check."), ToolCall("c1", "look", "{}"), Done("tool_calls")],
+                  [TextDelta("👍"), ToolCall("c2", "echo", '{"x":"A"}'), Done("tool_calls")],
+                  [TextDelta("Found: 42."), Done("stop")])
+    events = await run([echo_tool(closes_reply=True), look_tool(fetches=True)], fn)
+    assert held_note(fn, "c2") == CLOSER_HELD_NOTE.format(name="echo")   # a mark is not an answer: the call is kept
+    assert not any(isinstance(e, (ToolStarted, ToolResult)) and e.id == "c2" for e in events)
+    text_at = next(i for i, e in enumerate(events) if isinstance(e, AssistantText) and "Found" in e.text)
+    started = ran(events, "echo")
+    assert len(started) == 1 and events.index(started[0]) > text_at and len(fn.seen) == 3
+
+
+async def test_an_emoji_alone_and_no_words_after_it_end_on_the_told_line_not_on_the_closing_call():
+    fn = scripted([TextDelta("I'll check."), ToolCall("c1", "look", "{}"), Done("tool_calls")],
+                  [TextDelta("👍"), ToolCall("c2", "echo", '{"x":"A"}'), Done("tool_calls")],
+                  [Done("stop")], [Done("stop")], [Done("stop")])
+    events = await run([echo_tool(closes_reply=True), look_tool(fetches=True)], fn)
+    assert not ran(events, "echo")
+    assert "looked something up" in [e.text for e in events if isinstance(e, AssistantText)][-1]
+
+
+async def test_one_word_answers_in_any_script_and_a_digit_tell_so_the_closing_call_runs():
+    for word in ("네", "ใช่", "نعم", "42"):
+        fn = scripted([TextDelta("I'll check."), ToolCall("c1", "look", "{}"), Done("tool_calls")],
+                      [TextDelta(word), ToolCall("c2", "echo", '{"x":"A"}'), Done("tool_calls")])
+        events = await run([echo_tool(closes_reply=True), look_tool(fetches=True)], fn)
+        results = [e for e in events if isinstance(e, ToolResult) and e.id == "c2"]
+        assert results and not results[0].is_error and len(fn.seen) == 2, word
+
+
+async def test_a_closing_call_kept_when_a_run_ends_before_its_words_is_recorded_as_not_done_for_the_next_run():
+    from assistant.compaction import _with_steps
+    from assistant.reply_text import ReplyText
+    from assistant.server import serialize
+
+    # run 1: words, a look-up, a closing call kept; the reader leaves before the words come
+    fn1 = scripted([TextDelta("I'll check."), ToolCall("c1", "look", "{}"), Done("tool_calls")],
+                   [ToolCall("c2", "closer_react", '{"x":"A"}'), Done("tool_calls")])
+    leaves = iter([False, True])
+    events = await run([closer_tool("closer_react"), look_tool(fetches=True)], fn1, leave=lambda: next(leaves))
+    assert not any(isinstance(e, (ToolStarted, ToolResult)) and e.id == "c2" for e in events) and not ran(events, "closer_react")
+    assert events[-1].end == "left" and events[-1].kept == ("closer_react",)
+    reply = ReplyText()
+    for ev in events:
+        reply.feed(serialize(ev))
+    stored = {"role": "assistant", "content": "".join(e.text for e in events if isinstance(e, AssistantText)),
+              "steps": reply.steps_text()}
+    assert "kept, not done: closer_react" in stored["steps"]
+
+    # run 2: the next turn's model reads the stored reply with its steps, and the kept call is not in the list of what was done
+    fn2 = scripted([TextDelta("Ok."), Done("stop")])
+    msgs = [{"role": "user", "content": "q"}, {"role": "assistant", "content": _with_steps(stored["content"], stored)},
+            {"role": "user", "content": "and now?"}]
+    [e async for e in run_agent("p", "m", msgs, [closer_tool("closer_react"), look_tool(fetches=True)], stream_fn=fn2)]
+    seen_by_model = " ".join(str(m.get("content") or "") for m in fn2.seen[0].messages)
+    assert "kept, not done: closer_react" in seen_by_model

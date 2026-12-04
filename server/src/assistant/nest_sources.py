@@ -8,13 +8,14 @@ offered (a package's tools may not search the same way). Sending is not one of t
 NestCalendars is one more kind of account of calendars.Calendars ("nest:<package id>").
 
 The package's service answers through nest.Nest.provide: only its declared hosts and tools, with the owner's sign-in, and only while the
-owner lets it read that kind of data. Its answers are other people's words, fenced like any mail or event text.
+owner lets it read that kind of data. Its answers are other people's words, fenced like any mail or event text. An event id is
+`nest:<package id>:<digest>`: the id its service gave is never carried in it (an id is printed and read by models).
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from .mail import MailError, Selection
@@ -69,6 +70,28 @@ def when(v: Any, tz: Any) -> tuple[float | None, bool]:
         return (d if d.tzinfo else d.replace(tzinfo=tz)).timestamp(), False
     except ValueError:
         return None, False
+
+
+def nest_event_id(pid: str, ident: str) -> str:
+    """A Nest event's id: the package id (checked by the manifest) and a digest of the id its service gave, never the id's own text
+    (an id is printed and read by models). The digest is of the same text the id held before (its first 200 characters with the prefix),
+    so a stored key moves to exactly this one (follow/event_keys.py)."""
+    from .calendars import title_digest
+    head = f"nest:{pid}:"
+    return head + title_digest((head + ident)[:200][len(head):])
+
+
+def _date_text(v: Any) -> str:
+    """The 10-character date a value is (a date string, or a mapping's date / dateTime written as one), else ""."""
+    if isinstance(v, Mapping):
+        v = v.get("date") or v.get("dateTime") or v.get("date_time")
+    s = str(v).strip() if v is not None and not isinstance(v, (bool, int, float)) else ""
+    if len(s) != 10:
+        return ""
+    try:
+        return date.fromisoformat(s).isoformat()
+    except ValueError:
+        return ""
 
 
 class NestMail:
@@ -144,7 +167,7 @@ class NestMail:
         fields = spec.get("fields") or {}
         return {"uid": uid, "from": _text(_field(r, fields, "from")), "to": _text(_field(r, fields, "to")), "cc": _text(_field(r, fields, "cc")),
                 "subject": _text(_field(r, fields, "subject")), "date": _text(_field(r, fields, "date")), "message_id": "", "references": "",
-                "text": _text(_field(r, fields, "text"))[:48_000], "attachments": []}
+                "text": _text(_field(r, fields, "text")), "attachments": []}
 
     def _ids(self, p: Any, action: str, sel: Selection) -> list[tuple[str, str]]:
         if action not in CHANGES or CHANGES[action] not in p.provides["mail"]:
@@ -208,12 +231,20 @@ class NestCalendars:
             whole = bool(_field(r, fields, "all_day")) or whole
             if (whole and not all_day) or (stop or at) < start.timestamp() or at >= end.timestamp():
                 continue
-            ident = str(_field(r, fields, "id") or int(at))
-            out.append({"id": f"nest:{p.id}:{ident}"[:200], "title": _text(_field(r, fields, "title"))[:200], "start": at,
+            first = _date_text(_field(r, fields, "start"))   # a date alone is the event's own day (no zone is put on it)
+            last = ""
+            if first and whole:
+                end_date = _date_text(_field(r, fields, "end"))
+                last = (date.fromisoformat(end_date) - timedelta(days=1)).isoformat() if end_date > first else first
+            own_id = _field(r, fields, "id")
+            ident = str(own_id or (first if first and whole else int(at)))
+            legacy = nest_event_id(p.id, str(int(at))) if not own_id and first and whole else ""
+            out.append({"id": nest_event_id(p.id, ident), "title": _text(_field(r, fields, "title"))[:200], "start": at,
                         "where": _text(_field(r, fields, "where"))[:200], "all_day": whole,
                         **({"end": stop} if stop and stop >= at else {}),
-                        **({"day": datetime.fromtimestamp(at, tz).date().isoformat()} if whole else {})})
+                        **({"day": first or datetime.fromtimestamp(at, tz).date().isoformat()} if whole else {}),
+                        **({"last_day": last} if last else {}), **({"legacy_id": legacy} if legacy else {})})
         return out
 
 
-__all__ = ["NestCalendars", "NestMail", "when"]
+__all__ = ["NestCalendars", "NestMail", "nest_event_id", "when"]

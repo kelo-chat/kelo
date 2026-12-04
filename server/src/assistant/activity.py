@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import unicodedata
 import time
 from collections.abc import Callable
 from datetime import datetime
@@ -57,6 +58,49 @@ KEEP_APPROVALS = 3000
 # How the apps' "Past approvals" list sorts a decision: allow, deny, expired (a request nobody answered); the rest as it is
 APPROVAL_RESULTS = {"allowed_once": "allow", "allowed_always": "allow", "allowed_by_rule": "allow", "denied": "deny", "expired": "expired"}
 KEEP_NOTIFICATIONS = 1000
+# Titles are short labels: past their width they end with a visible "…" (told, never silent). Bodies are never cut here.
+TASK_TITLE_CHARS = 80      # OPEN p-caps-owner-texts (no source: task list title width, listed in the hand-in)
+NOTE_TITLE_CHARS = 120     # OPEN p-caps-owner-texts (no source: notification title width, listed in the hand-in)
+RESULT_CHARS = 160         # OPEN p-caps-owner-texts (no source: a task's one-line result, and its failure line; listed in the hand-in)
+
+
+_ZWJ, _VS16, _VS15 = "\u200d", "\ufe0f", "\ufe0e"
+_THAI_SARA_AM = 0x0E33     # Thai SARA AM (category Lo, a spacing mark: never starts a grapheme)
+
+
+def _joins_previous(ch: str) -> bool:
+    """A character that belongs to the one before it (the stdlib's category, not the combining class: a Thai or Devanagari vowel
+    sign has class 0): a mark (Mn, Mc, Me), a Hangul vowel or final jamo (U+1160-U+11FF, U+D7B0-U+D7FF, a decomposed syllable),
+    the keycap (U+20E3), a joiner, a variation selector, a skin tone, a tag."""
+    cp = ord(ch)
+    return (unicodedata.category(ch) in ("Mn", "Mc", "Me") or 0x1160 <= cp <= 0x11FF or 0xD7B0 <= cp <= 0xD7FF or cp == 0x20E3
+            or cp == _THAI_SARA_AM or ch in (_ZWJ, _VS16, _VS15) or 0x1F3FB <= cp <= 0x1F3FF or 0xE0020 <= cp <= 0xE007F)
+
+
+def _is_virama(ch: str) -> bool:
+    """A virama (combining class 9: Hindi U+094D and its siblings): the consonant after it joins the conjunct (UAX #29 GB9c)."""
+    return unicodedata.combining(ch) == 9
+
+
+def told(text: str, n: int) -> str:
+    """`text` as it is when it fits in `n` characters; else cut to n with a visible "…" at the end (a told shortening). The cut moves
+    back to a character border: never between a letter and its accent, inside an emoji sequence or inside a flag."""
+    text = str(text or "")
+    if len(text) <= n:
+        return text
+    cut = n - 1
+    while 0 < cut < len(text) and (_joins_previous(text[cut]) or text[cut - 1] == _ZWJ or _is_virama(text[cut - 1])):
+        cut -= 1
+    if 0 < cut < len(text) and text[cut] in _REGIONAL and text[cut - 1] in _REGIONAL:
+        run = 0
+        while cut - run - 1 >= 0 and text[cut - run - 1] in _REGIONAL:   # a flag is a pair: never half of one
+            run += 1
+        if run % 2:
+            cut -= 1
+    return text[:cut].rstrip() + "…"
+
+
+_REGIONAL = frozenset(chr(c) for c in range(0x1F1E6, 0x1F200))
 RESTART_RESULT = N_("Stopped because the server restarted")   # the result of a task a restart cut off (not something the user did)
 
 # Approvals that may be remembered per site, and under which kind. A rule allows the same kind of step on the same site later.
@@ -69,7 +113,9 @@ RULE_KINDS: dict[str, str] = {"browser_click": "browser_action", "browser_type":
 KIND_LABELS = {"browser_action": N_("Clicking and typing on a site"), "login": N_("Typing a saved login"),
                "install": N_("Installing a program in the work room"), "web_read": N_("Reading a web page on a site")}
 NEVER_REMEMBER = ("forget_", "confirm_purchase", "checkout_review", "order_preapprove", "checkout_submit", "purchase_result", "browser_fill_card", "wallet_", "browser_upload", "find_login_code",   # the last two: every time
-                  "task_allow")   # the setup question of a conditional task is asked once, never remembered
+                  "task_allow",   # the setup question of a conditional task is asked once, never remembered
+                  "follow_confirm_change",   # a mail's report taken into a booking: the owner is asked each time, in a chat and in a scheduled job
+                  "follow_stop", "follow_remove")   # outside text can ask for these: the card is never remembered
 
 
 def restart_results() -> list[str]:
@@ -125,6 +171,12 @@ def is_short_reply(text: str) -> bool:
     return len(re.sub(r"[\W_]+", "", _TIME_TAG.sub("", text or ""))) <= SHORT_REPLY_CHARS
 
 
+def owner_title(r: dict[str, Any]) -> str:
+    """What the owner reads as a task's title in the apps: the original when the task is about words someone else wrote (shown_title),
+    else the title. Every app-facing route uses this; every model-facing read uses `title` (the label)."""
+    return str(r.get("shown_title") or r["title"])
+
+
 def task_title(current: str, earlier_user_messages: list[str], limit: int = 40) -> str:
     """The title of a reply's task: from the owner's message, or, when that is only a short answer to a question of the assistant
     ("제가 할까요?" → "너가"), from their latest earlier message that said what to do (owner 2026-11-14)."""
@@ -170,6 +222,8 @@ class Activity:
                              ("wait_noted", "INTEGER NOT NULL DEFAULT 0"), ("steps", "TEXT NOT NULL DEFAULT ''")):
                 if col not in have:   # going on after a restart or a model outage (resume.py)
                     store._db.execute(f"ALTER TABLE tasks ADD COLUMN {col} {ddl}")
+            if "shown_title" not in have:   # what the owner reads as the title when it differs from the label a model reads (proactive.py)
+                store._db.execute("ALTER TABLE tasks ADD COLUMN shown_title TEXT NOT NULL DEFAULT ''")
             if "reusable" not in have:   # whether the finished run is worth keeping as a skill (skill_worth.py); NULL = not judged yet
                 store._db.execute("ALTER TABLE tasks ADD COLUMN reusable INTEGER")
             store._db.execute("CREATE TABLE IF NOT EXISTS resume_offers (message_id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, "
@@ -178,6 +232,8 @@ class Activity:
             for col in ("kind", "target", "via", "edit_field", "edit_before", "edit_after"):
                 if col not in log_cols:   # the tool's effect kind, the recipient shown, who answered, and the owner's fix of the message
                     store._db.execute(f"ALTER TABLE approval_log ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+            if "signed_with" not in log_cols:   # the signature version the server accepted for a payment: 1 (v1), 2 (v2), 0 (not signed)
+                store._db.execute("ALTER TABLE approval_log ADD COLUMN signed_with INTEGER NOT NULL DEFAULT 0")
             note_cols = {r[1] for r in store._db.execute("PRAGMA table_info(notifications)")}
             if "followup_id" not in note_cols:
                 store._db.execute("ALTER TABLE notifications ADD COLUMN followup_id INTEGER")   # a follow-up's notification (followups.py)
@@ -245,7 +301,7 @@ class Activity:
             args += [status, self._clock()]
         if result is not None:
             sets.append("result = ?")
-            args.append(result[:160])
+            args.append(told(result, RESULT_CHARS))
         if seen is not None:
             sets.append("seen = ?")
             args.append(int(seen))
@@ -293,13 +349,16 @@ class Activity:
         """A task's resume record already names this hidden message (a handoff turn that was started on it)."""
         return bool(self.store._all("SELECT 1 AS x FROM tasks WHERE json_extract(resume, '$.message_id') = ? LIMIT 1", (message_id,)))
 
-    def start_task(self, title: str, source: str = "chat", turn_id: str = "", *, once_key: str = "") -> int:
+    def start_task(self, title: str, source: str = "chat", turn_id: str = "", *, once_key: str = "", shown_title: str = "") -> int:
+        """`title` is what a model may read (a label when the task is about words someone else wrote); `shown_title`, when given, is what
+        the owner reads in the apps (the original). The app-facing API shows shown_title; every model-facing read uses title."""
         if once_key:   # a delivery's task: the same key gives back the task it made
             got = self.store._all("SELECT id FROM tasks WHERE once_key = ?", (once_key,))
             if got:
                 return int(got[0]["id"])
-        tid = int(self.store._run("INSERT INTO tasks(turn_id, title, status, source, started_at, seen, once_key) VALUES(?,?,?,?,?,0,?)",
-                                  (turn_id, (title or t("Conversation"))[:80], "running", source, self._clock(), once_key)).lastrowid or 0)
+        tid = int(self.store._run("INSERT INTO tasks(turn_id, title, status, source, started_at, seen, once_key, shown_title) VALUES(?,?,?,?,?,0,?,?)",
+                                  (turn_id, told(title or t("Conversation"), TASK_TITLE_CHARS), "running", source, self._clock(), once_key,
+                                   told(shown_title or "", TASK_TITLE_CHARS))).lastrowid or 0)
         self.store._run("DELETE FROM tasks WHERE id <= ? - ?", (tid, KEEP_TASKS))
         self.store._run("DELETE FROM trail_labels WHERE run_id GLOB '[0-9]*' AND CAST(run_id AS INTEGER) <= ? - ?", (tid, KEEP_TASKS))   # the labels go with the run (data_trail.py)
         return tid
@@ -307,7 +366,21 @@ class Activity:
     def rename_task(self, task_id: int, title: str) -> None:
         """A better title for a task (task_names.py). The Work screen reads /api/tasks, so the next refresh shows it."""
         if title.strip():
-            self.store._run("UPDATE tasks SET title = ? WHERE id = ?", (title.strip()[:80], task_id))
+            self.store._run("UPDATE tasks SET title = ? WHERE id = ?", (told(title.strip(), TASK_TITLE_CHARS), task_id))
+
+    def root_task(self, task_id: int) -> int:
+        """The first task of a job tree: follows the task that delegated this one (parent_id) and the task this one went on from after a
+        restart, a pause for the owner or a Continue (resumed_from). A task with neither is its own root."""
+        seen: set[int] = set()
+        current = int(task_id or 0)
+        while current and current not in seen:
+            seen.add(current)
+            rows = self.store._all("SELECT parent_id, resumed_from FROM tasks WHERE id = ?", (current,))
+            nxt = int((rows[0]["parent_id"] or rows[0]["resumed_from"] or 0)) if rows else 0
+            if not nxt:
+                break
+            current = nxt
+        return current
 
     def link_task(self, task_id: int, parent_id: int | None, worker_id: str = "") -> None:
         """A task that a background job (workers.py) ran, or that took its report: tied to the task that started the job, so the
@@ -321,7 +394,7 @@ class Activity:
                     input_tokens: int = 0, output_tokens: int = 0, result_from: str = "") -> dict[str, Any] | None:
         """`result_from`: the text the task's one-line result is taken from (the reply's last part); `answer` is stored whole."""
         if status == "failed":
-            result = t("Failed: {error}", error=error)[:160] if error else t("It failed")
+            result = told(t("Failed: {error}", error=error), RESULT_CHARS) if error else t("It failed")
         elif status == "stopped":
             result = result_line(result_from or answer) or t("Stopped partway")
         elif status == "waiting_model":
@@ -332,7 +405,7 @@ class Activity:
             result = result_line(result_from or answer) or t("Finished")
         self.store._run("UPDATE tasks SET status = ?, result = ?, answer = ?, error = ?, finished_at = ?, seen = ?, input_tokens = ?, "
                         "output_tokens = ?, reusable = NULL WHERE id = ?",   # a new finish is judged on its own (skill_worth.py)
-                        (status, result, answer[:20000], error[:500], self._clock(), int(seen), input_tokens, output_tokens, task_id))
+                        (status, result, answer, error, self._clock(), int(seen), input_tokens, output_tokens, task_id))
         return self.task(task_id)
 
     def set_outcome(self, task_id: int, text: str) -> dict[str, Any] | None:
@@ -348,7 +421,7 @@ class Activity:
     def set_steps(self, task_id: int, steps: str) -> None:
         """The tool steps of a finished run as a short JSON summary (skill_lessons.run_steps): read by the nightly look-back for lessons.
         Never the tool arguments or results."""
-        self.store._run("UPDATE tasks SET steps = ? WHERE id = ?", (steps[:4000], task_id))
+        self.store._run("UPDATE tasks SET steps = ? WHERE id = ?", (steps, task_id))
 
     def steps_json(self, task_id: int) -> str:
         """tasks.steps of one task ("" when none): the tool names a finished run kept (skill_lessons.run_steps)."""
@@ -369,7 +442,7 @@ class Activity:
 
     def _task(self, r: dict[str, Any], full: bool = False) -> dict[str, Any]:
         src = r["source"]
-        out = {"id": r["id"], "turn_id": r["turn_id"], "title": r["title"], "status": r["status"], "result": r["result"], "source": src,
+        out = {"id": r["id"], "turn_id": r["turn_id"], "title": r["title"], "shown_title": r.get("shown_title") or "", "status": r["status"], "result": r["result"], "source": src,
                "schedule_id": int(src.split(":", 1)[1]) if src.startswith("schedule:") and src.split(":", 1)[1].isdigit() else None,
                "started_at": r["started_at"], "finished_at": r["finished_at"], "seen": bool(r["seen"]),
                "day": datetime.fromtimestamp(r["started_at"], self._tz()).strftime("%Y-%m-%d"),
@@ -413,15 +486,16 @@ class Activity:
         now = self._clock()
         self.store._run("INSERT OR REPLACE INTO approval_log(id, task_id, tool, label, site, detail, decision, asked_at, answered_at, rule_id, "
                         "unattended, kind, target) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (approval_id, task_id, tool, label, site, detail[:300], decision, now, None if decision == "pending" else now,
-                         rule_id, int(unattended), kind, target[:200]))
+                        (approval_id, task_id, tool, label, site, detail, decision, now, None if decision == "pending" else now,
+                         rule_id, int(unattended), kind, target))
         self.store._run("DELETE FROM approval_log WHERE rowid <= (SELECT MAX(rowid) FROM approval_log) - ?", (KEEP_APPROVALS,))
 
-    def answer_approval(self, approval_id: str, decision: str, via: str = "") -> None:
+    def answer_approval(self, approval_id: str, decision: str, via: str = "", signed_with: int = 0) -> None:
         """Only the first answer counts: a late reply cannot turn an expired request into an allowed one. `via`: where the answer came
-        from (app, notification, messenger); "" for a decision nobody gave (expired, cancelled)."""
-        self.store._run("UPDATE approval_log SET decision = ?, answered_at = ?, via = ? WHERE id = ? AND decision = 'pending'",
-                        (decision, self._clock(), via, approval_id))
+        from (app, notification, messenger); "" for a decision nobody gave (expired, cancelled). `signed_with`: the signature version
+        the server accepted for a payment (1 or 2), 0 when nothing was signed."""
+        self.store._run("UPDATE approval_log SET decision = ?, answered_at = ?, via = ?, signed_with = ? WHERE id = ? AND decision = 'pending'",
+                        (decision, self._clock(), via, int(signed_with), approval_id))
 
     def note_edit(self, approval_id: str, field: str, before: str, after: str) -> None:
         """The owner fixed the outgoing message before allowing it: both versions, secrets hidden and short (approval_edit.py)."""
@@ -534,11 +608,12 @@ class Activity:
     # ------------------------------------------------------------------ notifications
     def notify(self, type_: str, title: str, body: str = "", *, task_id: int | None = None, approval_id: str | None = None,
                schedule_id: int | None = None, payment_id: int | None = None, push: bool = True, followup_id: int | None = None,
-               provider: str = "", urgent: bool = False, once_key: str = "", push_again: bool = False) -> int:
+               provider: str = "", urgent: bool = False, once_key: str = "", push_again: bool = False, mirror: bool = True) -> int:
         """Adds a notification. `push`: also wake the phones (false when the user is following the reply right now). `provider`: the
         provider it is about (cli_update: the apps open My → Model at that CLI). `once_key`: one notification per delivery key; the same
         key gives back the existing one, and `push_again` wakes the phones with it again while it is unseen (the phones read after their
-        last id, so the same row is never shown twice)."""
+        last id, so the same row is never shown twice). `mirror`: false keeps the row out of the messengers (channels/manager.py notify): a row
+        about a messenger's own failure is never sent back through that messenger."""
         title, body = scrub(title), scrub(body)   # a key never goes into a notification (agent/found_secrets.py)
         if once_key:
             got = self.store._all("SELECT id, seen FROM notifications WHERE once_key = ?", (once_key,))
@@ -546,34 +621,43 @@ class Activity:
                 nid = int(got[0]["id"])
                 if push_again and not got[0]["seen"] and self.on_notify is not None:
                     try:
-                        self.on_notify({"id": nid, "type": type_, "task_id": task_id, "approval_id": approval_id, "schedule_id": schedule_id})
+                        self.on_notify({"id": nid, "type": type_, "task_id": task_id, "approval_id": approval_id, "schedule_id": schedule_id,
+                                        "mirror": mirror})
                     except Exception:  # noqa: BLE001
                         logging.getLogger("uvicorn.error").warning("push: could not queue a %s push", type_)
                 return nid
         nid = int(self.store._run("INSERT INTO notifications(type, title, body, task_id, approval_id, schedule_id, payment_id, created_at, "
                                   "followup_id, provider, urgent, once_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                                  (type_, title[:120], body[:400], task_id, approval_id, schedule_id, payment_id, self._clock(), followup_id,
+                                  (type_, told(title, NOTE_TITLE_CHARS), body, task_id, approval_id, schedule_id, payment_id, self._clock(), followup_id,
                                    provider, int(bool(urgent)), once_key)).lastrowid or 0)
         self.store._run("DELETE FROM notifications WHERE id <= ? - ?", (nid, KEEP_NOTIFICATIONS))
         if push and self.on_notify is not None:
             try:   # ids only: the push never carries the title or body
-                self.on_notify({"id": nid, "type": type_, "task_id": task_id, "approval_id": approval_id, "schedule_id": schedule_id})
+                self.on_notify({"id": nid, "type": type_, "task_id": task_id, "approval_id": approval_id, "schedule_id": schedule_id,
+                                "mirror": mirror})
             except Exception:  # noqa: BLE001 - a push problem never breaks the notification itself
                 logging.getLogger("uvicorn.error").warning("push: could not queue a %s push", type_)
         return nid
+
+    # notifications with the source of their task (LEFT JOIN: a note without a task has task_source "")
+    _NOTE_SQL = "SELECT n.*, t.source AS task_source FROM notifications n LEFT JOIN tasks t ON t.id = n.task_id"
 
     @staticmethod
     def _note(r: dict[str, Any]) -> dict[str, Any]:
         return {"id": r["id"], "type": r["type"], "title": r["title"], "body": r["body"], "task_id": r["task_id"], "approval_id": r["approval_id"],
                 "schedule_id": r["schedule_id"], "payment_id": r["payment_id"], "followup_id": r.get("followup_id"), "created_at": r["created_at"],
-                "seen": bool(r["seen"]), "provider": r.get("provider") or "", "urgent": bool(r.get("urgent"))}
+                "seen": bool(r["seen"]), "provider": r.get("provider") or "", "urgent": bool(r.get("urgent")),
+                "task_source": r.get("task_source") or ""}   # the source of the task a note is about ("" when none): "chat" opens the chat
 
     def notification(self, nid: int) -> dict[str, Any] | None:
-        rows = self.store._all("SELECT * FROM notifications WHERE id = ?", (nid,))
+        rows = self.store._all(self._NOTE_SQL + " WHERE n.id = ?", (nid,))
         return self._note(rows[0]) if rows else None
 
-    def notifications(self, after: int = 0, limit: int = 50) -> dict[str, Any]:
-        rows = self.store._all("SELECT * FROM notifications WHERE id > ? ORDER BY id DESC LIMIT ?", (after, max(1, min(limit, 200))))
+    def notifications(self, after: int = 0, limit: int = 50, order: str = "desc") -> dict[str, Any]:
+        """The notes above `after`: newest first (the default, what the apps read on their first look), or oldest first
+        (order="asc": a phone pages forward from its cursor, so no note between two pages is skipped)."""
+        direction = "ASC" if order == "asc" else "DESC"
+        rows = self.store._all(self._NOTE_SQL + f" WHERE n.id > ? ORDER BY n.id {direction} LIMIT ?", (after, max(1, min(limit, 200))))
         last = self.store._all("SELECT COALESCE(MAX(id), 0) AS m FROM notifications")[0]["m"]
         return {"items": [self._note(r) for r in rows], "unseen": self.unseen_notifications(), "last_id": last}
 

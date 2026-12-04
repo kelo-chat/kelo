@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 from fastapi import Depends, HTTPException, Request
 from .. import i18n
+from ..activity import owner_title
 from ..api.schemas import SeenIn
 from ..server import HELD_STATUS
 from ..turn_engine import Turn
@@ -54,6 +55,7 @@ def router(ctx: AppContext) -> APIRouter:
     def live_fields(task: dict[str, Any]) -> dict[str, Any]:
         t = turns.get(task["turn_id"])
         running = t is not None and not t.done
+        task = {**{k: v for k, v in task.items() if k != "shown_title"}, "title": owner_title(task)}   # the owner reads the original
         return {**task, "live_status": live_line(t) if running and t else None,
                 "turn_available": t is not None}
 

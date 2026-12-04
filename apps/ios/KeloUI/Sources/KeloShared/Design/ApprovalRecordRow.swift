@@ -27,9 +27,9 @@ public struct ApprovalRecordRow: View {
     public var body: some View {
         HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(a.label.isEmpty ? a.tool : a.label).font(KeloFont.body).foregroundStyle(c.ink).lineLimit(3)
+                ApprovalValueText(a.label.isEmpty ? a.tool : a.label).font(KeloFont.body).foregroundStyle(c.ink)
                 let sub = [a.site, a.detail].filter { !$0.isEmpty }.joined(separator: " · ")
-                if !sub.isEmpty { Text(sub).font(KeloFont.small).foregroundStyle(c.muted).lineLimit(3) }
+                if !sub.isEmpty { ApprovalValueText(sub).font(KeloFont.small).foregroundStyle(c.muted) }
                 if !when.isEmpty { Text(when).font(KeloFont.label).foregroundStyle(c.muted) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

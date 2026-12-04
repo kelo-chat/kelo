@@ -5,5 +5,7 @@
     <string name="approval_sign_subtitle">Bestätigen Sie mit Fingerabdruck oder Gesicht</string>
     <string name="approval_sign_failed">Diese Zahlung konnte auf diesem Telefon nicht freigegeben werden. Bitte versuchen Sie es erneut.</string>
     <string name="approval_sign_key_lost">Der Freigabeschlüssel dieses Telefons fehlt. Koppeln Sie dieses Telefon erneut mit dem Server.</string>
+    <string name="approval_key_pair_again">Zahlungen lassen sich auf diesem Telefon nicht freigeben: Der Server hat einen anderen Freigabeschlüssel für es gespeichert. Entferne dieses Telefon unter Geräte und koppele es neu.</string>
+    <string name="approval_key_not_registered">Der Zahlungs-Freigabeschlüssel dieses Telefons konnte nicht auf dem Server registriert werden. Kelo versucht es später erneut.</string>
     <string name="approval_pay_on_phone">Zahlungen bitte in der Kelo-App auf dem Telefon freigeben.</string>
 </resources>

@@ -514,6 +514,35 @@ function Invoke-KeloInstall {
   Step (Say "Preparing Python and Kelo's packages" 'Python과 Kelo 패키지 준비 중') ([scriptblock]::Create("& '$Uv' sync --frozen --no-dev"))
   Install-Launcher
 
+  function Get-HostLocaleEnv {
+    $tz = ""
+    try {
+      $null = [Windows.Globalization.Calendar, Windows.Globalization, ContentType = WindowsRuntime]
+      $tz = (New-Object Windows.Globalization.Calendar).GetTimeZone()
+    } catch {
+      try {
+        $iana = ""
+        if ([System.TimeZoneInfo]::TryConvertWindowsIdToIanaId([System.TimeZoneInfo]::Local.Id, [ref]$iana)) {
+          $tz = $iana
+        }
+      } catch {}
+    }
+    $lang = ""
+    try {
+      $list = Get-WinUserLanguageList
+      if ($list -and $list.Count -gt 0) { $lang = [string]$list[0].LanguageTag }
+    } catch {}
+    if (-not $lang) {
+      try { $lang = [string](Get-UICulture).Name } catch {}
+    }
+    $tz = ($tz -replace '[^A-Za-z0-9_/+-]', '')
+    $lang = ($lang -replace '[^A-Za-z0-9_/+-]', '')
+    return @{ Tz = $tz; Lang = $lang }
+  }
+  $hostLocale = Get-HostLocaleEnv
+  if ($hostLocale.Tz) { $env:KELO_HOST_TZ = $hostLocale.Tz }
+  if ($hostLocale.Lang) { $env:KELO_HOST_LANG = $hostLocale.Lang }
+
   $env:KELO_CMD = 'kelo'
   if ($Interactive) {
     Write-Host ''

@@ -14,7 +14,8 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from .i18n import t
-from .providers import ChatRequest, TextDelta
+from .providers import ChatRequest, whole_text
+from .tool_error import ToolError
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS journal (
@@ -24,11 +25,29 @@ CREATE TABLE IF NOT EXISTS journal_days (date TEXT PRIMARY KEY, status TEXT NOT 
 """
 
 LOOKBACK_DAYS = 7          # the daily job looks this far back for days not written yet
-MAX_INPUT_CHARS = 12_000
+MAX_INPUT_CHARS = 12_000   # source: owner 2026-11-22 diary 12,000 characters
 PROMPT = ("You keep a short journal of the days a user spent with their personal assistant. Below is one day of their conversation. "
           "Write 1 to 3 entries about what mattered that day (what the user did, decided, felt or got done), in the user's language, "
           "warm and concrete, never inventing anything. Reply with JSON only: "
           '[{"title": "at most 20 characters", "summary": "one or two sentences, at most 200 characters"}]')
+
+
+def fit_lines(lines: list[str], limit: int) -> tuple[list[str], int]:
+    """The lines within `limit` characters. When they all fit, they are returned whole. Otherwise every line keeps its start, cut
+    at the longest allowance that still fits (short lines stay whole, long ones are shortened), so no message disappears.
+    Returns (lines, characters left out)."""
+    total = sum(len(x) for x in lines)
+    if total <= limit:
+        return lines, 0
+    lo, hi = 0, max(len(x) for x in lines)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if sum(min(len(x), mid) for x in lines) <= limit:
+            lo = mid
+        else:
+            hi = mid - 1
+    cut = [x[:lo] for x in lines]
+    return cut, total - sum(len(x) for x in cut)
 
 
 def parse_entries(text: str) -> list[dict[str, str]]:
@@ -39,12 +58,13 @@ def parse_entries(text: str) -> list[dict[str, str]]:
             data = json.loads(m.group(0))
             for it in data if isinstance(data, list) else []:
                 if isinstance(it, dict) and str(it.get("summary") or "").strip():
-                    items.append({"title": str(it.get("title") or "").strip()[:40] or t("A day"), "summary": str(it["summary"]).strip()[:400]})
+                    items.append({"title": str(it.get("title") or "").strip()[:40] or t("A day"),   # OPEN: no source for 40 characters of a title (kept from main)
+                                  "summary": str(it["summary"]).strip()})
         except ValueError:
             items = []
     if not items and (body := (text or "").strip()):
-        items = [{"title": t("A day"), "summary": body[:400]}]
-    return items[:3]
+        items = [{"title": t("A day"), "summary": body}]
+    return items[:3]   # source: owner 2026-11-22 diary 1-3 entries per day
 
 
 class Journal:
@@ -91,30 +111,32 @@ class Journal:
             self._set_day(date, "pending", "no model is set")
             return {"date": date, "status": "pending", "reason": "no model is set", "items": self.entries(date=date)}
         provider, model = chosen
-        lines, size = [], 0
+        lines: list[str] = []
+        labels: list[int] = []   # the length of each line's "Who: " label: what is left of a line that has no text
         for m in msgs:
             if m["role"] == "user" and str(m["content"]).startswith(("[Handoff from a background job", "[Handoff from a watcher")):
                 who = "Background job report"           # not the user's words
             else:
                 who = "User" if m["role"] == "user" else "Assistant"
             text = re.sub(r"^\s*\[[^\]]*\]\s*\[client_timezone=[^\]]*\]\s*", "", str(m["content"]))
-            line = f"{who}: {text.strip()[:500]}"
-            if size + len(line) > MAX_INPUT_CHARS:
-                break
-            lines.append(line)
-            size += len(line)
-        req = ChatRequest(model=model, messages=[{"role": "system", "content": PROMPT}, {"role": "user", "content": f"Date: {date}\n\n" + "\n".join(lines)}],
-                          tools=[], extra={})
-        parts: list[str] = []
+            lines.append(f"{who}: {text.strip()}")
+            labels.append(len(f"{who}: "))
+        # the owner's 12,000 characters (MAX_INPUT_CHARS) are the whole day's text, the line breaks between the lines included;
+        # when the day is longer, every message keeps its start and the cut is told, with how many messages got no text at all
+        full = list(lines)
+        lines, left = fit_lines(lines, MAX_INPUT_CHARS - max(0, len(lines) - 1))
+        no_text = sum(1 for whole, cut, label in zip(full, lines, labels) if len(cut) <= label < len(whole))
+        told = (f"[{left} characters of longer messages left out; {no_text} of {len(full)} messages got no text; "
+                "each message that has text is shown from its start]\n" if left else "")
+        req = ChatRequest(model=model, messages=[{"role": "system", "content": PROMPT},
+                                                 {"role": "user", "content": f"Date: {date}\n\n" + told + "\n".join(lines)}], tools=[], extra={})
         try:
-            async for ev in self.stream_fn(provider, req, **self.key_args(provider)):
-                if isinstance(ev, TextDelta):
-                    parts.append(ev.text)
+            text = await whole_text(self.stream_fn(provider, req, **self.key_args(provider)))   # a cut day raises: the day is failed, written again later
         except Exception as e:  # noqa: BLE001
             reason = f"{type(e).__name__}: {str(e)[:160]}"
             self._set_day(date, "failed", reason)
             return {"date": date, "status": "failed", "reason": reason, "items": self.entries(date=date)}
-        items = parse_entries("".join(parts))
+        items = parse_entries(text)
         if not items:
             self._set_day(date, "failed", "the model gave no entries")
             return {"date": date, "status": "failed", "reason": "the model gave no entries", "items": self.entries(date=date)}
@@ -185,7 +207,7 @@ def journal_tools(journal: Journal) -> list[Any]:
         try:
             items = journal.search(start=start, end=end, keyword=keyword, limit=int(args.get("limit") or 30))
         except ValueError:
-            return "error: dates must look like 2026-11-06"
+            return ToolError("error: dates must look like 2026-11-06")
         today = datetime.fromtimestamp(journal.clock(), journal.tz()).date().isoformat()
         if not items:
             return (f"No journal entries{f' from {start}' if start else ''}{f' to {end}' if end else ''}"

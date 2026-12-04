@@ -7,7 +7,7 @@ import pytest
 from assistant.agent import AgentDone, AssistantText, Tool, ToolStarted, run_agent
 from assistant.agent.loop import TEXT_CALL_NUDGE
 from assistant.agent.textcalls import TextCallFilter, read_blocks, strip_text_calls
-from assistant.providers import Done, TextDelta
+from assistant.providers import Done, TextDelta, cli_agents
 
 # seen on the owner's phone (Gemini 3.8 Flash Medium through agy): the JSON even ends in `" function}}`
 PHONE_SAMPLE = ('<tool_call>{"id": "call_add_service_key_telegram", "type": "function", "function": {"name": "add_service_key", '
@@ -53,15 +53,22 @@ def test_the_real_stored_reply_is_recovered_as_its_call_and_never_shown(size):
 
 
 @pytest.mark.parametrize("text, call", [
-    ('<function_call>{"name": "web_search", "arguments": {"q": "x"}}</function_call>', ("web_search", {"q": "x"})),
-    ('<function=web_search>{"q": "x"}</function>', ("web_search", {"q": "x"})),
-    ('```json\n{"name": "web_search", "arguments": {"q": "x"}}\n```', ("web_search", {"q": "x"})),
     ('<tool_call>\n{"name": "web_search", "parameters": {"q": "x"},}\n', ("web_search", {"q": "x"})),   # no closing tag, trailing comma
-    ('<tool_use>{"tool": "web_search", "input": {"q": "x"}}</tool_use>', ("web_search", {"q": "x"})),
 ])
 def test_other_wrappers_models_use(text, call):
     shown, read = through("Looking. " + text, 2)
     assert shown == "Looking. " and [(n, json.loads(a)) for _, n, a in read.calls] == [call]
+
+
+@pytest.mark.parametrize("text", [
+    '<function_call>{"name": "web_search", "arguments": {"q": "x"}}</function_call>',
+    '<function=web_search>{"q": "x"}</function>',
+    '```json\n{"name": "web_search", "arguments": {"q": "x"}}\n```',
+    '<tool_use>{"tool": "web_search", "input": {"q": "x"}}</tool_use>',
+])
+def test_other_wrappers_are_not_the_protocol_and_are_shown(text):
+    shown, read = through("Looking. " + text, 2)
+    assert shown == "Looking. " + text and not read.calls and not read.unreadable
 
 
 @pytest.mark.parametrize("text", [
@@ -114,7 +121,7 @@ def chunks(text, size=4):
 
 async def run(fn, messages=None):
     msgs = messages or [{"role": "user", "content": "do it"}]
-    return [e async for e in run_agent("p", "m", msgs, [echo_tool()], stream_fn=fn)]
+    return [e async for e in run_agent(cli_agents.AGY, "m", msgs, [echo_tool()], stream_fn=fn)]
 
 
 def said(events):
@@ -140,7 +147,7 @@ async def test_the_real_stored_reply_runs_its_tool_in_the_loop_and_nothing_raw_i
         return "saved"
     tool = Tool("add_service_key", "add a key", {"type": "object", "properties": {}}, handler)
     fn = scripted([*chunks(REAL_REPLY), Done("stop")], [TextDelta("등록했어요"), Done("stop")])
-    events = [e async for e in run_agent("p", "m", [{"role": "user", "content": "지금보낼게"}], [tool], stream_fn=fn)]
+    events = [e async for e in run_agent(cli_agents.AGY, "m", [{"role": "user", "content": "지금보낼게"}], [tool], stream_fn=fn)]
     assert got == [REAL_ARGS] and said(events) == "등록했어요"
     done = events[-1]
     assert isinstance(done, AgentDone) and all("<tool_call" not in str(m.get("content")) for m in done.new_messages)
@@ -181,5 +188,5 @@ def test_parts_split_where_a_block_was_taken_out(size):
     assert "".join(p for parts in calls for p in parts) == 'Asking now.Waiting. ```json\n{"a": 1}\n```'   # an ordinary block stays
     assert sum(len(parts) - 1 for parts in calls) == 1 and len(f.blocks) == 1   # one cut, where the call was
     f = TextCallFilter()
-    assert f.feed_parts("Asking now." + WELL_FORMED + "Waiting.") == ["Asking now.", "Waiting."]
+    assert f.feed_parts("Asking now." + WELL_FORMED + "Waiting.") + f.finish_parts() == ["Asking now.", "", "Waiting."]   # the cut is found at the end of the step
     assert TextCallFilter().feed_parts("a\x00b") == ["ab"]   # the model's own text never makes a cut

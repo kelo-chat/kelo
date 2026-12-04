@@ -145,8 +145,6 @@ data class ChecklistJob(val kind: String = "", val id: Long = 0, val name: Strin
 
 /** The settings' small rules, apart from the UI. */
 object NotifySettingsRules {
-    const val MAX_ITEMS = 30
-    const val MAX_ITEM = 300
     const val MAX_REGULAR = 10
     const val MAX_TOTAL = 20
     const val MAX_NOW = 10
@@ -181,8 +179,8 @@ object NotifySettingsRules {
 
     /** The list after adding [item] (trimmed, one line; nothing when blank, already there or the list is full). */
     fun added(list: List<String>, item: String): List<String> {
-        val clean = item.replace(Regex("\\s+"), " ").trim().take(MAX_ITEM)
-        return if (clean.isEmpty() || clean in list || list.size >= MAX_ITEMS) list else list + clean
+        val clean = item.replace(Regex("\\s+"), " ").trim()
+        return if (clean.isEmpty() || clean in list) list else list + clean
     }
 
     /** The name of the job Kelo made for [item] when it has its own timing; null for an item looked at at the send times (and from an older server). */
@@ -502,18 +500,16 @@ private fun WatchList(items: List<String>, own: (String) -> String?, onChange: (
                 }
             }
         }
-        if (items.size < NotifySettingsRules.MAX_ITEMS) {
-            chat.kelo.app.ui.components.FieldWithAction(
-                field = { m -> KeloTextField(draft, { draft = it }, string(Res.string.heads_list_hint), modifier = m, maxLength = NotifySettingsRules.MAX_ITEM) },
-                action = {
-                    SecondaryButton(string(Res.string.heads_list_add), enabled = draft.isNotBlank(), onClick = {
-                        val next = NotifySettingsRules.added(items, draft)
-                        if (next != items) onChange(next)
-                        draft = ""
-                    })
-                },
-            )
-        }
+        chat.kelo.app.ui.components.FieldWithAction(
+            field = { m -> KeloTextField(draft, { draft = it }, string(Res.string.heads_list_hint), modifier = m) },
+            action = {
+                SecondaryButton(string(Res.string.heads_list_add), enabled = draft.isNotBlank(), onClick = {
+                    val next = NotifySettingsRules.added(items, draft)
+                    if (next != items) onChange(next)
+                    draft = ""
+                })
+            },
+        )
     }
 }
 

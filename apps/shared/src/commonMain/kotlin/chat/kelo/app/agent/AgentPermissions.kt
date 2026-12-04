@@ -87,14 +87,15 @@ class AgentPermissions(private val host: AgentHost) {
             try {
                 if (approve && beforeAllow != null && !beforeAllow()) return@launch
                 // a signed payment Allow: the owner's check and this phone's signature first (a cancelled one sends nothing)
-                val sig = if (approve && a.event.signable) when (val signed = signPaymentAllow(host.platform.approvalSigner, a.id, a.event.issuedAt)) {
-                    is ApprovalSignOutcome.Ready -> signed.sig
+                var signV = 1
+                val sig = if (approve && a.event.signable) when (val signed = signPaymentAllow(host.platform.approvalSigner, a.id, a.event.issuedAt, a.event.sigV, a.event.cardHash)) {
+                    is ApprovalSignOutcome.Ready -> { signV = signed.sigV; signed.sig }
                     ApprovalSignOutcome.Cancelled -> return@launch
                     is ApprovalSignOutcome.Failed -> { host.sayChatError(signed.error); return@launch }
                 } else null
                 host.api().post<JsonElement>("/api/approvals/${KeloApi.segment(a.id)}", buildJsonObject {
                     put("approve", approve)
-                    sig?.let { put("sig", it) }
+                    sig?.let { put("sig", it); if (signV == 2) put("sig_v", 2) }
                     if (approve && rememberRecipient && RecipientRules.canAlways(a.event.offers)) put("remember", "recipient")
                     else if (approve && remember && a.canRemember) put("remember", "site")
                     else if (approve && rememberSchedule && a.canRememberSchedule) put("remember", "schedule")

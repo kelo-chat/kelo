@@ -329,7 +329,7 @@ class SkillProposals:
 def skill_tools(proposals: SkillProposals, origin: Callable[[], Mapping[str, Any]] | None = None) -> list[Any]:
     """propose_skill: loaded on demand (not in the core list). `origin()` says where the run is (chat, a job). It asks with the usual
     approval card in the chat (owner 2026-11-14: no "go and approve it in Records"); allowed, it is saved and approved at once."""
-    from .agent.loop import Ours, Tool, outside_seen
+    from .agent.loop import Ours, OursError, Tool, outside_seen
 
     async def propose_skill(args: dict[str, Any]) -> str:
         # the owner already said yes on the card (requires_approval): keep the proposal and approve it at once
@@ -340,7 +340,7 @@ def skill_tools(proposals: SkillProposals, origin: Callable[[], Mapping[str, Any
                                     outside_text=bool(seen and seen[0]), name=str(args.get("name") or ""))
             proposals.approve(got["id"])
         except (ProposalError, KeyError) as e:
-            return Ours(f"error: {e}")
+            return OursError(f"error: {e}")
         what = "Changed the skill" if got["kind"] == "change" else "Saved the new skill"
         return Ours(f"{what} {got['skill']!r}; it is in use from now on. Say so in one short line.")
 
@@ -494,18 +494,14 @@ async def draft_from_run(proposals: SkillProposals, stream_fn: Callable[..., Any
                          *, title: str, messages: list[Mapping[str, Any]], answer: str, origin: Mapping[str, Any]) -> dict[str, Any]:
     """Ask the model for a draft of a skill from a finished run and keep it as a proposal (scrubbed of secrets, no code). Returns the
     proposal. Raises ProposalError (nothing worth keeping, an unusable answer, a refused id)."""
-    from .providers import ChatRequest, TextDelta
+    from .providers import ChatRequest, whole_text
     from .reflection import parse_output
 
     outline, _ = scrub(run_outline(title, messages, answer), list(proposals.key_patterns() or ()))
     provider, name = model
     req = ChatRequest(model=name, messages=[{"role": "system", "content": DRAFT_PROMPT}, {"role": "user", "content": outline}],
                       tools=[], extra={})
-    parts: list[str] = []
-    async for ev in stream_fn(provider, req, **dict(key_args)):
-        if isinstance(ev, TextDelta):
-            parts.append(ev.text)
-    out = parse_output("".join(parts))
+    out = parse_output(await whole_text(stream_fn(provider, req, **dict(key_args))))   # a cut draft raises CutReply: no proposal is kept
     if out is None:
         raise ProposalError("the model did not answer in the expected form")
     sid, desc, body, shown = compose_draft(out)

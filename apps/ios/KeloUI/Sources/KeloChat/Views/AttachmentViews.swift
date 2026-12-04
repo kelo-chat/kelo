@@ -74,6 +74,7 @@ private struct AttachmentChip: View {
     let a: Attachment
     let onRemove: () -> Void
     @Environment(\.kelo) private var c
+    @State private var whole = false
 
     var body: some View {
         HStack(spacing: 8) {
@@ -88,7 +89,10 @@ private struct AttachmentChip: View {
             .background(RoundedRectangle(cornerRadius: 8).fill(c.bubble))
             .clipShape(RoundedRectangle(cornerRadius: 8))
             VStack(alignment: .leading, spacing: 1) {
-                Text(TokenText.middle(a.name, max: 24)).font(KeloFont.small).foregroundStyle(c.ink).lineLimit(1)
+                // a long name is cut in the middle; a tap shows the whole name (round 4: told, not hidden)
+                Text(whole ? a.name : TokenText.middle(a.name, max: 24)).font(KeloFont.small).foregroundStyle(c.ink)
+                    .lineLimit(whole ? nil : 1)
+                    .onTapGesture { whole.toggle() }
                 Text(status).font(KeloFont.caption).foregroundStyle(a.state == .failed ? c.danger : c.muted).lineLimit(2)
             }
             .frame(maxWidth: 200, alignment: .leading)

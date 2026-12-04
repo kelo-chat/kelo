@@ -146,6 +146,7 @@ def test_the_real_content_loads_and_stays_small():
     b = PromptBuilder.load(CONTENT, None, Skills(CONTENT / "skills"))
     out = b.build(agent_name="Sage", now=NOW)
     assert "You are Sage, a personal agent" in out and "- shopping-and-bookings:" in out and "- work-room:" in out
+    # OPEN, no owner or provider source: a measured tripwire in a test. It limits nothing the owner gets; it makes a growth of the always-sent text visible. A card that grows the text measures it, states the growth in its hand-in and may move the number by that growth; never shorten an instruction only to fit it.
     assert len(out) < 20_400, len(out)   # 20_367 characters measured 2026-11-26 (p-directions-map-site: the route principle in the lookup rule and the trips skill line); 19_850 before that; 19_751 characters measured 2026-11-25 (p-mail-empty-connect-fix: the lookup sentence in system.md); 19_645 before that; 19_591 characters measured 2026-11-22 (p-worker-message-changed-only); 19_551 characters measured 2026-11-22 (main merged into p-memory-owner-howto after p-bulk-job-through); 19_800 before that, 18_400 on main (p-bulk-job-through: 18_250 before the line on not asking a job for interim reports); 19_383 characters measured 2026-11-22 (p-memory-owner-howto round 3); 19_500 before that; 19_100 before the memory_search rule (2026-11-22, p-memory-owner-howto round 2); 18_250 before the memory lines (2026-11-22, p-memory-owner-howto); 17_750 before the goal setup texts and the work-item rules (2026-11-20, card goals-coaching); 17_500 before the line on going on from words written before a tool step (2026-11-20, p-reply-split-bubbles); 17_100 before the lines on a way of responding that holds and setting up a promised later action (2026-11-20, p-call-standing-mode); 16_900 before the line on saying what a search covered and that an empty search is not proof (2026-11-19, p-calendar-query-photo); 16_750 before the line on the checklist and checklist_link (2026-11-19, p-checklist-own-pace); 16_700 before the line on saying plainly when an earlier answer was wrong (2026-11-19, p-recheck-like-reference); 16_100 before round 2 shared shopping rule; 14_950 before round 1 (2026-11-19, card p-shopping-like-reference); 14_700 before the line on delegating phone work (2026-11-16, docs/phone-worker.md); 14_500 before the line telling the agent to read its help pages (kelo_help) for questions about Kelo itself (2026-11-16, server/content/help); 14_050 before the rule on never promising what nothing will do (2026-11-16, docs/scheduled-runs.md); 13_800 before the lines on showing pictures unasked when looks matter and never giving a path the user cannot open (owner 2026-11-15); 13_100 before the five everyday-life skills joined the skill list (2026-11-15); 12_900 before the line on saying first what a multi-step job will do (backlog 67, owner 2026-11-13: raise the cap a little); 12_800 before the recheck_later line (2026-11-13; the examples it had trimmed were put back); 12_700 before the longer privacy line and the keys line that loads add_service_key at once (2026-11-12; the privacy line was paid for by trimming elsewhere first); 12_500 before the lines on looking facts up and on advice (2026-11-12); 13_200 before the prompt diet, 2026-11-11 (built length 12_056 then); 13_000 before the reply-language line named the user's language (2026-11-11); 12_000 before the lines on how to talk to the user (prompt.tone_line), tap answers, the briefing
     # and the clause on answering from the closest data; 12_700 before remembering the browser on the owner's sign-ins (2026-11-10)
     assert not FOREIGN.search(out)
@@ -222,8 +223,8 @@ async def test_the_agents_tools_exist_only_when_files_are_enabled_and_can_write_
                "await_reply", "followup_snooze", "followup_cancel", "action_result",   # (action_result: offered only while a result is unknown, done_once.py)
                "goal_get", "goal_create", "goal_update", "goal_set_status", "work_create", "work_list", "work_close", "work_log",
                "goal_set_facts", "goal_plan", "goal_step_done", "goal_log", "goal_metric_add", "goal_link_schedule",
-               "goal_add_document", "goal_suggest", "quick_replies", "compare_options", "react", "set_tone", "set_owner_settings", "finish_first_chat", "big_event_notice", "briefing", "offer_post",
-               "follow_list", "follow_stop", "follow_remove",
+               "goal_add_document", "goal_suggest", "quick_replies", "compare_options", "show_trip", "react", "set_tone", "set_owner_settings", "finish_first_chat", "big_event_notice", "briefing", "offer_post",
+               "follow_list", "follow_confirm_change", "follow_stop", "follow_remove",
                "package_entries", "package_entry_add", "package_entry_delete",   # entries of installed Nest packages (nest.py)
                "nest_draft_create", "nest_draft_write", "nest_draft_check", "nest_draft_delete", "nest_draft_from_skill", "nest_share_github",
                "weather", "my_location", "places_near", "messenger",   # forecasts without a browser, the phone's last location, places near it
@@ -349,7 +350,7 @@ def test_the_next_schedules_are_in_every_turn_with_readable_times_and_how_to_cha
     line = schedules_line(rows, "Asia/Seoul", NOW)
     assert line.startswith("Next scheduled jobs (user's local time): #3 Morning news — today 11:42; #5 Tomorrow run — tomorrow 10:42; "
                            "#7 Weekly report — Tue 11-10 10:42;")
-    assert "job1" in line and "job2" not in line and "Paused one" not in line and "(+3 more)" in line   # five at most
+    assert "job1" in line and "job2" not in line and "Paused one" not in line and "(+3 more: call schedule_list for all)" in line   # five at most
     assert "schedule_* tools" in line
     assert when_text(base + 400 * 86400, "Asia/Seoul", NOW).startswith("Sat 2027-12-11")
     assert schedules_line([], "UTC", NOW).startswith("Scheduled jobs: none saved") and schedules_line(None, "UTC", NOW) == ""
@@ -516,7 +517,8 @@ def test_the_core_tool_texts_stay_small(tmp_path):
         if name in CORE_TOOLS:
             total += len(desc.encode("utf-8")) + sum(len(p.encode("utf-8")) for p in params)
     # owner 2026-11-20 (D11): the quick_replies text is the owner's exact wording (one question, at most three answers, connect, no catch-alls)
-    assert total < 16_700, total   # 16_642 bytes measured 2026-11-23 (p-schedule-handoff-report: the delegate text asks for every instruction of the job's part, +132 bytes); 16_510 bytes measured 2026-11-22 (p-worker-message-changed-only: unchanged, worker_message and resume are not core tools); 16_510 bytes measured 2026-11-22 (main merged into p-memory-owner-howto after p-bulk-job-through: worker_message and resume note say what to send again, delegate lost deadline_min); 16_850 before that; 16_338 bytes measured 2026-11-22 (p-memory-owner-howto round 3); 16_400 before that; 15_900 before the memory_search tool and its text (2026-11-22, p-memory-owner-howto round 2: memory_search is a core tool); 15_800 before the memory card (2026-11-22, p-memory-owner-howto: the delegate, worker_message and resume texts ask for every rule that still applies)
+    # OPEN, no owner or provider source: a measured tripwire in a test. It limits nothing the owner gets; it makes a growth of the always-sent text visible. A card that grows the text measures it, states the growth in its hand-in and may move the number by that growth; never shorten an instruction only to fit it.
+    assert total < 16_784, total   # 16_776 measured 2026-12-03 (p-caps-tool-results-t34: +84 bytes over main's 16_692 for the read-on parameters start/offset of browser_read, list_files, follow_list, find_tools; the limit moves by that growth); 16_642 bytes measured 2026-11-23 (p-schedule-handoff-report: the delegate text asks for every instruction of the job's part, +132 bytes); 16_510 bytes measured 2026-11-22 (p-worker-message-changed-only: unchanged, worker_message and resume are not core tools); 16_510 bytes measured 2026-11-22 (main merged into p-memory-owner-howto after p-bulk-job-through: worker_message and resume note say what to send again, delegate lost deadline_min); 16_850 before that; 16_338 bytes measured 2026-11-22 (p-memory-owner-howto round 3); 16_400 before that; 15_900 before the memory_search tool and its text (2026-11-22, p-memory-owner-howto round 2: memory_search is a core tool); 15_800 before the memory card (2026-11-22, p-memory-owner-howto: the delegate, worker_message and resume texts ask for every rule that still applies)
 
 
 def test_the_watchers_line_names_the_ones_on_and_never_their_values_or_addresses():
@@ -544,7 +546,7 @@ def test_the_jobs_line_names_only_the_jobs_waiting_for_the_owner():
     assert "Jobs waiting for the owner:" in "\n".join(turn_lines(tz_name=None, jobs=rows))
     assert "Jobs waiting" not in "\n".join(turn_lines(tz_name=None))
     many = [{"id": f"w{i}", "title": "t", "status": "blocked"} for i in range(8)]
-    assert "(+3 more)" in jobs_line(many)
+    assert "(+3 more: call workers_list for all)" in jobs_line(many)
 
 
 def test_the_prompt_asks_what_a_lookup_found_before_any_question(prompt_text):

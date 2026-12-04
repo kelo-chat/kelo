@@ -92,7 +92,11 @@ class DesktopChat(app: AppContainer) : ViewModelStoreOwner {
                     app.store,
                     app.activity,
                     TrayTurnWatch(app, side),
-                    object : ChatPlatform { override fun itemSettled(id: String) = app.settleItems(listOf(id)) },
+                    object : ChatPlatform {
+                        override fun itemSettled(id: String) = app.settleItems(listOf(id))
+                        // a minimised or hidden window is not on screen: the connection line and the breaks do not count there
+                        override fun visible(): Boolean = app.windowShown.value
+                    },
                     canCall = { app.calls.available.value },
                 )
             }

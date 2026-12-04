@@ -6,7 +6,8 @@ WebRTC, a redirect, DNS rebinding). The browser is started with --proxy-server p
 AND on an ordinary network, and forwards a request only when every address its host name resolves to is public:
 - refused: loopback, RFC 1918 private, link-local (169.254/16, incl. cloud metadata 169.254.169.254), CGNAT 100.64/10, multicast,
   reserved, unspecified, IPv6 ULA / link-local, IPv4-mapped forms of those, and names that resolve to any of them (netguard.is_public);
-- the connection goes to the address that was checked (resolved once here), so a DNS answer that changes in between cannot reach the LAN;
+- the connection goes to an address that was checked (resolved once here; when one does not answer, the next checked one, in order),
+  so a DNS answer that changes in between cannot reach the LAN;
 - a short list of Google background-service hosts the browser itself would call (component updates, variations, autofill and
   optimization hints) is refused too; pages never need them;
 - HTTPS goes through CONNECT (end-to-end TLS; this proxy never sees inside), plain HTTP and ws:// are forwarded as they are. A refused
@@ -40,7 +41,7 @@ import logging
 import os
 import socket
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -166,8 +167,10 @@ def is_ip(host: str) -> bool:
 
 class Egress:
     def __init__(self, *, resolver: Callable[..., Any] | None = None, allow_ip: Callable[[str], bool] = is_public,
-                 deny_hosts: tuple[str, ...] = DENY_HOSTS, max_connections: int = 512, route: RouteFile | None = None):
+                 deny_hosts: tuple[str, ...] = DENY_HOSTS, max_connections: int = 512, route: RouteFile | None = None,
+                 opener: Callable[[str, int], Awaitable[tuple[asyncio.StreamReader, asyncio.StreamWriter]]] | None = None):
         self.resolver = resolver
+        self.opener = opener or asyncio.open_connection   # tests give a fake
         self.allow_ip = allow_ip
         self.deny_hosts = deny_hosts
         self.slots = asyncio.Semaphore(max_connections)
@@ -206,14 +209,28 @@ class Egress:
             self.current()
             await asyncio.sleep(every)
 
-    async def dial(self, host: str, ip: str, port: int, state: RouteState | None = None) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
-        """The connection to the site: straight to the checked address, or through the VPN sidecar (SOCKS5 CONNECT with the name, or the
-        IP literal). Through the VPN a failure never falls back to direct: Denied(502)."""
+    async def dial(self, host: str, ips: str | Sequence[str], port: int, state: RouteState | None = None) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        """The connection to the site: straight to a checked address (the next one in the list when one does not answer, all within the one
+        CONNECT_TIMEOUT), or through the VPN sidecar (SOCKS5 CONNECT with the name, or the IP literal). Through the VPN a failure never
+        falls back to direct: Denied(502). Only addresses `pick` returned are ever given here."""
         st = state or self.current()
         if st.mode == "direct":
-            if not is_ip(ip):
+            addrs = [ips] if isinstance(ips, str) else list(ips)
+            if not addrs or not all(is_ip(a) for a in addrs):
                 raise Denied(502, VPN_DOWN)   # the route changed to direct between the check and now: the browser tries again
-            return await asyncio.wait_for(asyncio.open_connection(ip, port), CONNECT_TIMEOUT)
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + CONNECT_TIMEOUT   # the whole attempt keeps the one bound
+            last: BaseException | None = None
+            for i, ip in enumerate(addrs):
+                left = deadline - loop.time()
+                if left <= 0:
+                    break
+                try:
+                    return await asyncio.wait_for(self.opener(ip, port), left / (len(addrs) - i))   # the time left, shared by the ones not tried yet
+                except (OSError, asyncio.TimeoutError) as e:
+                    last = e
+                    log.info("egress: %s:%d did not connect (%s), next address", ip, port, type(e).__name__)
+            raise last if last is not None else asyncio.TimeoutError()
         if st.mode == "socks5":
             try:
                 return await socks5.connect(st.host, st.port, host, port, timeout=CONNECT_TIMEOUT)
@@ -224,8 +241,8 @@ class Egress:
                 pass
         raise Denied(502, VPN_DOWN)
 
-    async def pick(self, host: str, port: int) -> str:
-        """The address to connect to, or Denied. Every address the name has must be public. Through the VPN a name is not looked up here:
+    async def pick(self, host: str, port: int) -> list[str]:
+        """The addresses to connect to, in order, or Denied. Every address the name has must be public. Through the VPN a name is not looked up here:
         it is returned as it is, and the VPN resolves it."""
         if self.current().mode == "refuse":
             raise Denied(502, VPN_DOWN)
@@ -239,7 +256,7 @@ class Egress:
                 # remote DNS: the VPN resolves the name, nothing is looked up here (it would tell the local resolver every site visited)
                 if local_name(host):
                     raise Denied(403, "a private or local network address")
-                return host
+                return [host]
             try:
                 if self.resolver is not None:
                     infos = await asyncio.to_thread(self.resolver, host, port)
@@ -253,7 +270,7 @@ class Egress:
         bad = [ip for ip in ips if not self.allow_ip(ip)]
         if bad:
             raise Denied(403, "a private or local network address")
-        return ips[0]
+        return ips
 
     # ------------------------------------------------------------------ one client connection
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -281,9 +298,9 @@ class Egress:
         method, target, version = parts
         if method.upper() == "CONNECT":
             host, port = split_target(target, 443)
-            ip = await self._pick_logged(host, port)
+            ips = await self._pick_logged(host, port)
             st = self.current()
-            up_r, up_w = await self.dial(host, ip, port, st)
+            up_r, up_w = await self.dial(host, ips, port, st)
             writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
             await writer.drain()
             await self._tunnel(reader, writer, up_r, up_w, st.epoch)
@@ -293,7 +310,7 @@ class Egress:
             raise Denied(400, "only http:// requests and CONNECT tunnels are proxied")
         host, port = u.hostname.lower(), u.port or 80
         try:
-            ip = await self._pick_logged(host, port)
+            ips = await self._pick_logged(host, port)
         except Denied as e:
             # A plain-http answer from here would reach the page as if the LAN host had answered (an opaque response); closing
             # without a word makes it the network error it is (the agent's own navigations are refused earlier, in browser.check_url).
@@ -303,11 +320,11 @@ class Egress:
         if not any(h.lower().startswith("upgrade:") for h in headers):   # one request per connection keeps the forwarding simple
             headers = [h for h in headers if not h.lower().startswith(("connection:", "keep-alive:"))] + ["Connection: close"]
         st = self.current()
-        up_r, up_w = await self.dial(host, ip, port, st)
+        up_r, up_w = await self.dial(host, ips, port, st)
         up_w.write((f"{method} {path} {version}\r\n" + "\r\n".join(headers) + "\r\n\r\n").encode("latin-1"))
         await self._tunnel(reader, writer, up_r, up_w, st.epoch)
 
-    async def _pick_logged(self, host: str, port: int) -> str:
+    async def _pick_logged(self, host: str, port: int) -> list[str]:
         try:
             return await self.pick(host, port)
         except Denied as e:

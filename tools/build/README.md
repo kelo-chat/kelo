@@ -44,6 +44,8 @@ no version bump, no upload, no workflow.
 | macOS DMG signing | a "Developer ID Application" certificate in the login keychain. Notarizing also uses the App Store Connect key. **Neither certificate is there yet**, so the DMG is unsigned |
 | server | Docker (on this Mac: colima; never restart it without asking), `uv` |
 
+CI runs the Android and desktop unit tests on JDK 21, because the shared Kotlin code hits a Kotlin backend error on 17 (`BriefingWeather.copy$default`, see `.github/workflows/ci.yml`). The build scripts here keep 17, the bytecode target.
+
 ## Android: `tools/build/android.sh`
 
 ```sh

@@ -180,7 +180,7 @@ public struct AddressFields: View {
                                 .environment(\.layoutDirection, .leftToRight)
                                 .accessibilityHidden(true)
                         }
-                        KeloTextField("", text: $editor.draft.phone, keyboard: .phone, maxLength: 30)
+                        KeloTextField("", text: $editor.draft.phone, keyboard: .phone)
                             .keloAutofill("tel-national")
                             .environment(\.layoutDirection, .leftToRight)
                             .accessibilityLabel(form.phone.callingCode.isEmpty ? form.phone.label : form.phone.label + ", " + L(R.string.shipping_calling_code, form.phone.callingCode))
@@ -188,7 +188,7 @@ public struct AddressFields: View {
                     }
                 }
                 AddressRow(AddressRules.label(form.note.label, required: form.note.required, optional: form.labels.optional)) {
-                    KeloTextField("", text: $editor.draft.note, axis: .vertical, maxLength: AddressRules.maxNote)
+                    KeloTextField("", text: $editor.draft.note, axis: .vertical)
                         .accessibilityIdentifier("kelo.address.note")
                 }
             } else if let failed = editor.failed {
@@ -228,7 +228,7 @@ public struct AddressFields: View {
             } else {
                 KeloTextField(f.example.flatMap { $0.isEmpty ? nil : L(R.string.shipping_example, $0) } ?? "",
                               text: Binding(get: { editor.draft[f.key] }, set: { editor.draft[f.key] = $0 }),
-                              keyboard: f.numeric ? .number : (f.key == "postal_code" ? .ascii : .text), maxLength: AddressRules.maxField)
+                              keyboard: f.numeric ? .number : (f.key == "postal_code" ? .ascii : .text))
                     .keloAutofill(f.autocomplete)
                     .accessibilityLabel(f.label)
                     .accessibilityIdentifier("kelo.address.field.\(f.key)")
@@ -309,7 +309,7 @@ public struct KeloPickSheet: View {
         VStack(alignment: .leading, spacing: 8) {
             SheetHeader(title, onClose: onClose).padding(.horizontal, 20)
             if items.count > 12 {
-                KeloTextField(L(searchLabel), text: $query, maxLength: 60)
+                KeloTextField(L(searchLabel), text: $query)
                     .padding(.horizontal, 20)
                     .accessibilityIdentifier("kelo.pick.search")
             }

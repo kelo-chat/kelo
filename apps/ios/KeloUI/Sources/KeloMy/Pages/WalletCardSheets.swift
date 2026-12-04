@@ -42,7 +42,7 @@ struct WalletRenameSheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 SheetHeader(L(R.string.wallet_nickname), onClose: onCancel)
-                KeloTextField(L(R.string.wallet_rename_hint), text: $name, maxLength: 60) { if !digits { onSave(name) } }
+                KeloTextField(L(R.string.wallet_rename_hint), text: $name) { if !digits { onSave(name) } }
                 MutedText(L(R.string.wallet_rename_note), small: true)
                 if digits { ErrorText(L(R.string.wallet_rename_no_digits), small: true) }
                 PrimaryButton(L(R.string.save), enabled: !digits) { onSave(name) }

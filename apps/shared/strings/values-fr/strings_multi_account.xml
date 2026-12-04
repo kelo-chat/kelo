@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- fr text for strings_multi_account.xml (edit freely, keep the names) -->
+<!-- fr text for strings_multi_account.xml (generated from values/strings_multi_account.xml by tools/strings_sync.py; edit freely, keep the names) -->
 <resources>
     <string name="device_add_account">Ajouter un autre compte %1$s</string>
     <string name="device_account_problem">La connexion de ce compte ne fonctionne plus. Reconnectez-vous.</string>

@@ -163,8 +163,11 @@ def test_profiles_default_nicknames_and_logs():
     assert e.value.field == "postal_code"
     assert book.delete(office["id"]) and book.get(home["id"])["default"]                # the one left takes over
     assert book.last_country() == "KR"
-    log = json.dumps(store.vault_log(50), ensure_ascii=False)
-    assert "shipping-added" in log and "테헤란로" not in log and "1600" not in log     # nicknames only, never the address
+    rows = store.vault_log(50)
+    assert rows and all(set(r) >= {"ts", "item", "action", "detail"} for r in rows)
+    # nicknames only, never the address: every field but the float timestamp (whose digits can contain "1600")
+    log = json.dumps([{k: v for k, v in r.items() if k != "ts"} for r in rows], ensure_ascii=False)
+    assert "shipping-added" in log and "테헤란로" not in log and "1600" not in log
 
 
 async def test_shipping_api(tmp_path):

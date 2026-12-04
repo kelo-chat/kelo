@@ -36,7 +36,9 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from .hosting import paths
-from .netguard import NetGuardError, resolve_local, resolve_public
+from .netguard import NameUnresolved, NetGuardError, resolve_local, resolve_public
+
+MAX_SECRET = 4096   # the key container's own limit for one stored secret (it refuses more; the server tells it before asking)
 
 log = logging.getLogger("keyring")
 
@@ -234,8 +236,8 @@ def _validate_entry(name: str, body: Any) -> tuple[str, str, list[str], bool, li
     elif slot is not None:
         raise ValueError("slot is only for connector keys")
     secret = body.get("secret")
-    if not isinstance(secret, str) or not 1 <= len(secret) <= 4096 or "\n" in secret or "\r" in secret:
-        raise ValueError("secret: 1-4096 characters, one line")
+    if not isinstance(secret, str) or not 1 <= len(secret) <= MAX_SECRET or "\n" in secret or "\r" in secret:
+        raise ValueError(f"secret: 1-{MAX_SECRET} characters, one line")
     hint = body.get("hint") or ""
     if not isinstance(hint, str) or len(hint) > 12:
         raise ValueError("hint: at most 12 characters")
@@ -321,30 +323,41 @@ def create_app(state_dir: str, token: str, *, resolver: Callable[..., list] | No
         return JSONResponse({"ok": True, "removed": ring.delete(request.path_params["name"])})
 
     async def forward(request: Request) -> Response:
+        host: str | None = None   # the upstream host once it is read: the refusal line shows it
+
+        def refuse(status: int, code: str, detail: str | None = None) -> JSONResponse:
+            """Every refusal of this route logs one WARNING line: the entry name, the host and the code. Never a secret, the path,
+            the query or a header."""
+            raw_name = request.path_params.get("name", "")
+            shown_name = raw_name if NAME.match(raw_name) else "-"
+            shown_host = "-" if not host else re.sub(r"[^a-z0-9.:\[\]_-]", "?", host)
+            log.warning("%s host=%s refused %s (%d)", shown_name, shown_host, code, status)
+            return _err(status, code, detail)
+
         if (r := denied(request)) is not None:
             return r
         if ring.locked:
-            return _err(423, "locked")
+            return refuse(423, "locked")
         name = request.path_params["name"]
         try:
             entry = ring.get(name) if NAME.match(name) else None
         except RingLocked:
-            return _err(423, "locked")
+            return refuse(423, "locked")
         if entry is None:
-            return _err(404, "no_key")
+            return refuse(404, "no_key")
         started = time.monotonic()
         up = urlsplit(request.headers.get("x-keyring-upstream", ""))
         try:
             port = up.port
         except ValueError:
-            return _err(422, "bad_request", "bad upstream port")
+            return refuse(422, "bad_request", "bad upstream port")
         host = (up.hostname or "").lower()
         if up.username is not None or up.password is not None or "@" in up.netloc:
-            return _err(403, "host_not_allowed", "no user info in the upstream")
+            return refuse(403, "host_not_allowed", "no user info in the upstream")
         if up.scheme != "https" and not (up.scheme == "http" and entry["local"]):
-            return _err(403, "host_not_allowed", "the upstream must be https")
+            return refuse(403, "host_not_allowed", "the upstream must be https")
         if not host or host not in entry["hosts"]:
-            return _err(403, "host_not_allowed")
+            return refuse(403, "host_not_allowed")
         tail_raw = request.scope.get("raw_path")
         prefix = f"/fwd/{name}/"
         raw = tail_raw.decode("latin-1").split("?", 1)[0] if tail_raw else quote(request.scope["path"])
@@ -352,31 +365,33 @@ def create_app(state_dir: str, token: str, *, resolver: Callable[..., list] | No
         base = up.path.rstrip("/")
         if entry["kind"] == "admin":
             if request.method != "GET":
-                return _err(403, "not_allowed")
+                return refuse(403, "not_allowed")
             joined = base + "/" + unquote(raw_tail)
             segs = joined.split("/")[1:]
             if ".." in segs or "." in segs or "" in segs[:-1] or joined.startswith("//") or \
                     not any(joined.startswith(p) for p in entry["paths"]):
-                return _err(403, "not_allowed")
+                return refuse(403, "not_allowed")
         # the address: resolved once, checked, and that address is the one connected to
         eff_port = port or (443 if up.scheme == "https" else 80)
         try:
             ip = await (resolve_local(host, eff_port, resolver) if entry["local"] else resolve_public(host, resolver))
+        except NameUnresolved:
+            return refuse(502, "name_unresolved")   # the name does not resolve: an outage the server waits out, not a refusal
         except NetGuardError:
-            return _err(403, "address_refused")
+            return refuse(403, "address_refused")
         ip_url = f"[{ip}]" if ":" in ip else ip
         is_connector = entry["kind"] == "connector"
         slot = entry.get("slot") or {}
         raw_query = request.scope.get("query_string", b"").decode("latin-1")
         parts = raw_query.split("&") if raw_query else []
         if PLACEHOLDER in raw_tail:
-            return _err(400, "bad_placement")
+            return refuse(400, "bad_placement")
 
         if is_connector:
             allowed_param = slot.get("param")
             allowed_header = slot.get("header")
             if any(PLACEHOLDER in q and (not allowed_param or q != f"{allowed_param}={PLACEHOLDER}") for q in parts):
-                return _err(400, "bad_placement")
+                return refuse(400, "bad_placement")
             query = "&".join(q.replace(PLACEHOLDER, quote(entry["secret"], safe="")) if allowed_param and q == f"{allowed_param}={PLACEHOLDER}" else q for q in parts)
             target = f"{up.scheme}://{ip_url}:{eff_port}{base}/{raw_tail}" + (f"?{query}" if query else "")
             headers: list[tuple[str, str]] = []
@@ -386,12 +401,12 @@ def create_app(state_dir: str, token: str, *, resolver: Callable[..., list] | No
                     continue
                 if PLACEHOLDER in val:
                     if not allowed_header or kl != allowed_header:
-                        return _err(400, "bad_placement")
+                        return refuse(400, "bad_placement")
                     val = val.replace(PLACEHOLDER, entry["secret"])
                 headers.append((k.decode("latin-1"), val))
         else:
             if any(PLACEHOLDER in q and q != f"key={PLACEHOLDER}" for q in parts):
-                return _err(400, "bad_placement")
+                return refuse(400, "bad_placement")
             query = "&".join(q.replace(PLACEHOLDER, entry["secret"]) if q == f"key={PLACEHOLDER}" else q for q in parts)
             target = f"{up.scheme}://{ip_url}:{eff_port}{base}/{raw_tail}" + (f"?{query}" if query else "")
             headers: list[tuple[str, str]] = []
@@ -401,7 +416,7 @@ def create_app(state_dir: str, token: str, *, resolver: Callable[..., list] | No
                     continue
                 if PLACEHOLDER in val:
                     if kl not in KEY_HEADERS:
-                        return _err(400, "bad_placement")
+                        return refuse(400, "bad_placement")
                     val = val.replace(PLACEHOLDER, entry["secret"])
                 headers.append((k.decode("latin-1"), val))
         headers.append(("host", f"{host}:{port}" if port else host))
@@ -411,7 +426,7 @@ def create_app(state_dir: str, token: str, *, resolver: Callable[..., list] | No
         async for chunk in request.stream():
             size += len(chunk)
             if size > MAX_BODY:
-                return _err(413, "too_large")
+                return refuse(413, "too_large")
             chunks.append(chunk)
         ext = {"sni_hostname": host} if up.scheme == "https" and not _is_ip(host) else {}
         client = httpx.AsyncClient(transport=transport, follow_redirects=False, timeout=TIMEOUT, trust_env=False)
@@ -420,10 +435,10 @@ def create_app(state_dir: str, token: str, *, resolver: Callable[..., list] | No
             resp = await client.send(req, stream=True)
         except httpx.TimeoutException:
             await client.aclose()
-            return _err(504, "upstream_timeout")
+            return refuse(504, "upstream_timeout")
         except httpx.HTTPError:
             await client.aclose()
-            return _err(502, "upstream_error")
+            return refuse(502, "upstream_error")
         log.info("%s host=%s method=%s status=%d ms=%d", name, host, request.method, resp.status_code,
                  (time.monotonic() - started) * 1000)
 
@@ -432,19 +447,19 @@ def create_app(state_dir: str, token: str, *, resolver: Callable[..., list] | No
                 if resp.is_stream_consumed:
                     body = resp.content
                     if len(body) > MAX_CONNECTOR_BODY:
-                        return _err(502, "too_big")
+                        return refuse(502, "too_big")
                 else:
                     chunks, size = [], 0
                     async for chunk in resp.aiter_bytes():   # decoded: a compressed answer is redacted as the text it is
                         size += len(chunk)
                         if size > MAX_CONNECTOR_BODY:
-                            return _err(502, "too_big")
+                            return refuse(502, "too_big")
                         chunks.append(chunk)
                     body = b"".join(chunks)
             except httpx.TimeoutException:
-                return _err(504, "upstream_timeout")
+                return refuse(504, "upstream_timeout")
             except httpx.HTTPError:
-                return _err(502, "upstream_error")
+                return refuse(502, "upstream_error")
             finally:
                 await resp.aclose()
                 await client.aclose()

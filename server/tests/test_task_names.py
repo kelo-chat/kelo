@@ -56,7 +56,7 @@ async def test_a_long_request_is_named_once_with_the_cleaned_answer():
     await settle(n)
     assert renames == [(7, "Play Store sign-in screenshot")] and len(calls) == 1
     req = calls[0][1]
-    assert req.max_tokens == 30 and req.tools == [] and req.model == "m"
+    assert req.max_tokens is None and req.tools == [] and req.model == "m"
     assert req.messages[0]["content"] == NAME_PROMPT.format(request=LONG)
 
 
@@ -93,6 +93,42 @@ async def test_an_error_or_a_timeout_keeps_the_title_and_raises_nothing(monkeypa
     await settle(n)
     assert renames == []
     n, _calls, renames = namer("x" * 200)                                  # an answer instead of a name
+    assert n.name_later(1, LONG)
+    await settle(n)
+    assert renames == []
+
+
+
+REASONING = 200   # test data: hidden reasoning spent before the answer, inside the vendor's "hundreds"
+
+
+async def test_reasoning_that_shares_the_output_cap_no_longer_cuts_the_name():
+    answer = "Play Store sign-in screenshot"
+    renames = []
+
+    async def stream(provider, request, **kwargs):
+        cap = request.max_tokens
+        if cap is None or cap >= REASONING + len(answer) // 4 + 1:
+            yield TextDelta(answer)
+            yield Done("stop")
+        else:   # the reasoning used the cap: only what fits after it arrives, and the stream ends by length
+            yield TextDelta(answer[:max(0, cap - REASONING) * 4])
+            yield Done("length")
+
+    n = TaskNamer(stream, lambda tid, name: renames.append((tid, name)), lambda: ("p", "m"))
+    assert n.name_later(9, LONG)
+    await settle(n)
+    assert renames == [(9, answer)]
+
+
+async def test_a_cut_name_is_never_used():
+    renames = []
+
+    async def stream(provider, request, **kwargs):
+        yield TextDelta("Play Store sig")
+        yield Done("length")
+
+    n = TaskNamer(stream, lambda tid, name: renames.append((tid, name)), lambda: ("p", "m"))
     assert n.name_later(1, LONG)
     await settle(n)
     assert renames == []

@@ -43,7 +43,7 @@ public struct ScheduleGrantRows: View {
     private func row(_ g: ScheduleGrant) -> some View {
         HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title(g)).font(KeloFont.body.weight(.semibold)).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
+                ApprovalValueText(title(g)).font(KeloFont.body.weight(.semibold)).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
                 if !g.trigger.isBlank { line(L(R.string.task_grant_row_when, g.trigger), muted: false) }
                 let sub = subtitle(g)
                 if !sub.isBlank { line(sub) }
@@ -82,7 +82,7 @@ public struct ScheduleGrantRows: View {
     }
 
     private func line(_ text: String, muted: Bool = true) -> some View {
-        Text(text).font(KeloFont.small).foregroundStyle(muted ? c.muted : c.ink).fixedSize(horizontal: false, vertical: true)
+        ApprovalValueText(text).font(KeloFont.small).foregroundStyle(muted ? c.muted : c.ink).fixedSize(horizontal: false, vertical: true)
     }
 }
 

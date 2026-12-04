@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from assistant.home import Home, HomeError, NotDeletable
+from assistant.home import INJECT_CAPS, Home, HomeError, NotDeletable
 from assistant.memory_claims import (
     active_claims,
     apply_claims,
@@ -564,8 +564,8 @@ def test_reconcile_due_conditions(tmp_path):
     assert reconcile_due(store, home, "2026-11-16T14:00:00", clock=NOW)
     home.write("MEMORY.md", "# MEMORY.md\n\n## About the user\n- likes tea\n\n## Ongoing\n\n## Decided & done\n", by="user")
 
-    # Over cap user.md -> True
-    home.write("user.md", "u" * 1600, by="user")
+    # Over cap user.md -> True (the cap is the owner's inject budget, home.INJECT_CAPS)
+    home.write("user.md", "u" * (INJECT_CAPS["user.md"] + 100), by="user")
     assert reconcile_due(store, home, "2026-11-16T14:00:00", clock=NOW)
     home.write("user.md", "short", by="user")
 
@@ -773,3 +773,14 @@ def test_log_appends_blocks_and_keeps_line_numbers_across_runs(tmp_path):
     with store._lock:
         n = store._db.execute("SELECT source_line FROM memory_claims WHERE claim_id = 'c0000000002'").fetchone()["source_line"]
     assert lines[n - 1].startswith("- claim:c0000000002") and "Likes soul music" in lines[n - 1]   # newline collapsed: one claim, one line
+
+
+def test_a_300000_byte_log_stays_whole_when_a_claim_block_is_added(tmp_path):
+    store, home = Store(), Home(tmp_path / "home")
+    old = "- an old line that stays\n" * 12_000                 # 300,000 bytes: past the agent's read cut
+    home.write("memory/log/2026-11-16.md", old, by="system")
+    window = make_window(messages=[{"id": 1, "role": "user", "text": "I like jazz"}], run_id="runA")
+    apply_claims(store, home, window, [Claim("c0000000001", "fact", "high", "Likes jazz", "I like jazz", "user", "m1")])
+    saved = home.read("memory/log/2026-11-16.md", whole=True)
+    assert saved.startswith(old) and "## Verified extraction runA" in saved
+    assert "[truncated" not in saved and len(saved.encode("utf-8")) > len(old.encode("utf-8"))

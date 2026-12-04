@@ -74,6 +74,15 @@ class GitHubWeb:
             form["code_verifier"] = verifier
         return await self._post_json(TOKEN, form, form_encoded=True)
 
+    async def refresh_here(self, refresh_token: str) -> dict[str, Any]:
+        """The broker's job for a renewal: a token made by the web sign-in renews only with the app's secret. Nothing is kept."""
+        secret = self.store.key(SECRET)
+        cid = self.flows.client_id("github")
+        if not secret or not cid:
+            raise GitHubWebError(t("This server has no GitHub app secret."))
+        form = {"client_id": cid, "client_secret": secret, "grant_type": "refresh_token", "refresh_token": refresh_token}
+        return await self._post_json(TOKEN, form, form_encoded=True)
+
     # ---- every copy's side
     async def client_id(self) -> str:
         own = self.flows.client_id("github")
@@ -141,6 +150,14 @@ class GitHubWeb:
         except VaultError:
             return p["origin"], t("The vault has another item named 'github-api'. Delete that item and connect again.")
         return p["origin"], ""
+
+    async def refresh(self, refresh_token: str) -> dict[str, Any]:
+        """Renew a sign-in token: here on the broker, else through the broker's /broker/github/refresh. Nothing is kept."""
+        if self.is_broker():
+            return await self.refresh_here(refresh_token)
+        if not self.broker:
+            raise GitHubWebError(t("This server can't renew the GitHub sign-in: it has no sign-in broker."))
+        return await self._post_json(f"{self.broker}/broker/github/refresh", {"refresh_token": refresh_token})
 
     async def _post_json(self, url: str, data: dict[str, str], *, form_encoded: bool = False) -> dict[str, Any]:
         headers = {"Accept": "application/json", "Content-Type": "application/x-www-form-urlencoded" if form_encoded else "application/json"}

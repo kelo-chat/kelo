@@ -108,17 +108,16 @@ class ForgetTest {
         assertTrue(ForgetRules.parts(emptyMap()).isEmpty())
     }
 
-    @Test fun thePlanListHasPreviewsOfAtMostSixtyCharactersAndDropsEmptyOnes() {
-        val long = "x".repeat(40) + " " + "y".repeat(80)
+    @Test fun thePlanListKeepsEachTopicWholeAndDropsEmptyOnes() {
+        // round 4: the card shows what will be deleted in full (no 60-character preview)
+        val long = "x".repeat(40) + " " + "y".repeat(180)
         val plan = ForgetPlanView("p1", "Rome", listOf(
             ForgetPlanItem("memory", "  Flight\n to   Rome "), ForgetPlanItem("notes", long), ForgetPlanItem("skills", "   "),
         ))
         val lines = ForgetRules.lines(plan) { it.uppercase() }
         assertEquals(2, lines.size)
         assertEquals("MEMORY · Flight to Rome", lines[0])
-        val preview = lines[1].removePrefix("NOTES · ")
-        assertEquals(60, preview.length)
-        assertTrue(preview.endsWith("…"))
+        assertEquals("NOTES · $long", lines[1])
     }
 
     @Test fun thePlanComesFromTheServerAndAGonePlanIsNull() {

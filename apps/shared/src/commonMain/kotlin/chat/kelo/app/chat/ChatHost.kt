@@ -25,7 +25,11 @@ internal class ChatHost(
     val watch: chat.kelo.app.chat.TurnWatch?,
     val platform: ChatPlatform,
     val canCall: () -> Boolean = { false },
+    /** The id a send carries ([SendCheck]); tests inject a counter. */
+    val newSendId: () -> String = { SendCheck.newSendId() },
 ) {
+    /** The app came back (a return to the app or the window, a tapped notification): a backoff ends early and a stale socket is reopened */
+    val wakes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val turnEvents = MutableSharedFlow<TurnEvent>(extraBufferCapacity = 256)
     /** Every reply event with the call that started its turn (null: a typed reply); a call speaks only its own (2026-11-19). */
     val callTurnEvents = MutableSharedFlow<chat.kelo.app.call.CallTurnEvent>(extraBufferCapacity = 256)

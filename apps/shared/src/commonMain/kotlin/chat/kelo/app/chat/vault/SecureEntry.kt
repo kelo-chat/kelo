@@ -107,7 +107,7 @@ fun SecureEntryForm(item: VaultItem, onSaved: (VaultMode) -> Unit, defaultMode: 
             }
             FieldLabel(string(Res.string.vault_username))
             KeloTextField(
-                user, { user = it }, string(Res.string.vault_username), maxLength = 200,
+                user, { user = it }, string(Res.string.vault_username),
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Email),
                 modifier = Modifier.focusRequester(first).autofill(listOf(AutofillType.Username, AutofillType.EmailAddress)) { user = it },
             )
@@ -115,7 +115,7 @@ fun SecureEntryForm(item: VaultItem, onSaved: (VaultMode) -> Unit, defaultMode: 
         FieldLabel(string(if (login) Res.string.vault_password else Res.string.vault_key))
         KeloTextField(
             pass, { pass = it }, string(if (login) Res.string.vault_password else Res.string.vault_key),
-            password = true, maxLength = 512,
+            password = true,
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
             modifier = if (login) Modifier.autofill(listOf(AutofillType.Password)) { pass = it } else Modifier.focusRequester(first),
         )

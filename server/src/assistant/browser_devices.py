@@ -55,7 +55,7 @@ class IdentityRules:
         *,
         full_version: str,
         machine_arch: str,
-        profile_tz: str = "Asia/Seoul",
+        profile_tz: str = "",
     ) -> tuple[list[str], list[str]]:
         """Validate a full multi-context report against the desktop identity (docs/browser.md, IdentityRules).
         Returns (failures, warnings).

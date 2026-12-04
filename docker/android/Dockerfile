@@ -1,6 +1,6 @@
 # The Android bridge (docs/android-device.md): adb + a small HTTP API (bridge.py), nothing else. Built from this folder:
 #   docker build -f docker/android/Dockerfile docker/android
-FROM python:3.12-slim
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 # lets updates delete only Kelo's own unused images (updates.prune_untagged) and a failed build's containers (remove_build_leftovers)
 LABEL chat.kelo.image="1"

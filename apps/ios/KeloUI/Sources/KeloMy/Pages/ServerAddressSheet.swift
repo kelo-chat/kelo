@@ -33,7 +33,7 @@ struct ServerAddressSheet: View {
                 Text(L(R.string.server_address_title)).font(KeloFont.titleSmall).foregroundStyle(c.ink)
                     .accessibilityAddTraits(.isHeader)
                 MutedText(L(R.string.server_address_body, current), small: true)
-                KeloTextField("https://", text: $text, keyboard: .url, maxLength: 512)
+                KeloTextField("https://", text: $text, keyboard: .url)
                     .onChange(of: text) { _, _ in problem = nil }
                 if let problem { ErrorText(problem, small: true) }
                 PrimaryButton(L(busy ? R.string.server_address_checking : R.string.server_address_switch),

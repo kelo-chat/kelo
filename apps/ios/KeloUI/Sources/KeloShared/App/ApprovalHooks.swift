@@ -14,8 +14,8 @@ import KeloCore
 /// The Allow of a signed payment (Android ApprovalSigning.kt): the owner's check and the phone's signature come first; a cancelled or
 /// refused one leaves the card open and says why in the words below.
 @MainActor public enum ApprovalSignFlow {
-    public static func sign(id: String, issuedAt: Int64) async -> ApprovalSignOutcome {
-        await ApprovalSigning.signPaymentAllow(ApprovalHooks.signer, approvalId: id, issuedAt: issuedAt,
+    public static func sign(id: String, issuedAt: Int64, sigV: Int = 1, cardHash: String = "") async -> ApprovalSignOutcome {
+        await ApprovalSigning.signPaymentAllow(ApprovalHooks.signer, approvalId: id, issuedAt: issuedAt, sigV: sigV, cardHash: cardHash,
                                                title: L(R.string.approval_sign_title), subtitle: L(R.string.approval_sign_subtitle))
     }
 

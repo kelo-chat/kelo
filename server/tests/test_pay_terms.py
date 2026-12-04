@@ -168,3 +168,17 @@ def test_the_new_modules_hold_no_word_lists():
         assert not re.search(r"re\.\w+\(r?[\"'][^\"']*\|", text), f"{name} has a regex alternation (a word list)"
         for banned in ("pay now", "buy now", "place order", "order now", "book now"):   # the labels a word rule would look for
             assert banned not in text.lower(), (name, banned)
+
+
+def test_refusal_code_continuing_accepts_only_the_pressed_approval_states_and_names_any_other_state():
+    """Revision 1 (mutant kill): a continuing step (the confirmation of a payment already pressed) accepts an approval that is approved or used
+    and nothing else; every other state is STATE, whatever the terms say."""
+    live = dict(id="ot_1", status="ready", terms_digest="d")
+    base = dict(terms_id="ot_1", terms_digest="d", merchant_origin="https://shop.example.com", currency="KRW", expires_at=100.0,
+                approved_total_minor=5000)
+    kw = dict(origin="https://shop.example.com", amount_minor=None, currency="KRW", conditional_minor=None, now=10.0, continuing=True)
+    assert pay_terms.refusal_code({**base, "state": "used"}, live, **kw) is None
+    assert pay_terms.refusal_code({**base, "state": "approved"}, live, **kw) is None
+    for state in ("expired", "cancelled", "superseded", "reserved", "draft", ""):
+        assert pay_terms.refusal_code({**base, "state": state}, live, **kw) == pay_terms.STATE, state
+    assert pay_terms.refusal_code({**base, "state": "expired"}, live, **{**kw, "continuing": False}) == pay_terms.STATE

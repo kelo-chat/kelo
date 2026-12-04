@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable  # noqa: F401
 from typing import TYPE_CHECKING, Any
 
-from .owner_messages import OwnerMessages
+from .asking_runs import Carried
+from .owner_messages import TAPPED, OwnerMessages
 from .reply_text import ReplyText
 from .turn_engine import Turn, _server  # noqa: F401
 
@@ -74,7 +75,9 @@ def offer_continue(ctx: Any, row: dict[str, Any], why: str) -> str:
         return "skipped"
     label = i18n.t(CONTINUE_LABEL)
     mid = store.add_message("assistant", i18n.t(RESTART_LINE if why == "restart" else MODEL_DOWN_LINE))
-    goal_book.attach_replies(mid, continue_buttons(label), None)
+    asking_runs = getattr(ctx, "asking_runs", None)
+    asker = asking_runs.stamp(str(row["id"])) if asking_runs is not None else None   # the cut-off run's labels are in the trail
+    goal_book.attach_replies(mid, [{**q, **({"asker": asker} if asker else {})} for q in continue_buttons(label)], None)
     activity.add_offer(mid, row["id"], why, label)
     activity.resolve_resume(row["id"], "offered")
     return "offered"
@@ -87,6 +90,7 @@ def continue_chat(ctx: Any, row: dict[str, Any], restarts: int) -> str:
     MODEL_NOTE = S.MODEL_NOTE
     i18n = S.i18n
     TurnContext = ctx.TurnContext
+    asking_runs = getattr(ctx, "asking_runs", None)   # read before `ctx` below is the turn's own context
     activity = ctx.activity
     keep_resume = ctx.keep_resume
     last_user_id = ctx.last_user_id
@@ -101,6 +105,9 @@ def continue_chat(ctx: Any, row: dict[str, Any], restarts: int) -> str:
     use_offer(int(offer["message_id"]))
     provider, model = resolve_model(None, None)
     ctx = TurnContext(store.profile()["timezone"], [{"role": "user", "content": S.with_language(MODEL_NOTE, i18n.owner())}], None)
+    if row["spec"].get("talk_only"):   # a no, an ended or unclear offer answered this turn: it still starts nothing after the restart
+        ctx.talk_only = True
+        ctx.tail[0]["content"] += f"\n\n{row['spec'].get('note') or ''}"
     said = ReplyText()   # a stopped turn keeps only the answer it was writing (reply_text.py)
 
     def observe(item: dict[str, Any] | None) -> None:
@@ -114,8 +121,10 @@ def continue_chat(ctx: Any, row: dict[str, Any], restarts: int) -> str:
 
     turn = start_turn(provider, model, ctx.tail, observe, source="chat", title=row["title"], context=ctx)
     keep_resume(turn, dict(row["spec"]), restarts, row["id"])
+    turn.carried = asking_runs.resumed(row) if asking_runs is not None else Carried.unknown()   # what the first part read still counts
     turn.reaction_msg = int(row["spec"].get("message_id") or 0)   # the same message, still 👀
     turn.owner_message = turn.reaction_msg if OwnerMessages(store).is_owner(turn.reaction_msg) else 0   # re-checked: still the owner's own
+    turn.owner_tap = OwnerMessages(store).author(turn.reaction_msg) == TAPPED   # and still his tap
     return "resumed"
 
 
@@ -178,7 +187,7 @@ def resume_task(ctx: Any, row: dict[str, Any], why: str) -> str:
             activity.resolve_resume(tid, "skipped", status="interrupted")   # gone, off, or too late: its next time comes as usual
             return "skipped"
         pending_links[f"schedule:{sid}"] = (tid, restarts)
-        if not scheduler.start_run(s, note=plain_note(note)):
+        if not scheduler.start_run(s, note=plain_note(note), manual=True):
             pending_links.pop(f"schedule:{sid}", None)
             activity.resolve_resume(tid, "skipped", status="interrupted")   # it is running already
             return "skipped"
@@ -243,7 +252,7 @@ async def model_reachable(ctx: Any) -> bool:
     chosen = [m for m in (journal_model(), fallback_model()) if m]
     for provider, model in chosen:
         req = ChatRequest(model=model, messages=[{"role": "user", "content": "Reply with the single word OK."}], tools=[],
-                          max_tokens=16, extra={})
+                          extra={})
 
         async def ask(p: str = provider, r: ChatRequest = req) -> bool:
             agen = counted("probe")(p, r, **key_args(p))
@@ -320,7 +329,7 @@ def limit_notices(ctx: Any, waits: list[dict[str, Any]], now: float) -> None:
         reset = until or (float(r["retry_at"]) if r.get("retry_at") else None)
         known = bool(main and (limit_guard.state(main[0]) or {}).get("known"))
         busy = bool(main and limit_guard.busy_now(main[0]))
-        activity.notify("task_waiting", i18n.t(model_limits.DELAYED_HEAD, title=r["title"])[:120],
+        activity.notify("task_waiting", i18n.t(model_limits.DELAYED_HEAD, title=r["title"]),
                         model_limits.delayed_text(reset if known else None, store.profile()["timezone"], now, busy=busy),
                         task_id=int(r["id"]),
                         schedule_id=int(spec["schedule_id"]) if spec.get("kind") == "schedule" and spec.get("schedule_id") else None)
@@ -397,7 +406,7 @@ async def model_wait_tick(ctx: Any, now: float | None = None) -> dict[int, str]:
                 continue
             tell = now - since >= MODEL_WAIT_NOTIFY_AFTER and not r.get("wait_noted")
             if tell:
-                activity.notify("task_waiting", f"{i18n.t('Waiting for the AI model to come back')}: {r['title']}"[:120],
+                activity.notify("task_waiting", f"{i18n.t('Waiting for the AI model to come back')}: {r['title']}",
                                 i18n.t("The AI model has not answered for hours. The task goes on by itself once it is back."),
                                 task_id=tid)
             activity.bump_wait(tid, now + next_wait(int(r.get("waits") or 0) + 1), noted=tell)

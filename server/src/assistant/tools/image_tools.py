@@ -23,6 +23,7 @@ from ..netguard import NetGuardError, fetch
 from ..quota import QuotaError
 from ..store import Store
 from ..vault import record_http, use_credential
+from ..tool_error import ToolError
 
 MAX_BYTES = 25 * 1024 * 1024
 MAX_PIXELS = 60_000_000
@@ -98,26 +99,26 @@ def image_tools(store: ImageStore, fetcher: Any = fetch, creds: Store | None = N
             if not 0 <= crop <= MAX_CROP_PERCENT:
                 raise ValueError
         except (TypeError, ValueError):
-            return f"error: crop_top_percent must be a number from 0 to {MAX_CROP_PERCENT}"
+            return ToolError(f"error: crop_top_percent must be a number from 0 to {MAX_CROP_PERCENT}")
         host = (urlsplit(url).hostname or "").lower()
         try:
             reply = await fetcher("GET", url, allowed_hosts=[host], headers={"Accept": "image/png,image/jpeg,image/webp", "User-Agent": "Mozilla/5.0"},
                                   timeout=15.0, max_body=MAX_BYTES)
         except NetGuardError as e:
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
         if reply.status != 200:
-            return f"error: the image server answered HTTP {reply.status}"
+            return ToolError(f"error: the image server answered HTTP {reply.status}")
         if reply.truncated:
-            return "error: the image is too large"
+            return ToolError("error: the image is too large")
         try:
             data, ext = process(reply.body, crop)
         except ValueError as e:
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
         name = f"{stem(str(args.get('name') or host.split('.')[0]))}.{ext}"
         try:
             store.save(name, data)
         except QuotaError as e:
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
         return f"saved {name} ({len(data)} bytes{f', top {crop}% removed' if crop else ''}). Show it in the chat with show_picture name={name}."
 
     async def list_product_images(args: dict[str, Any]) -> str:
@@ -131,18 +132,18 @@ def image_tools(store: ImageStore, fetcher: Any = fetch, creds: Store | None = N
 
     async def generate_image(args: dict[str, Any]) -> str:
         if creds is None:
-            return "error: image generation is not available"
+            return ToolError("error: image generation is not available")
         prompt = str(args.get("prompt", "")).strip()
         if not prompt or len(prompt) > 4000:
-            return "error: prompt is required (up to 4000 characters)"
+            return ToolError("error: prompt is required (up to 4000 characters)")
         try:
             cred = use_credential(creds, clean_name(str(args.get("credential", ""))), tool="generate_image", kind="api")
             path = str(args.get("path") or "/v1/images/generations")
             if not path.startswith("/") or "{" in path or "?" in path or ".." in path:
-                return "error: path must be a plain absolute path such as /v1/images/generations"
+                return ToolError("error: path must be a plain absolute path such as /v1/images/generations")
             size = str(args.get("size") or "1024x1024")
             if not re.fullmatch(r"\d{3,4}x\d{3,4}", size):
-                return "error: size looks like 1024x1024"
+                return ToolError("error: size looks like 1024x1024")
             url, auth = apply_secret(f"https://{cred['hosts'][0]}{path}", cred["placement"], cred["secret"])
             from ..cred_keyring import via
             reply = await via(cred, fetcher, keyring)("POST", url, allowed_hosts=cred["hosts"], headers={"Content-Type": "application/json", **auth},
@@ -150,7 +151,7 @@ def image_tools(store: ImageStore, fetcher: Any = fetch, creds: Store | None = N
                                   timeout=180.0, max_body=MAX_BYTES)
             hint = record_http(creds, cred["name"], reply.status, "generate_image")
             if reply.status != 200 or reply.truncated:
-                return f"error: the image service answered HTTP {reply.status}: {redact(reply.body[:300].decode('utf-8', 'replace'), cred['secret'])}{hint}"
+                return ToolError(f"error: the image service answered HTTP {reply.status}: {redact(reply.body[:300].decode('utf-8', 'replace'), cred['secret'])}{hint}")
             item = (json.loads(reply.body).get("data") or [{}])[0]
             if item.get("b64_json"):
                 raw = base64.b64decode(item["b64_json"], validate=True)
@@ -158,15 +159,15 @@ def image_tools(store: ImageStore, fetcher: Any = fetch, creds: Store | None = N
                 host = (urlsplit(item["url"]).hostname or "").lower()
                 got = await fetcher("GET", item["url"], allowed_hosts=[host], timeout=30.0, max_body=MAX_BYTES)   # no key goes to this host
                 if got.status != 200 or got.truncated:
-                    return "error: could not download the generated image"
+                    return ToolError("error: could not download the generated image")
                 raw = got.body
             else:
-                return "error: the image service returned no image"
+                return ToolError("error: the image service returned no image")
             name = keep(raw, str(args.get("name") or "generated"), "generated")
         except (NetGuardError, QuotaError) as e:
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
         except (ValueError, binascii.Error, AttributeError, KeyError, TypeError):
-            return "error: the image service returned something that is not an image"
+            return ToolError("error: the image service returned something that is not an image")
         return f"saved {name}. Show it in the chat with show_picture name={name}."
 
     return [

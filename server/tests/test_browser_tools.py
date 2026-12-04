@@ -1,5 +1,6 @@
 import socket
 
+import re
 import pytest
 
 from assistant.agent.fence import plain
@@ -66,7 +67,7 @@ def session_with(page):
 async def test_open_returns_title_url_and_text():
     page = FakePage()
     out = await session_with(page).open("https://example.com")
-    assert plain(out).startswith("URL: https://example.com\nTitle: Title\n\nHello world")
+    assert plain(out).startswith("[tab t1 of 1: Title | https://example.com]\nURL: https://example.com\nTitle: Title\n\nHello world")   # every reading names its tab
     assert ("goto", "https://example.com") in page.calls
 
 
@@ -89,7 +90,9 @@ async def test_long_text_truncated():
     page = FakePage()
     page.text = "x" * 20_000
     out = await session_with(page).snapshot()
-    assert "page text truncated, 8000 more chars" in out
+    assert "browser_read(start=" in out and "of 20,000" in out      # the reading names where the next part starts
+    rest = await session_with(page).snapshot(start=int(re.search(r"start=(\d+)", out).group(1)))
+    assert "x" in rest and "[The page text" not in rest              # and the rest arrives
 
 
 async def test_tool_flags_untrusted_and_only_committing_steps_need_approval():

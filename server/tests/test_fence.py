@@ -7,7 +7,8 @@ import re
 import pytest
 
 from assistant.agent import Ours, Tool, ToolOutput
-from assistant.agent.fence import BUDGETS, CLOSE, NEUTRAL, OPEN, cut, data, fence, inside, is_fenced, neutralize, outside, render
+from assistant.agent.fence import CLOSE, NEUTRAL, OPEN, SOURCE_LABELS, cut, data, fence, inside, is_fenced, neutralize, outside, render
+from assistant.agent.fence import MAX_TOOL_OUTPUT_CHARS
 from assistant.agent.loop import _execute, _result_text, _wrap_untrusted
 from assistant.providers import ToolCall
 from assistant.server import Settings, create_app
@@ -118,29 +119,31 @@ async def test_an_untrusted_tools_error_text_is_fenced_and_the_tool_name_is_not(
     assert "delete everything" in inside(out) and len(closes(out)) == 1
 
 
-# ------------------------------------------------------------------------------------------------------------------ budgets
-@pytest.mark.parametrize("source", sorted(BUDGETS))
-def test_each_source_has_a_budget_and_a_cut_note_outside(source):
-    limit = BUDGETS[source]
+# ------------------------------------------------------------------------------------------------------------------ size
+# one size for every tool result (MAX_TOOL_OUTPUT_CHARS, owner 2026-11-22): the fence keeps the whole result within it
+@pytest.mark.parametrize("source", sorted(SOURCE_LABELS))
+def test_each_source_has_the_same_size_and_a_cut_note_outside(source):
+    limit = MAX_TOOL_OUTPUT_CHARS
     out = fence("x" * (limit + 5000), source=source, tail="ours")
-    assert len(inside(out)) == limit
+    assert len(out) <= limit
     note = outside(out)
-    assert f"showed the first {limit:,} of {limit + 5000:,} characters" in note and note.endswith("ours")
+    assert "showed the first" in note and "of " in note and note.endswith("ours")
     assert not cut("y" * limit, source)[1]                                               # at the limit nothing is cut
 
 
-def test_budgets_differ_by_source_and_an_override_wins():
-    assert BUDGETS["page"] > BUDGETS["phone"] and BUDGETS["package"] < BUDGETS["connector"]
+def test_an_override_budget_wins_and_more_names_the_next_part():
     assert len(inside(fence("z" * 5000, source="web", budget=100))) == 100
+    out = fence("z" * 30_000, source="web", more=lambda shown: f"call web_fetch again with start={shown}")
+    assert "call web_fetch again with start=" in outside(out) and len(out) <= MAX_TOOL_OUTPUT_CHARS
 
 
-def test_marked_parts_share_the_sources_budget():
-    limit = BUDGETS["email"]
-    text = "List:\n" + data("a" * (limit - 10)) + "\nmiddle\n" + data("b" * 500) + "\n" + data("c" * 500)
+def test_marked_parts_share_the_one_size_and_nothing_is_silently_dropped():
+    text = "List:\n" + data("a" * 15_000) + "\nmiddle\n" + data("b" * 15_000) + "\n" + data("c" * 15_000)
     out = render(text, source="email")
     fenced = "".join(m.group(2) for m in re.finditer(r"<<<([0-9a-f]+)\n(.*?)\n\1>>>", out, re.S))
-    assert len(fenced) == limit                                                          # 10 of the b's, then nothing more
-    assert "budget is used up" in out and "middle" in out
+    assert len(out) <= MAX_TOOL_OUTPUT_CHARS and "middle" in out
+    assert "[Cut:" in out or "used up" in out                                            # the rest is told
+    assert fenced.count("b") + fenced.count("c") + fenced.count("a") == len(fenced)
 
 
 # ------------------------------------------------------------------------------------------------------------------ coverage
@@ -160,11 +163,11 @@ OWN = {"start_voice_call", "chat_view", "kelo_help", "read_earlier_messages", "c
        "gcal_create_event", "gcal_delete_event", "gcal_update_event", "generate_image", "goal_add_document", "goal_get", "goal_create", "goal_update", "goal_set_status", "work_create", "work_log", "work_close", "work_list",
        "goal_link_schedule", "goal_log", "goal_metric_add", "goal_plan", "goal_set_facts", "goal_step_done", "goal_suggest",
        "journal_search", "list_files", "list_product_images", "phone_calendar_add", "phone_calendar_delete", "phone_calendar_update",
-       "phone_call", "phone_send_text", "quick_replies", "compare_options", "remember", "memory_explain", "memory_search", "forget_plan", "forget_confirm", "request_card", "request_payment_pin", "request_login", "request_task_permission", "resume",
+       "phone_call", "phone_send_text", "quick_replies", "compare_options", "show_trip", "remember", "memory_explain", "memory_search", "forget_plan", "forget_confirm", "request_card", "request_payment_pin", "request_login", "request_task_permission", "resume",
        "save_product_image", "task_allow", "schedule_create", "schedule_delete", "schedule_list", "schedule_pause", "schedule_keep_going",
        "schedule_runs", "schedule_update", "vault_status", "view_image", "weather", "my_location", "wallet_cards", "watch_add", "watch_enable",
        "watch_remove", "watch_update", "ha_watch_add", "ha_watch_list", "ha_watch_remove", "checklist_link", "event_reminders_set", "event_reminders_list", "event_reminders_remove", "react", "set_tone", "set_owner_settings", "finish_first_chat", "big_event_notice", "briefing", "offer_post", "send_screenshot", "show_picture", "connector_download", "propose_skill", "worker_message", "worker_status", "worker_stop", "workers_list", "write_file", "report",
-       "follow_list", "follow_stop", "follow_remove",
+       "follow_list", "follow_confirm_change", "follow_stop", "follow_remove",
        "begin_order", "briefing_sources", "end_order", "shipping_profiles", "ask_shipping", "package_entry_add", "package_entry_delete", "messenger",
        "nest_draft_create", "nest_draft_write", "nest_draft_check", "nest_draft_delete", "nest_draft_from_skill", "nest_share_github"}
 
@@ -187,9 +190,9 @@ def test_every_tool_is_classified_and_every_external_one_is_fenced(tmp_path):
     assert FENCED <= names and set(MARKS) <= names
     for t in tools:
         if t.name in FENCED:
-            assert t.untrusted and t.source in BUDGETS, t.name
+            assert t.untrusted and t.source in SOURCE_LABELS, t.name
         if t.untrusted:
-            assert t.name in FENCED and t.source in BUDGETS, t.name                       # no untrusted tool without a budget
+            assert t.name in FENCED and t.source in SOURCE_LABELS, t.name                       # no untrusted tool without a source
 
 
 def test_the_trusted_tools_that_quote_outside_text_mark_it():
@@ -210,7 +213,7 @@ def test_the_work_room_tools_mark_command_output_and_library_files():
 def test_the_browser_page_text_title_and_popups_are_marked():
     import assistant.tools.browser as b
     src = inspect.getsource(b.BrowserSession._snapshot)   # the reading itself (snapshot only adds the tab's header line)
-    assert "Title: {data(title)}" in src and "{data(text)}" in src and "dialog_note(d, " in src
+    assert "Title: {label(button_text(title))}" in src and "{data(text)}" in src and "dialog_note(d, " in src   # the title: a label (its own budget)
     import assistant.tools.page_dialogs as pd
     assert "{data(d.message)}" in inspect.getsource(pd.dialog_note)   # a page's own pop-up words are fenced too (page_dialogs.py)
 
@@ -227,3 +230,57 @@ def test_all_inside_joins_the_data_of_every_fence_in_a_result():
     assert all_inside(text) == "first part\nsecond part"
     assert all_inside(fence("only one", source="web")) == "only one"
     assert all_inside("no fence at all") == "no fence at all"
+
+
+# ---- p-tab-title-fence: a page's title and a tab's or page's address reach the model only inside data() ---------------------------------
+# Skipped on purpose, with the reason: the reading's own `URL: ` line (code parses it: _is_reading, _page_url, page_digest, pages_read; its
+# own card is p-url-line-fence) and a policy error that names only the HOST of the address (punycode, no path, query or fragment).
+URL_LINE_EXCEPTIONS = ('f"URL: {page.url}', "urlsplit(str(page.url)).hostname")
+
+
+def _unfenced_page_words(path: str) -> list[tuple[int, str]]:
+    import ast
+    src = open(path, encoding="utf-8").read()
+    lines = src.splitlines()
+
+    def kind(n):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "title":
+            return "title()"
+        if isinstance(n, ast.Name) and (n.id == "title" or n.id.endswith("url")):
+            return n.id
+        if isinstance(n, ast.Subscript) and isinstance(n.slice, ast.Constant) and n.slice.value in ("title", "url"):
+            return f'["{n.slice.value}"]'
+        if isinstance(n, ast.Attribute) and (n.attr == "url" or n.attr.endswith("_url")):
+            return "." + n.attr
+        return None
+
+    hits: list[tuple[int, str]] = []
+    tree = ast.parse(src)
+    in_data = {id(x) for c in ast.walk(tree) if isinstance(c, ast.Call) and getattr(c.func, "id", None) in ("data", "label") for a in c.args for x in ast.walk(a)}
+
+    def walk(n, fenced):
+        fenced = fenced or id(n) in in_data
+        if isinstance(n, ast.Call) and getattr(n.func, "id", None) in ("data", "label"):   # a label is a fence too (its own budget)
+            fenced = True
+        if (k := kind(n)) and not fenced and not any(x in lines[n.lineno - 1] for x in URL_LINE_EXCEPTIONS):
+            hits.append((n.lineno, k))
+        for c in ast.iter_child_nodes(n):
+            walk(c, fenced)
+    for n in ast.walk(tree):
+        if isinstance(n, ast.JoinedStr):
+            for v in n.values:
+                if isinstance(v, ast.FormattedValue):
+                    walk(v.value, False)
+        if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "format"
+                and isinstance(n.func.value, ast.Name) and n.func.value.id.endswith("_NOTE")):
+            for kw in n.keywords:
+                if kw.arg in ("url", "title"):
+                    walk(kw.value, False)
+    return sorted(set(hits))
+
+
+@pytest.mark.parametrize("name", ["browser", "browser_more"])
+def test_no_page_title_or_address_is_written_into_the_apps_words_outside_data(name):
+    import assistant.tools as tools
+    path = f"{tools.__path__[0]}/{name}.py"
+    assert _unfenced_page_words(path) == [], f"{name}.py: these reads of a page title or address are not inside data(...)"

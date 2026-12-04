@@ -8,16 +8,17 @@ from collections.abc import Callable
 from typing import Any
 
 from ..agent import Tool, emit_ui
+from ..tool_error import ToolError
 
 
 def call_tools(current_turn: Callable[[], dict[str, Any] | None]) -> list[Tool]:
     async def start_voice_call(a: dict[str, Any]) -> str:
         turn = current_turn() or {}
         if not turn.get("turn_id") or turn.get("unattended"):
-            return "Error: a call can only ring the Kelo app the user is writing from, during their message."
+            return ToolError("Error: a call can only ring the Kelo app the user is writing from, during their message.")
         if not turn.get("can_call"):
-            return ("Error: the app the user is writing from cannot take a call (an older app, no microphone, or no speech model "
-                    "for their language). Say so in one short line.")
+            return (ToolError("Error: the app the user is writing from cannot take a call (an older app, no microphone, or no speech model "
+                    "for their language). Say so in one short line."))
         call_id = uuid.uuid4().hex
         await emit_ui({"type": "call_offer", "call_id": call_id, "topic": str(a.get("topic") or "").strip()[:80]})
         return ("The call screen is ringing in the user's Kelo app now. End this reply with one short line. When the user answers you "

@@ -26,13 +26,13 @@ public struct OfferCard: View {
 
     public var body: some View {
         CardBox {
-            Text(offer.sentence)
+            ApprovalValueText(offer.sentence)
                 .font(KeloFont.bodyLarge)
                 .foregroundStyle(c.ink)
                 .fixedSize(horizontal: false, vertical: true)
 
             if !offer.request.isEmpty {
-                Text("\u{201C}\(offer.request)\u{201D}")
+                ApprovalValueText("\u{201C}\(offer.request)\u{201D}")
                     .font(KeloFont.body)
                     .foregroundStyle(c.ink)
                     .fixedSize(horizontal: false, vertical: true)
@@ -43,7 +43,7 @@ public struct OfferCard: View {
                     ForEach(Array(OfferSteps.visible(offer.steps, expanded: expanded).enumerated()), id: \.offset) { i, step in
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
                             Text("\(i + 1).").font(KeloFont.small).foregroundStyle(c.muted)
-                            Text(step).font(KeloFont.small).foregroundStyle(c.muted)
+                            ApprovalValueText(step).font(KeloFont.small).foregroundStyle(c.muted)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -61,7 +61,7 @@ public struct OfferCard: View {
             }
 
             if !offer.needs.isEmpty {
-                Text(L(R.string.offer_needs, offer.needs.joined(separator: ", ")))
+                ApprovalValueText(L(R.string.offer_needs, offer.needs.joined(separator: ", ")))
                     .font(KeloFont.small)
                     .foregroundStyle(c.muted)
                     .fixedSize(horizontal: false, vertical: true)

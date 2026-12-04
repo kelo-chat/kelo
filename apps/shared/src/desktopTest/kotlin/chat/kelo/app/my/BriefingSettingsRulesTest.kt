@@ -39,6 +39,7 @@ class BriefingSettingsRulesTest {
         assertTrue(BriefingSettingsRules.keyOk("abcd1234efgh"))
         assertFalse(BriefingSettingsRules.keyOk("short"))
         assertFalse(BriefingSettingsRules.keyOk("has a space inside"))
+        assertTrue(BriefingSettingsRules.keyOk("k".repeat(600)))   // no upper bound: the server checks the key itself
     }
 
     @Test fun theLocationLineShowsOnlyWhileTheWeatherHasNoPlace() {

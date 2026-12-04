@@ -17,6 +17,19 @@ from .memory_upkeep import budget_from_env
 from .quota import parse_size
 
 
+# The compose.yml services of the two tunnel connectors (`cloudflared` for a Cloudflare tunnel of the owner's own domain, `kelo-tunnel` for the
+# free name.kelo.chat address), resolved by Docker's DNS inside the copy's network. Caddy (`direct`) and an owner's reverse proxy (`proxy`) are
+# deliberately NOT here: they pass a client's own `cf-connecting-ip` header through, so it cannot be believed from them.
+TRUSTED_TUNNELS = ("cloudflared", "kelo-tunnel")
+
+
+def _trusted(raw: str | None) -> tuple[str, ...]:
+    """ASSISTANT_TRUSTED_PROXIES: None (unset) = the tunnels above; "" = nobody; else the comma-separated entries."""
+    if raw is None:
+        return TRUSTED_TUNNELS
+    return tuple(x.strip() for x in raw.split(",") if x.strip())
+
+
 @dataclass(slots=True)
 class Settings:
     token: str
@@ -79,6 +92,9 @@ class Settings:
                                          # the rest (it names itself as broker, or runs the address or push service)
     site_only: bool = False              # ASSISTANT_SITE_ONLY: this copy serves kelo.chat, the downloads, the sign-in / push / report brokers
                                          # and the operator's lists, and runs no assistant (site_only.py, docs/site-only.md)
+    # The peers whose `cf-connecting-ip` header is believed (api/auth.py ClientAddress): names (resolved by Docker's DNS), addresses or
+    # networks. ASSISTANT_TRUSTED_PROXIES (comma-separated); unset = TRUSTED_TUNNELS; empty = the header is never believed.
+    trusted_proxies: tuple[str, ...] = TRUSTED_TUNNELS
     operator_link_sha256: str = ""       # KELO_OPERATOR_LINK_SHA256 (site copy): the SHA-256 of the operator link key; the key itself is on the main copy
     operator_site_url: str = ""          # KELO_OPERATOR_SITE_URL (main copy): the site copy's https address, when it is linked
     operator_site_key: str = ""          # KELO_OPERATOR_SITE_KEY (main copy): the operator link key the site copy accepts (main .env only)
@@ -175,6 +191,7 @@ class Settings:
             operator=operator,
             site_only=site_only,
             operator_link_sha256=_link_hash(env.get("KELO_OPERATOR_LINK_SHA256", "")),
+            trusted_proxies=_trusted(env.get("ASSISTANT_TRUSTED_PROXIES")),
             operator_site_url=_site_url(env.get("KELO_OPERATOR_SITE_URL", "")),
             operator_site_key=_site_key(env.get("KELO_OPERATOR_SITE_KEY", "")),
             updater_url=env.get("ASSISTANT_UPDATER_URL", "").strip(),

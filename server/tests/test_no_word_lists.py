@@ -38,7 +38,9 @@ GUARDED += ["mcp_oauth.py", "scope_pick.py", "recall.py", "notify_block.py", "fo
 # hc-final-a: the cookie advice by typed need (workers), the secure-field and countdown and window probes by structure (chat_images, payment_step, page_notes)
 GUARDED += ["workers.py", "chat_images.py"]
 # situation sources (2026-11-18): the connectors are read through their declarations; no connector, id, kind or path is named in the code
-GUARDED += ["situation_reads.py"]
+GUARDED += ["situation_reads.py", "mail_plans.py"]
+# flight watch (2026-11-27): the status reader and the told rules read fields by structure, no word list
+GUARDED += ["follow/flight_rules.py", "follow/sources/flight_page.py"]
 # situation.py is not guarded: its urgency values are the stored Korean words of proactive_log (as proactive.py keeps them). The owner's
 # rule for it is tested in test_situation_sources.py (no connector named, comparisons on connector names are refused).
 REGEX_CALLS = {"compile", "search", "match", "fullmatch", "sub", "findall", "finditer", "split"}
@@ -61,6 +63,12 @@ ghp gho ghs ghu method tool package provider done skipped failed pending status 
 area base col embed img meta source track wbr param script style noscript template svg head div section article table header footer main nav aside
 tag attrs children parent kind mode match regex threshold code method body headers note once
 override exfil money marker leak
+# flight_page.py: the field names of the status reader's own JSON schema (code names, as watchers.py's schema above)
+status cancelled diverted terminal gate departure arrival scheduled estimated actual
+# flight watch (Revision 1): the status codes Kelo keeps, the page owners, and the schema's keys (code names)
+delayed departed landed unknown airline airport other cancelled_quote cancel_confirmed page_owner evidence aircraft_type
+flight_number actual_arrival estimated_arrival scheduled_arrival actual_departure estimated_departure
+scheduled_departure departure_airport arrival_airport
 """.split())   # HTML element names, and the field names of the server's own watcher schema (watchers.py): names of code, not human words
 
 

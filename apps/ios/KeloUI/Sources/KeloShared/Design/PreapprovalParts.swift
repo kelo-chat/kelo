@@ -18,7 +18,7 @@ import KeloCore
 @MainActor public func preapprovalFor(schedule: Bool, name: String) -> String {
     if !schedule { return L(R.string.paycover_for_task) }
     let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
-    return n.isEmpty ? L(R.string.paycover_for_a_schedule) : L(R.string.paycover_for_schedule, TokenText.fit(n, max: 30))
+    return n.isEmpty ? L(R.string.paycover_for_a_schedule) : L(R.string.paycover_for_schedule, n)
 }
 
 /// The approval card of `order_preapprove`, in words: what is approved, the most it may cost all in, until when, and that it covers
@@ -32,14 +32,14 @@ public struct PreapprovalFacts: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            fact(L(R.string.preapprove_what), PaymentCoverRules.whatLines(p).map { TokenText.fit($0, max: 40) })
+            fact(L(R.string.preapprove_what), PaymentCoverRules.whatLines(p))
             fact(L(R.string.preapprove_cap), [L(R.string.preapprove_cap_value, PaymentCoverRules.capText(p))], strong: true)
             if p.expiresAt > 0 { fact(L(R.string.preapprove_until), [MyFormat.dayTime(Double(p.expiresAt))]) }
             fact(L(R.string.preapprove_covers), [L(R.string.preapprove_covers_value), preapprovalFor(schedule: p.forSchedule, name: "")])
-            if !p.requirements.isEmpty { fact(L(R.string.preapprove_requirements), p.requirements.map { TokenText.fit($0, max: 40) }) }
-            if !p.shipping.isEmpty { fact(L(R.string.preapprove_shipping), [TokenText.fit(p.shipping, max: 40)]) }
-            if !p.merchantPolicy.isEmpty { fact(L(R.string.preapprove_shops), [TokenText.fit(p.merchantPolicy, max: 40)]) }
-            if !p.delegatedChoices.isEmpty { fact(L(R.string.preapprove_delegated), p.delegatedChoices.map { TokenText.fit($0, max: 40) }) }
+            if !p.requirements.isEmpty { fact(L(R.string.preapprove_requirements), p.requirements) }
+            if !p.shipping.isEmpty { fact(L(R.string.preapprove_shipping), [p.shipping]) }
+            if !p.merchantPolicy.isEmpty { fact(L(R.string.preapprove_shops), [p.merchantPolicy]) }
+            if !p.delegatedChoices.isEmpty { fact(L(R.string.preapprove_delegated), p.delegatedChoices) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12).padding(.vertical, 8)
@@ -50,11 +50,11 @@ public struct PreapprovalFacts: View {
     private func fact(_ label: String, _ lines: [String], strong: Bool = false) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(label).font(KeloFont.small).foregroundStyle(c.muted).frame(minWidth: 56, maxWidth: 100, alignment: .leading)
+                ApprovalValueText(label).font(KeloFont.small).foregroundStyle(c.muted).frame(minWidth: 56, maxWidth: 100, alignment: .leading)
                 values(lines, strong: strong)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(label).font(KeloFont.small).foregroundStyle(c.muted).fixedSize(horizontal: false, vertical: true)
+                ApprovalValueText(label).font(KeloFont.small).foregroundStyle(c.muted).fixedSize(horizontal: false, vertical: true)
                 values(lines, strong: strong)
             }
         }
@@ -63,7 +63,7 @@ public struct PreapprovalFacts: View {
     private func values(_ lines: [String], strong: Bool) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
-                Text(l).font(strong ? KeloFont.small.weight(.semibold) : KeloFont.small).foregroundStyle(c.ink)
+                ApprovalValueText(l).font(strong ? KeloFont.small.weight(.semibold) : KeloFont.small).foregroundStyle(c.ink)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

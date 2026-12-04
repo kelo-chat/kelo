@@ -217,7 +217,7 @@ internal fun AddressFieldRows(
             } else {
                 val digitsOnly = f.example?.all { it.isDigit() } != false
                 AddressBox(
-                    draft.value(f.key), { v -> onDraft(draft.with(f.key, v.take(200))) },
+                    draft.value(f.key), { v -> onDraft(draft.with(f.key, v)) },
                     placeholder = f.example?.takeIf { it.isNotBlank() }?.let { string(Res.string.shipping_example, it) }.orEmpty(),
                     keyboard = KeyboardOptions(
                         keyboardType = when {
@@ -237,7 +237,7 @@ internal fun AddressFieldRows(
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         FieldLabel(form.phone.label, optional = !form.phone.required, optionalWord = optional)
         AddressBox(
-            draft.phone, { v -> onDraft(draft.copy(phone = v.take(30))) },
+            draft.phone, { v -> onDraft(draft.copy(phone = v)) },
             keyboard = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Next),
             error = problems[AddressKeys.PHONE]?.let { problemText(it, null) },
             lead = form.phone.callingCode.ifBlank { null },
@@ -248,7 +248,7 @@ internal fun AddressFieldRows(
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         FieldLabel(form.note.label, optional = !form.note.required, optionalWord = optional)
         AddressBox(
-            draft.note, { v -> onDraft(draft.copy(note = v.take(300))) }, singleLine = false,
+            draft.note, { v -> onDraft(draft.copy(note = v)) }, singleLine = false,
             keyboard = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done), enabled = enabled,
             label = fieldLabelText(form.note.label, !form.note.required, optional),
         )

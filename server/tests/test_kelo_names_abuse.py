@@ -64,19 +64,33 @@ async def test_the_fourth_new_name_from_one_network_in_a_day_is_refused(cf):
     await names.claim("name9", install(9), "203.0.113.7")                              # the next day
 
 
-def test_the_client_address_is_believed_only_from_a_local_hop():
+def test_the_client_address_is_believed_only_from_the_tunnel():
+    from assistant.api.auth import ClientAddress
+    tunnel = ClientAddress(["cloudflared"], resolve=lambda names: {"172.18.0.5"}).of
+
     def req(peer, header=None):
         scope = {"type": "http", "client": (peer, 1234), "headers": [(b"cf-connecting-ip", header.encode())] if header else []}
         from starlette.requests import Request
         return Request(scope)
-    assert claim_ip(req("127.0.0.1", "203.0.113.7")) == "203.0.113.7"                 # the tunnel's connector on this machine
-    assert claim_ip(req("172.18.0.3", "203.0.113.7")) == "203.0.113.7"                # a container / proxy on the local network
-    assert claim_ip(req("8.8.4.4", "203.0.113.7")) == "8.8.4.4"            # straight from the internet: no made-up header
-    assert claim_ip(req("127.0.0.1", "not an ip")) == "127.0.0.1"
-    assert claim_ip(req("127.0.0.1", "2001:db8:1:2:3:4:5:6")) == "2001:db8:1:2::/64"  # IPv6 counts by its /64
+    assert claim_ip(req("172.18.0.5", "203.0.113.7"), tunnel) == "203.0.113.7"        # the tunnel's connector
+    assert claim_ip(req("172.18.0.3", "203.0.113.7"), tunnel) == "172.18.0.3"         # another container or proxy: its own address
+    assert claim_ip(req("127.0.0.1", "203.0.113.7"), tunnel) == "127.0.0.1"
+    assert claim_ip(req("8.8.4.4", "203.0.113.7"), tunnel) == "8.8.4.4"               # straight from the internet: no made-up header
+    assert claim_ip(req("172.18.0.5", "not an ip"), tunnel) == "172.18.0.5"
+    assert claim_ip(req("172.18.0.5", "2001:db8:1:2:3:4:5:6"), tunnel) == "2001:db8:1:2::/64"   # IPv6 counts by its /64
 
 
 # ---- 3. the breaker on names waiting for their first connector
+def tunnel_app(cf):
+    """The copy as the tests call it: the test client (127.0.0.1) stands for the tunnel connector, so cf-connecting-ip is believed."""
+    import httpx
+    from assistant.server import create_app
+    from assistant.settings import Settings
+    from test_server import TOKEN
+    return create_app(Settings(token=TOKEN, provider="p", model="m", cdp_host=None, scheduler=False, trusted_proxies=("127.0.0.1",)), tools=[],
+                      cloudflare_transport=httpx.MockTransport(cf))
+
+
 def net(i):
     return {"cf-connecting-ip": f"203.0.{i // 200}.{i % 200 + 1}"}
 
@@ -87,7 +101,7 @@ async def configured(c):
 
 
 async def test_thirty_names_waiting_to_connect_trip_the_breaker_with_the_real_time_left(cf):
-    app = app_for(cf)
+    app = tunnel_app(cf)
     names = app.state.kelo_names
     now = [1_800_000_000.0]
     names.clock = lambda: now[0]
@@ -143,7 +157,7 @@ async def test_a_burst_of_names_that_connect_does_not_trip_the_breaker(cf):
 
 # ---- 4. a full pool
 async def test_a_full_pool_answers_full_and_the_operator_hears_at_50_70_90_percent_and_at_full_once_per_fill(cf):
-    app = app_for(cf)
+    app = tunnel_app(cf)
     names = app.state.kelo_names
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://kelo.test") as c:
         await configured(c)

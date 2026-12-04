@@ -93,10 +93,12 @@ fun ReportSheet(reply: String, asked: String?, draft: ReportDraft, onDraft: (Rep
                     }
                 }
             }
+            if (ReportRules.replyCut(reply)) MutedText(string(Res.string.report_reply_cut, ReportRules.MAX_REPLY), small = true)
             KeloTextField(
                 d.comment, { d = d.copy(comment = it) }, string(Res.string.report_comment_hint),
-                singleLine = false, maxLength = ReportRules.MAX_COMMENT,
+                singleLine = false,
             )
+            if (ReportRules.commentCut(d.comment)) MutedText(string(Res.string.report_comment_cut, ReportRules.MAX_COMMENT), small = true)
             if (asked != null) {
                 Row(
                     Modifier.fillMaxWidth().toggleable(d.includeAsked, role = Role.Checkbox, onValueChange = { d = d.copy(includeAsked = it) })
@@ -108,6 +110,7 @@ fun ReportSheet(reply: String, asked: String?, draft: ReportDraft, onDraft: (Rep
                     Text(string(Res.string.report_include_asked), color = c.ink, style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(start = 8.dp).weight(1f))
                 }
+                if (ReportRules.askedCut(asked)) MutedText(string(Res.string.report_asked_cut, ReportRules.MAX_ASKED), small = true)
             }
             // exactly what leaves the phone, following the tick above
             Column(

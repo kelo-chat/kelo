@@ -23,11 +23,16 @@ extension ChatModel {
         let ms = try await fetch("/api/messages?limit=\(Self.page)")
         app.cache.put("messages", ChatHistory.trim(ms))
         if busy { return }   // a reply started meanwhile: its own items are on screen
-        lastId = ms.last?.id ?? 0
         _ = await syncViews()
+        if busy { return }   // a send or a reply started while the views were asked for: its bubble has no stored id yet, so this page must not replace the list
+        lastId = ms.last?.id ?? 0
         let fresh = ms.map(ChatReducer.item)
         let kept = keepRows ? ChatReducer.refreshNewest(items, fresh) : nil
+        // the red rows of sends not delivered yet stay on screen through a reload (matched by their client id only, below)
+        let held = items.filter { rowSendId($0) != nil }
         items = withViews(kept ?? (afterReply ? ChatReducer.mergeStored(items, fresh) : fresh))
+        for row in held where !items.contains(where: { $0.key == row.key }) { items.append(row) }
+        dropDelivered(ms)   // a red row whose send the page shows as delivered (its client id) goes
         hasNewer = false   // the newest page is in: a search window (if one was on screen) is gone
         secrets = SecretRules.settled(secrets)
         refreshAsks(force: true)   // a location card still waiting (it is not a stored message) comes back at the end
@@ -67,6 +72,8 @@ extension ChatModel {
 
     /// The chat history was cleared on the server (마이 → 대화 기록 삭제): the rows on screen go, then the (empty) history is asked again.
     public func forgetHistory() {
+        app.cache.put("pendingSends", [LostSend]())   // the sends kept for a check go with the history
+        pendingRetries = []
         lastId = 0
         items = []
         hasOlder = false
@@ -101,7 +108,8 @@ extension ChatModel {
     }
 
     public func checkForNews() async {
-        if busy || hasNewer { return }   // a search window stays as it is; the end of it loads what is newer
+        if hasNewer { return }   // a search window stays as it is; the end of it loads what is newer
+        if busy { await newsWhileBusy(); return }
         await refreshing {
             let changed = await syncViews()
             let ms = try await fetch("/api/messages?limit=1")
@@ -112,6 +120,17 @@ extension ChatModel {
                 items = withViews(items)   // a tab or the phone was shown or closed on the server
             }
         }
+    }
+
+    /// While a reply is written the news check still runs: a stored message that is not part of this reply (a notification's task, another
+    /// phone's) goes in before the live rows. The end of the reply loads the list as before.
+    private func newsWhileBusy() async {
+        guard let ms = try? await fetch("/api/messages?limit=\(Self.page)") else { return }
+        let shownNewest = items.compactMap { $0.asMsg?.id }.max() ?? lastId
+        let fresh = ms.filter { $0.id > shownNewest && $0.role != "user" }.map(ChatReducer.item)
+        guard !fresh.isEmpty else { return }
+        let at = items.lastIndex(where: { $0.asMsg?.id != nil }).map { $0 + 1 } ?? 0   // before the live rows, which carry no stored id yet
+        items.insert(contentsOf: fresh, at: at)
     }
 
     /// After a reply: note the newest id, and keep the newest page for the next open.

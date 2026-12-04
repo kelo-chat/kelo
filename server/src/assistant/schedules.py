@@ -58,6 +58,7 @@ from . import i18n
 from .i18n import N_, t
 from .tools.connect_tools import asked_in_chat
 from .run_blocks import Block, RECONNECT_REASONS
+from .tool_error import ToolError
 
 
 log = logging.getLogger("uvicorn.error")
@@ -103,7 +104,10 @@ COLUMNS = (("kind", "TEXT NOT NULL DEFAULT ''"), ("every_seconds", "INTEGER"), (
            # "<reason>|<on>|<block_since>" of the block whose automatic tries already ran: the same block gets them once (owner 2026-11-20)
            ("block_tried", "TEXT NOT NULL DEFAULT ''"))
 RUN_COLUMNS = (("held_result", "TEXT"),      # schedule_runs: a run's closing result, kept until it is delivered (a restart finishes it)
-               ("skips", "INTEGER NOT NULL DEFAULT 0"))   # 0 = a run's row; n >= 1 = a skip line counting n skips
+               ("skips", "INTEGER NOT NULL DEFAULT 0"),   # 0 = a run's row; n >= 1 = a skip line counting n skips
+               # the run this row is the automatic try again of (the first row of its occurrence); NULL for a regular run. A job of an earlier
+               # occurrence is not resumed by a later run (workers.resume_allowed)
+               ("try_of", "INTEGER"))
 
 
 # A schedule the USER saved in the app is handed to the main agent (like a new goal, goals.py) so it can check ahead of the first run
@@ -406,6 +410,9 @@ class Schedules:
         self.on_deleted: Callable[[int], None] | None = None   # set by the server: what was allowed for the schedule goes with it
         self.on_task_changed: Callable[[int], None] | None = None   # set by the server: a new task is not covered by what was allowed for the old one (audit F6)
         self.on_failures_asked: Callable[[dict[str, Any], str], None] | None = None   # set by the server: the owner is asked (job, last error)
+        # set by the server: the sentence that refuses an instruction which cannot fit the model's window ("" when it fits), so a saved
+        # schedule never fails for want of room (the window the chat check uses, server.py)
+        self.prompt_check: Callable[[str], str] = lambda _prompt: ""
         with store._lock:
             store._db.executescript(SCHEMA)
             have = {r[1] for r in store._db.execute("PRAGMA table_info(schedules)")}
@@ -422,6 +429,13 @@ class Schedules:
         # a restart ended whatever was running: say so in the history instead of showing it as running forever
         store._run("UPDATE schedule_runs SET status = 'stopped', finished_at = ?, result = ? WHERE status = 'running' AND held_result IS NULL",
                    (clock(), t("Stopped because the server restarted")))
+        # every start: a run still ahead that does not match the zone the profile has is set again (a zone that moved while nothing recorded
+        # it, or was recorded without moving the runs); a run already due stays, and so does a schedule with a run still open. Nothing is
+        # changed when nothing is off, so a start that finds the runs right leaves them as they are
+        try:
+            self.rezone(at_start=True)
+        except Exception:  # noqa: BLE001 - a start never fails for this: the next start looks again
+            log.exception("could not set the pending schedules for the owner's time zone at the start")
 
     def default_tz(self) -> str:
         return self.store.profile().get("timezone") or "UTC"
@@ -520,10 +534,14 @@ class Schedules:
 
     @staticmethod
     def _check_text(name: str, prompt: str) -> None:
-        if not name.strip() or len(name) > 60:
-            raise ScheduleError("name is required (at most 60 characters)")
-        if not prompt.strip() or len(prompt) > 2000:
-            raise ScheduleError("prompt is required: what to do, in words (at most 2000 characters)")
+        if not name.strip():
+            raise ScheduleError("name is required")
+        if not prompt.strip():
+            raise ScheduleError("prompt is required: what to do, in words")
+
+    def _check_fits(self, prompt: str) -> None:
+        if refusal := self.prompt_check(prompt):
+            raise ScheduleError(refusal)
 
     def _check_goal(self, goal_id: Any) -> int | None:
         if goal_id in (None, "", 0):
@@ -594,6 +612,65 @@ class Schedules:
             raise ScheduleError("run_at is in the past; pick a future time")
         return "", ts, tz, None, 0
 
+    def _after_last_run(self, r: dict[str, Any], now: float) -> float:
+        """Where rezone looks for the next run from: after now, and past the local day of the last run, read in the zone the schedule has NOW
+        (one run per local day, none twice). Only a schedule that names a single time a day has such a day: one that names several
+        times, repeats inside a window, an interval and a one-time run are looked at from now."""
+        if not r.get("last_run_at") or r.get("every_seconds") or r["run_at"] is not None or int(r.get("window_minutes") or 0) > 0:
+            return now
+        try:
+            c = parse_cron(r["cron"])
+        except ScheduleError:
+            return now
+        if len(c.hours) != 1 or len(c.minutes) != 1:
+            return now
+        tz = zone(r["timezone"], self.default_tz())
+        return max(now, day_end(datetime.fromtimestamp(r["last_run_at"], tz).date().isoformat(), tz) - 1)
+
+    ZONE_META, DUE_ZONE_META = "schedules_zone", "schedule_due_zone:"
+
+    def rezone(self, at_start: bool = False) -> None:
+        """The owner's zone moved: a repeating schedule with no zone of its own keeps its local time (and weekday) in the new zone.
+        # source: owner 2026-12-02 item 44
+        What was pending was set from the old zone. A run still ahead is set again to the next occurrence of the schedule's local time in
+        the NEW zone after now, past the local day already run (by the instant it ran, read in the new zone): one run per local day,
+        none twice. A run that is already due and not run yet stays and runs now; the zone it was due in is kept (DUE_ZONE_META) for
+        advance, which then spends its occurrence in the new zone too. A schedule with a zone of its own, an interval and a one-time run
+        are absolute and stay as they are."""
+        old = self.store.meta(self.ZONE_META) or ""
+        if old == self.default_tz():
+            old = ""   # the zone did not move: a due run has no other zone to be spent in
+        now = self.clock()
+        open_runs = {int(x["schedule_id"]) for x in self.store._all("SELECT schedule_id FROM schedule_runs WHERE status = 'running'")} if at_start else set()
+        for r in self.store._all("SELECT * FROM schedules WHERE enabled = 1 AND archived_at IS NULL AND next_run IS NOT NULL AND timezone = '' "
+                                 "AND run_at IS NULL AND every_seconds IS NULL"):
+            if r["next_run"] <= now:
+                if old and not self.store.meta(self.DUE_ZONE_META + str(r["id"])):
+                    self.store.set_meta(self.DUE_ZONE_META + str(r["id"]), old)   # due in the old zone: it runs now, and its occurrence is spent in the new one
+                continue   # already due and not run yet: it stays and runs now (once); only runs still ahead move
+            if r["id"] in open_runs:
+                continue   # at a start: a schedule with a run still open is left as it is
+            nxt = self._next(r, self._after_last_run(r, now))
+            if nxt is not None:
+                self.store._run("UPDATE schedules SET next_run = ? WHERE id = ?", (nxt, r["id"]))
+        self.store.set_meta(self.ZONE_META, self.default_tz())   # last: a rezone that failed is done again from the same old zone
+
+    def _spent_after_zone_change(self, r: dict[str, Any], now: float) -> float:
+        """advance after a run that was due in another zone (rezone kept that zone): the occurrence it was due for (its date and time as
+        the old zone wrote them) and the same time on the local day the run falls on, both read in the zone the schedule has now, are not
+        run again. Nothing else is: a schedule that names other times keeps them."""
+        name = self.store.meta(self.DUE_ZONE_META + str(r["id"]))
+        if not name or not r.get("next_run"):
+            return now
+        try:
+            wall = datetime.fromtimestamp(r["next_run"], ZoneInfo(name))
+        except Exception:  # noqa: BLE001 - not a zone: nothing is spent
+            return now
+        tz = zone(r["timezone"], self.default_tz())
+        same_time_today = datetime.fromtimestamp(now, tz).replace(hour=wall.hour, minute=wall.minute, second=0, microsecond=0)
+        due_label = wall.replace(tzinfo=None).replace(tzinfo=tz)
+        return max(now, same_time_today.timestamp(), due_label.timestamp())
+
     def _next(self, r: dict[str, Any], after: float) -> float | None:
         """The next run strictly after `after`, inside the schedule's first and last day."""
         if r["run_at"] is not None and not r.get("every_seconds"):
@@ -660,6 +737,7 @@ class Schedules:
                created_by: str = "user", enabled: bool = True, every_minutes: Any = None, window_minutes: Any = 0,
                goal_id: Any = None, starts_on: Any = None, ends_on: Any = None) -> dict[str, Any]:
         expr, ts, tz, every, window = self._check(name, prompt, cron, run_at, timezone, every_minutes, window_minutes)
+        self._check_fits(prompt)
         gid = self._check_goal(goal_id)
         now = self.clock()
         kind = "interval" if every else ("once" if ts is not None else ("window" if window else "cron"))
@@ -695,6 +773,8 @@ class Schedules:
         given = lambda k: changes.get(k) not in (None, "")  # noqa: E731
         name = str(changes["name"]) if given("name") else r["name"]
         prompt = str(changes["prompt"]) if given("prompt") else r["prompt"]
+        if given("prompt"):
+            self._check_fits(prompt)   # a new instruction only: a saved one that a later window made too big is not touched
         tz_name = str(changes["timezone"]) if given("timezone") else r["timezone"]
         when_given = given("cron") or given("run_at") or given("every_minutes")
         if given("every_minutes"):
@@ -1032,7 +1112,9 @@ class Schedules:
         if r["run_at"] is not None and not r.get("every_seconds"):
             self.store._run("UPDATE schedules SET next_run = NULL, enabled = 0 WHERE id = ?", (r["id"],))
             return
-        nxt = self._next(r, now)
+        nxt = self._next(r, self._spent_after_zone_change(r, now))
+        if self.store.meta(self.DUE_ZONE_META + str(r["id"])):
+            self.store.set_meta(self.DUE_ZONE_META + str(r["id"]), "")   # spent
         if nxt is None and r.get("ends_on"):   # its last day has passed: finished
             self.store._run("UPDATE schedules SET next_run = NULL, enabled = 0, disabled_reason = ? WHERE id = ?",
                             (t("Finished: its last day has passed"), r["id"]))
@@ -1040,17 +1122,40 @@ class Schedules:
             self.store._run("UPDATE schedules SET next_run = ? WHERE id = ?", (nxt, r["id"]))
 
     # ------------------------------------------------------------------ run history
-    def add_run(self, sid: int, status: str, result: str = "", task_id: int | None = None) -> int:
+    def add_run(self, sid: int, status: str, result: str = "", task_id: int | None = None, try_of: int | None = None) -> int:
         """A run's row (status "running", or a finished one at once). Returns its id. The history keeps the newest KEEP_RUNS runs and
         the skip lines between them (a skip line never pushes a run out)."""
         now = self.clock()
-        rid = int(self.store._run("INSERT INTO schedule_runs(schedule_id, started_at, finished_at, status, result, task_id) VALUES(?,?,?,?,?,?)",
-                                  (sid, now, now if status != "running" else None, status, result[:300], task_id)).lastrowid or 0)
+        rid = int(self.store._run("INSERT INTO schedule_runs(schedule_id, started_at, finished_at, status, result, task_id, try_of) VALUES(?,?,?,?,?,?,?)",
+                                  (sid, now, now if status != "running" else None, status, result[:300], task_id, try_of)).lastrowid or 0)
         cut = self.store._all("SELECT id FROM schedule_runs WHERE schedule_id = ? AND skips = 0 ORDER BY id DESC LIMIT 1 OFFSET ?",
                               (sid, KEEP_RUNS - 1))
         if cut:   # the oldest run kept: everything older goes, runs and skip lines alike
             self.store._run("DELETE FROM schedule_runs WHERE schedule_id = ? AND id < ?", (sid, cut[0]["id"]))
         return rid
+
+    def occurrence(self, run_id: int | None) -> int | None:
+        """The run a row belongs to: its own id for a regular run, the first run's id for an automatic try again. None for no run."""
+        if not run_id:
+            return None
+        rows = self.store._all("SELECT id, try_of FROM schedule_runs WHERE id = ?", (int(run_id),))
+        return int(rows[0]["try_of"] or rows[0]["id"]) if rows else None
+
+    def run_of_job(self, wid: str, task_id: int | None) -> int | None:
+        """The run a job was started in: the run row of the task that started it (finished: its task_id; still running with its result held:
+        the task id inside the held result). None when the job belongs to no run of any schedule."""
+        if not task_id:
+            return None
+        rows = self.store._all("SELECT id FROM schedule_runs WHERE task_id = ? ORDER BY id DESC LIMIT 1", (int(task_id),))
+        if rows:
+            return int(rows[0]["id"])
+        for r in self.store._all("SELECT id, held_result FROM schedule_runs WHERE held_result IS NOT NULL"):
+            try:
+                if int((json.loads(r["held_result"]) or {}).get("task_id") or 0) == int(task_id):
+                    return int(r["id"])
+            except (ValueError, TypeError):
+                continue
+        return None
 
     def add_skip(self, sid: int) -> int:
         """A time that came while the last run was still going (Scheduler.tick). Skips in a row share one line of the history that
@@ -1139,6 +1244,8 @@ class Scheduler:
     def __init__(self, schedules: Schedules, run: RunFn | None = None, *, clock: Callable[[], float] = time.time,
                  on_disabled: Callable[[dict[str, Any]], None] | None = None):
         self.schedules, self.run_fn, self.clock, self.on_disabled = schedules, run, clock, on_disabled
+        # (schedule id, occurrence) the occurrence still has a press nobody settled (reserved, pressed, unknown): wired by the server (pay journal)
+        self.occurrence_open: Callable[[int, int], bool] | None = None
         self.running: dict[int, asyncio.Task[Any]] = {}
         self.daily: list[tuple[str, int, int, Callable[[], Awaitable[Any]]]] = []   # (name, hour, minute, job)
         self._daily_done: dict[str, str] = {}
@@ -1181,7 +1288,20 @@ class Scheduler:
         t = self.running.get(sid)
         return t is not None and not t.done()
 
-    def start_run(self, r: dict[str, Any], note: str = "", *, retry_kind: str = "") -> bool:
+    def manual_try_of(self, sid: int) -> int | None:
+        """The occurrence a run the owner starts by hand ("run now") joins: the schedule's most recent occurrence, but only while it still has an
+        attempt that was pressed and not settled (`occurrence_open`, wired by the server). Then that run settles it first, exactly like an
+        automatic try again. None: no run yet, or nothing open there: a manual run is its own purchase (he asked for it)."""
+        last = self.schedules.store._all("SELECT id, try_of FROM schedule_runs WHERE schedule_id = ? AND skips = 0 ORDER BY id DESC LIMIT 1", (sid,))
+        if not last or self.occurrence_open is None:
+            return None
+        occ = int(last[0]["try_of"] or last[0]["id"])
+        try:
+            return occ if self.occurrence_open(sid, occ) else None
+        except Exception:  # noqa: BLE001 - not known: its own purchase, as before
+            return None
+
+    def start_run(self, r: dict[str, Any], note: str = "", *, retry_kind: str = "", manual: bool = False) -> bool:
         """Start one run of schedule row/public `r` now. False when that schedule is already running.
         `note`: a word for this run only (an expired approval tried again), given to run_fn as the schedule's "retry_note".
         `retry_kind`: this run is the automatic try again of that kind ('failed' | 'blocked', see after_run); any other run is a regular
@@ -1194,7 +1314,11 @@ class Scheduler:
         sched = self.schedules.get(sid) or {}
         if note:
             sched = {**sched, "retry_note": note}
-        run_id = self.schedules.add_run(sid, "running")
+        try_of = self.manual_try_of(sid) if manual and not retry_kind else None   # "run now" while the latest occurrence has an open attempt joins it
+        if retry_kind:   # an automatic try: it shares the occurrence of the newest earlier run of this schedule
+            prev = self.schedules.store._all("SELECT id, try_of FROM schedule_runs WHERE schedule_id = ? AND skips = 0 ORDER BY id DESC LIMIT 1", (sid,))
+            try_of = int(prev[0]["try_of"] or prev[0]["id"]) if prev else None
+        run_id = self.schedules.add_run(sid, "running", try_of=try_of)
         sched = {**sched, "run_id": run_id, "retry_kind": retry_kind}   # the run's own row: the closing phase holds and finishes its result there
 
         async def go() -> None:
@@ -1418,7 +1542,7 @@ def schedule_tools(schedules: Schedules, scheduler: Scheduler | None = None) -> 
                                  created_by="agent", every_minutes=every, window_minutes=window, goal_id=args.get("goal_id"),
                                  starts_on=args.get("starts_on"), ends_on=args.get("ends_on"))
         except ScheduleError as e:
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
         if scheduler:
             scheduler.poke()
         if s.get("twin"):
@@ -1485,9 +1609,9 @@ def schedule_tools(schedules: Schedules, scheduler: Scheduler | None = None) -> 
                                  every_minutes=args.get("every_minutes") or None, window_minutes=args.get("window_minutes"),
                                  goal_id=args.get("goal_id"), starts_on=args.get("starts_on"), ends_on=args.get("ends_on"))
         except ScheduleError as e:
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
         if s is None:
-            return "error: no such schedule"
+            return ToolError("error: no such schedule")
         if scheduler:
             scheduler.poke()
         return "Updated:\n" + line(s)
@@ -1521,20 +1645,20 @@ def schedule_tools(schedules: Schedules, scheduler: Scheduler | None = None) -> 
     async def keep_going(args: dict[str, Any]) -> str:
         s = schedules.keep_going(sid(args))
         if s is None:
-            return "error: no such schedule"
+            return ToolError("error: no such schedule")
         return f"Schedule #{s['id']} '{s['name']}' keeps running; its failure count starts again."
 
     async def pause(args: dict[str, Any]) -> str:
         s = schedules.pause(sid(args), str(args.get("reason") or ""))
         if s is None:
-            return "error: no such schedule"
+            return ToolError("error: no such schedule")
         return (f"Paused schedule #{s['id']} '{s['name']}': {s['paused_reason']}. The user was notified; it stays off until they (or you, "
                 "with schedule_update enabled=true) turn it back on.")
 
     async def runs(args: dict[str, Any]) -> str:
         s = schedules.get(sid(args))
         if s is None:
-            return f"error: no schedule #{args.get('id')}"
+            return ToolError(f"error: no schedule #{args.get('id')}")
         items = schedules.runs(s["id"], int(args.get("limit") or 10))
         if not items:
             return f"Schedule #{s['id']} '{s['name']}' has not run yet."

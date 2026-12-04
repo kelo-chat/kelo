@@ -54,6 +54,7 @@ class World:
         self.used = 0                           # bytes on the disk used by builds and their leftovers (lowers every copy's free)
         self.build_uses = 0                     # bytes each successful compose build command adds to `used`
         self.build_cmds = []                    # each compose build's arguments after the profiles: ["build", "--pull", ..., "claude-cli"]
+        self.build_profiles = []                # the profiles each compose build turned on, in the same order
         self.others = {}                        # containers outside the copies (build leftovers, the owner's own): id -> {"status", "labels", "bytes"?}
         self.leftovers = {}                     # what a failing build leaves (Docker's classic builder): moved into `others` when it fails
         self.fail_ls = False                    # `docker container ls` fails
@@ -193,7 +194,9 @@ class World:
     def compose(self, cmd, env):
         project = self.project_of(cmd)
         rest = cmd[cmd.index("--env-file") + 2:] if "--env-file" in cmd else cmd[4:]
+        profiles = []
         while rest and rest[0] == "--profile":
+            profiles.append(rest[1])
             rest = rest[2:]
         verb = rest[0]
         mine = {s: c for (p, s), c in self.containers.items() if p == project}
@@ -209,6 +212,7 @@ class World:
             return self.helper(project, rest[rest.index("-c") + 2:], image)
         if verb == "build":
             self.build_cmds.append(rest)
+            self.build_profiles.append(profiles)
             if self.fail_build and self.fail_build in rest:
                 for cid, c in self.leftovers.items():   # the classic builder leaves its step containers when a step fails
                     self.others[cid] = c
@@ -1187,7 +1191,8 @@ def test_f_a_full_update_builds_the_cli_images_with_the_cache_and_only_cli_rebui
     m, u, w, _msgs = make(tmp_path)
     w.add_copy(m, "main", clis=("claude", "agy"))
     assert u.update(["main"]) == 0
-    assert [c for c in w.build_cmds if "claude-cli" in c] == [["build", "claude-cli", "agy-cli"]]
+    assert [c for c in w.build_cmds if c[-1].endswith("-cli")] == [["build", "claude-cli"], ["build", "agy-cli"]]   # one build per sidecar, in order
+    assert [p for c, p in zip(w.build_cmds, w.build_profiles) if c[-1].endswith("-cli")] == [["claude"], ["agy"]]   # each with its own profile on
     w.build_cmds.clear()
     assert u.update(["main"], clis=["claude"]) == 0
     assert w.build_cmds == [["build", "--pull", "--no-cache", "claude-cli"]]

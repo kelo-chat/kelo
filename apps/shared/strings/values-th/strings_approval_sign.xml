@@ -5,5 +5,7 @@
     <string name="approval_sign_subtitle">ยืนยันด้วยลายนิ้วมือหรือใบหน้า</string>
     <string name="approval_sign_failed">ไม่สามารถอนุมัติการชำระเงินนี้บนโทรศัพท์เครื่องนี้ได้ ลองอีกครั้ง</string>
     <string name="approval_sign_key_lost">ไม่พบกุญแจอนุมัติของโทรศัพท์เครื่องนี้ จับคู่โทรศัพท์เครื่องนี้กับเซิร์ฟเวอร์อีกครั้ง</string>
+    <string name="approval_key_pair_again">อนุมัติการชำระเงินบนโทรศัพท์เครื่องนี้ไม่ได้ เพราะเซิร์ฟเวอร์เก็บคีย์อนุมัติอื่นของเครื่องนี้ไว้ ให้ลบโทรศัพท์เครื่องนี้ในหน้าอุปกรณ์ แล้วจับคู่ใหม่</string>
+    <string name="approval_key_not_registered">ลงทะเบียนคีย์อนุมัติการชำระเงินของโทรศัพท์เครื่องนี้กับเซิร์ฟเวอร์ไม่สำเร็จ Kelo จะลองอีกครั้งในภายหลัง</string>
     <string name="approval_pay_on_phone">อนุมัติการชำระเงินในแอป Kelo บนโทรศัพท์</string>
 </resources>

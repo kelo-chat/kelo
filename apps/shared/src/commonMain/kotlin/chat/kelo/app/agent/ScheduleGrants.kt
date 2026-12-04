@@ -47,7 +47,7 @@ fun ScheduleGrantRows(grants: List<ScheduleGrant>, showSchedule: Boolean, onRevo
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
+                    chat.kelo.app.chat.ApprovalValueText(
                         when {
                             g.isPurchase -> string(Res.string.grant_purchase_title, g.what)
                             g.isSend -> string(Res.string.task_grant_row_send, g.placesText)
@@ -58,7 +58,7 @@ fun ScheduleGrantRows(grants: List<ScheduleGrant>, showSchedule: Boolean, onRevo
                         style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = c.ink,
                     )
                     if (g.trigger.isNotBlank()) {
-                        Text(string(Res.string.task_grant_row_when, g.trigger), style = MaterialTheme.typography.bodySmall, color = c.ink)
+                        chat.kelo.app.chat.ApprovalValueText(string(Res.string.task_grant_row_when, g.trigger), style = MaterialTheme.typography.bodySmall, color = c.ink)
                     }
                     val sub = when {
                         g.isPurchase -> string(Res.string.grant_purchase_cap, g.site, g.maxAmountText, g.monthlyCapText)
@@ -67,9 +67,9 @@ fun ScheduleGrantRows(grants: List<ScheduleGrant>, showSchedule: Boolean, onRevo
                         g.isApply -> listOf(g.site, string(Res.string.task_grant_apply_per_run, g.maxCount)).filter { it.isNotBlank() }.joinToString(" · ")
                         else -> string(Res.string.grant_login_site, g.site)
                     }
-                    if (sub.isNotBlank()) Text(sub, style = MaterialTheme.typography.bodySmall, color = c.muted)
+                    if (sub.isNotBlank()) chat.kelo.app.chat.ApprovalValueText(sub, style = MaterialTheme.typography.bodySmall, color = c.muted)
                     if (g.isPurchase && !g.cardLabel.isNullOrBlank()) {
-                        Text(string(Res.string.task_grant_row_card, g.cardLabel + (g.cardLast4?.let { " ••$it" } ?: "")),
+                        chat.kelo.app.chat.ApprovalValueText(string(Res.string.task_grant_row_card, g.cardLabel + (g.cardLast4?.let { " ••$it" } ?: "")),
                             style = MaterialTheme.typography.bodySmall, color = c.muted)
                     }
                     g.left?.takeIf { !g.isLogin }?.let { n ->
@@ -82,7 +82,7 @@ fun ScheduleGrantRows(grants: List<ScheduleGrant>, showSchedule: Boolean, onRevo
                             style = MaterialTheme.typography.bodySmall, color = c.muted)
                     }
                     if (showSchedule && g.ownerName.isNotBlank()) {
-                        Text(string(Res.string.grant_for_schedule, g.ownerName), style = MaterialTheme.typography.bodySmall, color = c.ink)
+                        chat.kelo.app.chat.ApprovalValueText(string(Res.string.grant_for_schedule, g.ownerName), style = MaterialTheme.typography.bodySmall, color = c.ink)
                     }
                 }
                 LinkButton(string(Res.string.grant_revoke), onClick = { asking = g }, danger = true)

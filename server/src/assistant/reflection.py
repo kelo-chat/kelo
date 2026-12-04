@@ -43,22 +43,40 @@ from zoneinfo import ZoneInfo
 from . import i18n
 from .compaction import TIME_TAG, clip_tokens, est_tokens
 from .home import Home, HomeError
-from .providers import ChatRequest, TextDelta
+from .providers import ChatRequest, whole_text
+from .room_parts import NoRoom, parts as split_parts, read_through, reply_room, room_budget, split_text_pieces
+from .windows import Window, lookup
 
-INPUT_TOKENS = 12_000                       # the whole nightly request, estimated
+NO_ROOM_TOLD = "pass:no_room_told"   # "1" while the owner has been told the room is missing (shared by the look-back and the review)
+
+
+def tell_no_room(store: Any, activity: Any, title: str, notice: str, key: str = NO_ROOM_TOLD) -> None:
+    """The owner is told once while the room stays missing: one notice for both passes, cleared by clear_no_room when a pass runs.
+    `key`: the flag of another kind of notice that is told the same way (the conversation fold, compaction.py)."""
+    if activity is None or store.meta(key) == "1":
+        return
+    activity.notify("look_failed", title, notice)
+    store.set_meta(key, "1")
+
+
+def clear_no_room(store: Any, key: str = NO_ROOM_TOLD) -> None:
+    if store.meta(key) == "1":
+        store.set_meta(key, "")
+
+
+NO_ROOM_TITLE = i18n.N_("A night check could not run")   # the owner's notification title when a pass could not run at all (NoRoom)
+NO_ROOM_NOTICE = i18n.N_("The look-back could not read the day: the model {model} has a window of {context} tokens, and {missing} tokens of room "
+                  "are missing for the day's text. Nothing was sent; the day is read again on the next run.")   # the owner's notice (last_run)
 LOOKBACK_SECONDS = 24 * 3600                # the first run looks this far back
-MAX_LOOKBACK_SECONDS = 3 * 24 * 3600        # and no run looks further back than this, however long ago the last one was
-USER_CHARS, ASSISTANT_CHARS = 700, 350      # each message as the model sees it
-RULE_MAX, EVIDENCE_MAX = 200, 300           # characters
 NEW_PER_NIGHT = 5
 ACTIVE_MAX = 40                             # proposed + accepted rules kept; the least sure proposed ones go first
 PROMPT_CONFIDENCE = 0.8                     # a proposed rule is used in replies from this confidence on
-PROMPT_RULES, PROMPT_CHARS = 12, 1_500
+PROMPT_RULES, PROMPT_CHARS = 12, 1_500      # OPEN: no source for 12 rules and 1,500 characters in the system prompt (kept from main)
 GOALS_PER_NIGHT = 2                         # owner 2026-11-20: at most 2 new goal candidates per nightly pass (goals.py keeps them)
 INFERRED_CONFIDENCE_MAX = 0.7               # older versions kept rules inferred from behaviour at or below this (drop_inferred)
 QUOTE_MIN = 4                               # characters (letters and digits) a quote needs to count
 # What the apps get in last_run["code"]: why a run was skipped, pending or failed ("" for done)
-CODES = ("no_messages", "switched_off", "in_use", "no_model", "model_error", "bad_output", "busy")
+CODES = ("no_messages", "switched_off", "in_use", "no_model", "model_error", "bad_output", "busy", "no_room")
 LANG_NAMES = {"en": "English", "ko": "Korean", "ja": "Japanese", "zh-Hans": "Simplified Chinese", "zh-Hant": "Traditional Chinese",
               "de": "German", "es": "Spanish", "fr": "French", "it": "Italian", "pt": "Portuguese", "pt-BR": "Portuguese (Brazil)",
               "ru": "Russian", "uk": "Ukrainian", "pl": "Polish", "nl": "Dutch", "tr": "Turkish", "ar": "Arabic", "hi": "Hindi",
@@ -87,7 +105,7 @@ PROMPT = f"""You help a personal assistant get better at serving one user. Below
 Find what the user said about how they want to be helped from now on, and answer with JSON only:
 {{"new": [{{"rule": "...", "quote": "...", "confidence": 0.9}}], "update": [{{"id": 1, "confidence": 0.0, "quote": "..."}}], "drop": [2], "goals": [{{"title": "...", "reason": "...", "evidence": "..."}}], "reasons": ["..."]}}
 
-- new: at most {NEW_PER_NIGHT} rules not already listed, in the language named below, at most {RULE_MAX} characters, each only where the user stated a lasting preference in words ("앞으로 캘린더에 넣지 마", "from now on, keep answers short"). Describe what the user prefers, never give an order, always in this style: "Don't add events to my calendar on its own", "캘린더에 일정을 직접 넣지 않기". Keep it as narrow as their words: name the site or kind of task, not a broad "never do X".
+- new: at most {NEW_PER_NIGHT} rules not already listed, in the language named below, each only where the user stated a lasting preference in words ("앞으로 캘린더에 넣지 마", "from now on, keep answers short"). Describe what the user prefers, never give an order, always in this style: "Don't add events to my calendar on its own", "캘린더에 일정을 직접 넣지 않기". Keep it as narrow as their words: name the site or kind of task, not a broad "never do X".
 - quote: the user's words that state it, copied exactly from one of their messages (no paraphrase, no translation); the app shows it as the reason. A rule without such a quote is thrown away.
 - Never propose a rule from what the user did or declined (refused approvals, stopped tasks, a one-off request, trying something out): only from what they said they want from now on.
 - confidence: 0.9, lower when their words are unsure.
@@ -116,7 +134,7 @@ def find_quote(quote: Any, owner_words: list[str]) -> str | None:
 
 
 def quoted(quote: str) -> str:
-    return f"“{quote[:EVIDENCE_MAX - 2]}”"
+    return f"“{quote}”"
 
 
 def _clean(text: Any) -> str:
@@ -133,8 +151,8 @@ def tidy_rule(rule: Any) -> str:
 
 
 def tidy_evidence(evidence: Any) -> str:
-    """The evidence is the owner's own quote (checked against their messages): one line, cut at EVIDENCE_MAX."""
-    return re.sub(r"\s+", " ", str(evidence or "")).strip()[:EVIDENCE_MAX]
+    """The evidence is the owner's own quote (checked against their messages): one line, whole."""
+    return re.sub(r"\s+", " ", str(evidence or "")).strip()
 
 
 _OLD_SUMMARY = re.compile(r"^(\d+) new, (\d+) updated, (\d+) dropped(?:, (\d+) goal)?")
@@ -189,10 +207,12 @@ class Reflection:
     def __init__(self, store: Any, home: Home, activity: Any, stream_fn: Callable[..., AsyncIterator[Any]],
                  model: Callable[[], tuple[str, str] | None], key_args: Callable[[str], dict[str, Any]] = lambda _p: {},
                  clock: Callable[[], float] = time.time, last_use: Callable[[], float] = lambda: 0.0,
-                 sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep):
+                 sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+                 window_for: Callable[[str, str], Any] | None = None):
         self.store, self.home, self.activity, self.stream_fn, self.model, self.key_args, self.clock = (
             store, home, activity, stream_fn, model, key_args, clock)
         self.last_use, self.sleep = last_use, sleep      # when the app was last used in the foreground (unix seconds)
+        self.window_for = window_for or (lambda p, m: lookup(p, m))
         self.lock = asyncio.Lock()
         self.goals: Any = None   # the goal book (goals.py), set by the server: the run may also suggest goals
         self.offers: Any = None   # offers.OfferExtractor, set by the server: and for offers, grounded in the owner's own words
@@ -229,7 +249,7 @@ class Reflection:
         return [r for r in self.rules(("accepted", "proposed")) if r["status"] == "accepted" or r["confidence"] >= PROMPT_CONFIDENCE]
 
     def add_rule(self, rule: str, evidence: str = "", confidence: float = 0.5, status: str = "proposed") -> int | None:
-        rule = tidy_rule(rule)[:RULE_MAX]
+        rule = tidy_rule(rule)
         if len(rule) < 4 or status not in STATUSES:
             return None
         if _norm(rule) in {_norm(r["rule"]) for r in self.rules()}:
@@ -307,13 +327,21 @@ class Reflection:
                 "guide": "\n".join(f"- {r['rule']}" for r in self.in_use())}
 
     # ------------------------------------------------------------------ inputs
+    def _window(self, provider: str | None = None, model: str | None = None) -> Window:
+        if not (provider and model):
+            chosen = self.model()
+            if chosen:
+                provider, model = chosen
+        w = self.window_for(provider or "", model or "") if (provider and model) else lookup("", "")
+        return w if isinstance(w, Window) else Window(int(w), None, "override")
+
     def _since(self) -> float:
         now = self.clock()
         try:
             seen = float(self.store.meta("reflection:seen_until") or 0)
         except ValueError:
             seen = 0.0
-        return max(seen or now - LOOKBACK_SECONDS, now - MAX_LOOKBACK_SECONDS)
+        return seen or (now - LOOKBACK_SECONDS)
 
     def messages_since(self, since: float) -> list[dict[str, Any]]:
         from .secret_guard import scrub_rows   # a message sent with a secret in it (after the warning) is read without it
@@ -328,59 +356,111 @@ class Reflection:
         """The owner's own messages of a run (not the assistant's, not automatic runs): where a rule's quote must be found."""
         return [_clean(m["content"]).replace("<message_break/>", " ") for m in msgs if self.from_user(m)]
 
-    def conversation_text(self, msgs: list[dict[str, Any]], budget: int) -> str:
-        tz, lines, used = self.tz(), [], 0
-        for m in reversed(msgs):   # the newest that fit
-            who, cap = ("User", USER_CHARS) if m["role"] == "user" else ("Assistant", ASSISTANT_CHARS)
-            text = re.sub(r"\s+", " ", _clean(m["content"]).replace("<message_break/>", " "))
-            text = text if len(text) <= cap else text[:cap].rstrip() + " …"
-            line = f"{datetime.fromtimestamp(m['created_at'], tz).strftime('%m-%d %H:%M')} {who}: {text}"
-            t = est_tokens(line) + 1
-            if used + t > budget:
-                break
-            lines.append(line)
-            used += t
-        left = len(msgs) - len(lines)
-        return ((f"[{left} earlier messages left out]\n" if left else "") + "\n".join(reversed(lines))).strip()
+    def _message_line(self, m: dict[str, Any], tz: ZoneInfo) -> str:
+        who = "User" if m["role"] == "user" else "Assistant"
+        text = re.sub(r"\s+", " ", _clean(m["content"]).replace("<message_break/>", " "))
+        return f"{datetime.fromtimestamp(m['created_at'], tz).strftime('%m-%d %H:%M')} {who}: {text}"
 
-    def build_request(self, msgs: list[dict[str, Any]], since: float,
-                      runs: list[dict[str, Any]] | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    def conversation_text(self, msgs: list[dict[str, Any]], budget: int | None = None) -> str:
+        tz, lines, used = self.tz(), [], 0
+        seq = reversed(msgs) if budget is not None else msgs
+        for m in seq:
+            line = self._message_line(m, tz)
+            if budget is not None:
+                t = est_tokens(line) + 1
+                if used + t > budget:
+                    break
+                used += t
+            lines.append(line)
+        if budget is not None:
+            left = len(msgs) - len(lines)
+            return ((f"[{left} earlier messages left out]\n" if left else "") + "\n".join(reversed(lines))).strip()
+        return "\n".join(lines).strip()
+
+    def request_plan(self, msgs: list[dict[str, Any]], runs: list[dict[str, Any]] | None = None,
+                     window: Window | int | None = None) -> tuple[str, list[str], list[list[tuple[str, Any, str]]]]:
+        """The day as requests that each fit the model's room: (system prompt, fixed parts, chunks). Finished runs and messages share
+        ONE room (no fraction of it for the runs). Each chunk holds items (kind, ref, text): kind "run" or "msg"; a message too big
+        for the room is split at paragraph, line, word or character boundaries, its pieces keep the message as ref.
+        Raises room_parts.NoRoom when the fixed text leaves no room."""
         def head(name: str, tokens: int) -> str:
             p = self.home.root / name
-            return clip_tokens(p.read_text(encoding="utf-8", errors="replace").strip(), tokens) if p.is_file() else ""
+            return clip_tokens(p.read_text(encoding="utf-8", errors="replace").strip(), tokens) if p.is_file() else ""   # OPEN: no source for 500/800 tokens of user.md / MEMORY.md (kept from main)
 
+        win = window if isinstance(window, Window) else (Window(int(window), None, "override") if window is not None else self._window())
         current = "\n".join(f"{r['id']}. [{r['status']}, {r['confidence']}] {r['rule']}" for r in self.rules()) or "(none yet)"
         lang = i18n.current()
         parts = [f"Language for rules, evidence and goals: {LANG_NAMES.get(lang, lang)}",
-                 f"Rules so far:\n{clip_tokens(current, 1_200)}",
+                 f"Rules so far:\n{clip_tokens(current, 1_200)}",   # OPEN: no source for 1,200 tokens of rules so far (kept from main)
                  f"user.md (start):\n{head('user.md', 500) or '(empty)'}",
                  f"MEMORY.md (start):\n{head('MEMORY.md', 800) or '(empty)'}"]
         if self.goals is not None:
             taken = "\n".join(f"- {t}" for t in self.goals.taken_titles()) or "(none)"
-            parts.append(f"Goals and earlier suggestions (tracked, accepted or declined):\n{clip_tokens(taken, 500)}")
+            parts.append(f"Goals and earlier suggestions (tracked, accepted or declined):\n{clip_tokens(taken, 500)}")   # OPEN: no source for 500 tokens (kept from main)
         system = (PROMPT
                   + (self.offers.prompt_part() if self.offers is not None else "")
                   + (self.upcoming.prompt_part() if self.upcoming is not None else "")
                   + (self.lessons.prompt_part() if self.lessons is not None else ""))
         if self.offers is not None and (block := self.offers.known_block()):
-            parts.append(clip_tokens(block, 400))
+            parts.append(clip_tokens(block, 400))   # OPEN: no source for 400 tokens of offers already known (kept from main)
         if self.upcoming is not None:
-            parts.append(clip_tokens(self.upcoming.known_block(), 400))
+            parts.append(clip_tokens(self.upcoming.known_block(), 400))   # OPEN: no source for 400 tokens of upcoming items already known (kept from main)
         if self.lessons is not None:
-            parts.append(clip_tokens(self.lessons.known_block(), 500))
-            if runs and (block := self.lessons.runs_block(runs)):
-                parts.append(clip_tokens(block, 1_500))
-        fixed = est_tokens(system) + sum(est_tokens(p) for p in parts) + 200
-        convo = self.conversation_text(msgs, max(1_000, INPUT_TOKENS - fixed))
-        user = "\n\n".join([*parts, f"Conversation:\n{convo}"])
-        return ([{"role": "system", "content": system}, {"role": "user", "content": user}],
-                {"tokens": est_tokens(system) + est_tokens(user)})
+            parts.append(clip_tokens(self.lessons.known_block(), 500))   # OPEN: no source for 500 tokens of lessons already known (kept from main)
+
+        tz = self.tz()
+        run_texts = self.lessons.run_items(runs) if (self.lessons is not None and runs and hasattr(self.lessons, "run_items")) else (
+            [self.lessons.runs_block(runs)] if (self.lessons is not None and runs and self.lessons.runs_block(runs)) else [])
+        items: list[tuple[str, Any, str]] = [("run", None, t) for t in run_texts]
+        items += [("msg", m, self._message_line(m, tz)) for m in msgs]
+        fixed = est_tokens(system) + sum(est_tokens(p) for p in parts) + 200   # OPEN: no source for the 200 tokens of request framing (kept from main)
+        # the answer of an earlier part is carried into the next one; it is at most one reply long
+        # OPEN (owner's list, no number added): just above the NoRoom threshold a pass needs hundreds of small requests with no bound
+        # (Window(3250): 480 requests; 3400: 80; 3800: 20), each mostly the repeated instructions. Whether it should refuse instead is the
+        # owner's call; the count is only stored (last_run.requests).
+        room = room_budget(win, fixed_tokens=fixed + reply_room(win))
+
+        def split_item(item: tuple[str, Any, str], fits: Callable[[tuple[str, Any, str]], bool]) -> list[tuple[str, Any, str]]:
+            kind, ref, text = item
+            return [(kind, ref, p) for p in split_text_pieces(text, lambda s: fits((kind, ref, s)))]
+
+        chunks = split_parts(items, lambda chunk: "\n".join(t for _k, _r, t in chunk), room, split_item=split_item) if items else []
+        return system, parts, chunks
+
+    def request_for(self, system: str, parts: list[str], chunk: list[tuple[str, Any, str]], carry: str = "") -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """One request: the fixed parts, this chunk's finished runs and conversation lines, and what earlier parts found (carry)."""
+        runs = [t for k, _r, t in chunk if k == "run"]
+        lines = [t for k, _r, t in chunk if k == "msg"]
+        p_list = list(parts)
+        if runs:
+            p_list.append("Finished runs today:\n" + "\n".join(runs))
+        if carry:
+            p_list.append("What the earlier part of this day already found (data, already kept; do not repeat it):\n" + carry)
+        convo = "\n".join(lines) if lines else "(continued — no more messages)"
+        user = "\n\n".join([*p_list, f"Conversation:\n{convo}"])
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        return messages, {"tokens": est_tokens(system) + est_tokens(user)}
+
+    def build_requests(self, msgs: list[dict[str, Any]], since: float,
+                       runs: list[dict[str, Any]] | None = None,
+                       window: Window | int | None = None) -> list[tuple[list[dict[str, Any]], dict[str, Any]]]:
+        system, parts, chunks = self.request_plan(msgs, runs, window)
+        return [self.request_for(system, parts, c) for c in (chunks or [[]])]
+
+    def build_request(self, msgs: list[dict[str, Any]], since: float,
+                      runs: list[dict[str, Any]] | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        return self.build_requests(msgs, since, runs)[0]
 
     # ------------------------------------------------------------------ the run
-    def _record(self, status: str, code: str = "", reason: str = "", changed: bool = False, **counts: int) -> dict[str, Any]:
-        """Keeps the run as last_run: status, code (CODES, "" when done) and counts for the apps; `reason` is for logs only."""
-        run = {"at": self.clock(), "status": status, "code": code, "changed": changed,
+    def _record(self, status: str, code: str = "", reason: str = "", changed: bool = False, requests: int = 0, notice: str = "",
+                **counts: int) -> dict[str, Any]:
+        """Keeps the run as last_run: status, code (CODES, "" when done) and counts for the apps; `reason` is for logs only.
+        `requests` is how many model requests the pass made (more than one when the day did not fit one request). `notice` is the
+        line the owner reads, already in the owner's language (i18n), when the pass needs them to know something."""
+        run = {"at": self.clock(), "status": status, "code": code, "changed": changed, "requests": int(requests),
                **{k: int(counts.get(k, 0)) for k in ("added", "updated", "dropped", "goals", "held")}, "reason": reason}
+        if notice:
+            run["notice"] = notice
         self.store.set_meta("reflection:last_run", json.dumps(run, ensure_ascii=False))
         log.info("nightly look-back: %s%s · %s", status, f" ({code})" if code else "", reason)
         return run
@@ -409,7 +489,7 @@ class Reflection:
         for item in (out.get("new") if isinstance(out.get("new"), list) else [])[:NEW_PER_NIGHT]:
             if not isinstance(item, dict):
                 continue
-            rule, quote = tidy_rule(item.get("rule"))[:RULE_MAX], find_quote(item.get("quote"), words)
+            rule, quote = tidy_rule(item.get("rule")), find_quote(item.get("quote"), words)
             if len(rule) < 4 or _norm(rule) in known:
                 continue
             if quote is None:
@@ -458,31 +538,53 @@ class Reflection:
             return self._record("pending", "no_model", "no model is set")
         provider, model = chosen
         runs = self.lessons.runs_since(since, self.clock()) if self.lessons is not None else []
-        messages, _info = self.build_request(msgs, since, runs)
-        req = ChatRequest(model=model, messages=messages, tools=[], extra={})
-        parts: list[str] = []
+        win = self._window(provider, model)
         try:
-            async for ev in self.stream_fn(provider, req, **self.key_args(provider)):
-                if isinstance(ev, TextDelta):
-                    parts.append(ev.text)
-        except Exception as e:  # noqa: BLE001
-            return self._record("failed", "model_error", f"{type(e).__name__}: {str(e)[:160]}")
-        out = parse_output("".join(parts))
-        if out is None or not any(isinstance(out.get(k), list) for k in ("new", "update", "drop", "goals", "offers", "upcoming", "upcoming_drop", "lessons")):
-            return self._record("failed", "bad_output", "the model did not answer in the expected form; nothing was changed")
-        added, updated, dropped = self.apply(out, self.owner_words(msgs))
-        suggested = self.apply_goals(out)
-        offered = self.offers.apply(out, self.owner_words(msgs)) if self.offers is not None else 0
-        upcoming = self.upcoming.apply(out, self.owner_words(msgs)) if self.upcoming is not None else 0   # the owner's words only
-        lessons = self.lessons.apply(out, runs) if self.lessons is not None else 0
-        self.store.set_meta("reflection:seen_until", repr(msgs[-1]["created_at"]))
-        raw = out.get("reasons")
-        reasons = [str(r).strip()[:200] for r in (raw if isinstance(raw, list) else [raw]) if r is not None and str(r).strip()]
+            system, parts, chunks = self.request_plan(msgs, runs, win)
+        except NoRoom as e:
+            notice = i18n.t(NO_ROOM_NOTICE, model=f"{provider} {model}", context=e.context, missing=e.missing)
+            tell_no_room(self.store, self.activity, i18n.t(NO_ROOM_TITLE), notice)   # the pass could not run at all: told once while it lasts
+            return self._record("failed", "no_room", f"{provider} {model}: {e}; nothing was sent, the day is read again next run",
+                                notice=notice)
+        chunks = chunks or [[]]
+        words = self.owner_words(msgs)
+        added = updated = dropped = suggested = offered = upcoming = lessons = 0
+        reasons: list[str] = []
+        carry = ""           # what the earlier parts of this day answered: fed to the next part as data
+        requests = 0
+        for idx, chunk in enumerate(chunks):
+            messages, _info = self.request_for(system, parts, chunk, carry)
+            req = ChatRequest(model=model, messages=messages, tools=[], extra={})
+            requests += 1
+            try:
+                text = await whole_text(self.stream_fn(provider, req, **self.key_args(provider)))   # a cut part raises: it is a failed part
+            except Exception as e:  # noqa: BLE001
+                return self._record("failed", "model_error", f"part {idx + 1} of {len(chunks)}: {type(e).__name__}: {str(e)[:160]}; "
+                                    "the parts before it are kept", requests=requests)
+            out = parse_output(text)
+            if out is None or not any(isinstance(out.get(k), list) for k in ("new", "update", "drop", "goals", "offers", "upcoming", "upcoming_drop", "lessons")):
+                return self._record("failed", "bad_output", f"part {idx + 1} of {len(chunks)}: the model did not answer in the expected form; "
+                                    "that part changed nothing, the parts before it are kept", requests=requests)
+            # each part is applied as it arrives (its messages are then done): a later failure keeps what is already applied
+            a, u, d = self.apply(out, words)
+            added, updated, dropped = added + a, updated + u, dropped + d
+            suggested += self.apply_goals(out)
+            offered += self.offers.apply(out, words) if self.offers is not None else 0
+            upcoming += self.upcoming.apply(out, words) if self.upcoming is not None else 0
+            lessons += self.lessons.apply(out, runs) if self.lessons is not None else 0
+            raw = out.get("reasons")
+            reasons.extend(str(r).strip() for r in (raw if isinstance(raw, list) else [raw]) if r is not None and str(r).strip())
+            if (upto := read_through(msgs, chunks, idx)) is not None:   # a message is read only with its last piece
+                self.store.set_meta("reflection:seen_until", repr(upto))
+            carry = json.dumps({k: out.get(k) for k in ("new", "update", "drop", "goals") if out.get(k) is not None}, ensure_ascii=False)
         summary = (f"{added} new, {updated} updated, {dropped} dropped" + (f", {suggested} goal(s) suggested" if suggested else "")
                    + (f", {offered} offer(s) made" if offered else "")
                    + (f", {upcoming} upcoming kept" if upcoming else "") + (f", {lessons} lesson(s) kept" if lessons else ""))
-        return self._record("done", "", "; ".join([summary, *reasons])[:600], bool(added or updated or dropped or suggested or offered or upcoming or lessons),
-                            added=added, updated=updated, dropped=dropped, goals=suggested)
+        if requests > 1:
+            reasons.insert(0, f"{requests} model requests: the day did not fit one request")
+        clear_no_room(self.store)
+        return self._record("done", "", "; ".join([summary, *reasons]), bool(added or updated or dropped or suggested or offered or upcoming or lessons),
+                            requests=requests, added=added, updated=updated, dropped=dropped, goals=suggested)
 
     async def wait_idle(self) -> bool:
         """Waits until the app has been left alone for IDLE_BEFORE_RUN seconds; False after IDLE_WAIT_MAX of waiting (the night is skipped)."""

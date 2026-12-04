@@ -70,8 +70,8 @@ no list of four plain words). Not guarded on purpose: `effects.py`, `buy_replay.
 | model_limits / resume / compaction provider-error words | HTTP status + the provider's error code (`providers/types.py` CODES_*, parsed from the JSON body by `error_code`); a context overflow is a 413, a context code, or a 400/422 for a request estimated within 90 % of the window; a status-less CLI failure is a limit only when the CLI's own usage windows say the model is used up (`QuotaGuard.classify`); a rate limit (429 or its code, not a balance) with no reset time, or one within 60 s, is busy, not used up: retried before any answer (`usage.metered`), then held 120 s and said as busy (`QuotaGuard.hit`, `busy_wait`); CLI texts carry their status as "(code 503)" (`cli_agents._status`); job outage = `turn.outage` set by the engine, not a re-read of the error text |
 | said_do promise words, skill-way words | deleted; one prompt line asks for the tool call instead of announcing it |
 | reflection correction words | deleted; the nightly review's model names the corrections, `correction_turns` counts the owner messages holding a verified quote |
-| big_events FLIGHT / STAY / TRIP | structure first: `flight` (IATA airport pair in the title) and `days` (a multi-day event); for the rest one batched main-model request (`event_kinds.EventKinds`: flight / stay / trip / appointment / other, cached per event id + updated time) adds single-day stays and trips. Model down = structure only |
-| follow/items FLIGHT_RE + booking ref, runner status words, flight_icn words | flight designator stays (IATA format); the booking reference is a field of the model's answer (`event_kinds.MailBookings`, one request per pass, must appear in the mail text; the mail source of follow-through is not wired in the server yet); `cancelled` is a boolean the source sets from its API's own field; ICN airport by IATA/ICAO code only |
+| big_events FLIGHT / STAY / TRIP | withdrawn 2026-12-02 (section "Structure nominates, the model decides"): the airport pair and the day span are cues and facts in the judge's row, never kinds; every event in the window is judged by the main model (event_kinds.EventKinds); no judgement = nothing new followed (p-follow-only-what-needs-care) |
+| follow/items FLIGHT_RE + booking ref, runner status words, flight_icn words | the flight designator is a cue; it becomes a reference only when the judge said the entry is a flight (p-follow-only-what-needs-care); the booking reference is a field of the model's answer (`event_kinds.MailBookings`, one request per pass, must appear in the mail text; the mail source of follow-through is not wired in the server yet); `cancelled` is a boolean the source sets from its API's own field; ICN airport by IATA/ICAO code only |
 | proactive Korean date regex | ISO dates only (memory prompt asks for YYYY-MM-DD) |
 | goals typing phrases (~25 languages) | deleted on the server and in the Android/desktop and iPhone apps: only the model's `typed` mark and the app's own Other box |
 | offers money pattern | digits of any script and currency symbols |
@@ -225,3 +225,68 @@ model's enum answer; never by a word of a language. Fail closed.
 | D `tools/payment_step.py` countdown by class/id words (`timer`, `countdown`) | `[role=timer]` and `<time>`, plus a leaf element whose whole text is a clock shape (`m:ss`, `mm:ss`, `h:mm:ss`) | a clock shape next to any label still counts (the shape is the evidence; the label is ignored) |
 | E `tools/page_notes.py` cookie/consent id and class probes, `CLOSE_CLASS`, `COOKIE` | removed, with no replacement by word: a bar along an edge (a consent bar, a sticky header, a tab bar) is not a layer at all (by geometry a consent bar and a header with a cart icon in its corner look alike; the agent reads the bar in the page, as the reference agent's model does). Close controls: `command=close`, `data-dismiss`, `data-bs-dismiss`, or an icon-only control in the top corner (as before); a class or id name is never a close control | a layer with only word controls is reported and not pressed (as before) |
 | Guard | `JS_STANDARD` loses `cookie consent gdpr modal popup layer countdown`; the ARIA `aria-modal`, the WHATWG `cc-*` tokens, `webkit-text-security`, and the job status codes of `workers.py` are named as standards or code values. `workers.py` and `chat_images.py` join GUARDED. `timer` stays in `JS_STANDARD` (it is the ARIA role `timer`, a standard name) | - |
+
+## Structure nominates, the model decides (owner 2026-11-27 and 2026-12-02; p-judgement-guard)
+Principle (3) above is about page and protocol structure: a form, a status code, a folder flag. It was also read as allowing structure
+to decide what an entry in the owner's own life means (the `days` and `flight` rows of the table above). That reading is withdrawn.
+For calendar entries, mail, goals, notes and anything else that is about the owner's life:
+
+1. Whether something deserves Kelo's care (follow it, give it a lead notice, put it on the morning card, tell it as a heads-up), and
+   what Kelo does about it, is decided by the owner's model after reading the content: the title, the text, the place, the sender,
+   whether it repeats, and the owner's routine around it. Code never decides it alone, in either direction: not by putting a thing up,
+   and not by leaving it out.
+2. Structure and thresholds may do exactly two things. They may pick the candidates a judge is shown (a read window, "the next 14 days").
+   They may also be handed to the judge as a fact or a cue: "covers 2 local days", "all day", "repeats", "two airport-like codes in the
+   title", "a flight-number-like code", "the sender marks it as list mail", "an ISO date in the note". Length, duration, day span,
+   all-day or not, count, time of day, a regular expression or pattern in a title, subject, sender or address, a header such as
+   List-Unsubscribe, a word list, and a table from kind to action, plan, lead time or prompt are all structure in this sense.
+3. No judgement means no new decision. When there is no model, an error, or an answer of the wrong shape, nothing new is put up and
+   nothing that exists is dropped. A failure that lasts is told to the owner through the failed-look path, never covered by a
+   structural fallback.
+4. These stay code, and this section is not about them: security and safety (fences around outside text, secret scrubbing, approvals,
+   payment and purchase gates, same-site rules, permissions), protocol and format parsing, dedup keys, presentation, limits (caps,
+   batch sizes, step and time budgets), and rules the owner set himself that code carries out (his lead times, his contact hours,
+   his reminder words).
+
+Withdrawn rows of the table above, from 2026-12-02. `days` (an event over several days) and `flight` (an IATA airport pair in the
+title) are not structural kinds, and `days` is no kind at all. The flight-number pattern (`FLIGHT_RE`) never makes a flight item by
+itself. The pattern may still copy a designator into a reference once the judge has said the entry is a flight. Each of these is a cue
+in the judge's row (p-follow-only-what-needs-care). Until that card lands, main still has them. They are listed as known sites of the
+hygiene guard below, so they cannot spread.
+
+### "What decides" in every design brief
+Every design brief has a section "What decides". It is a table with one row per behaviour the card adds or touches:
+
+| Behaviour | Who decides (the model on content, or code) | What code contributes (candidates, facts, cues) | Why |
+|---|---|---|---|
+
+A row where code decides by itself whether something deserves care, or what Kelo does, is refused at design. Review sends back any new
+or touched decision that is made by shape, pattern, kind table or threshold, the same way it sends back a new cap.
+
+### The guards
+- `server/tests/test_judgement_guard.py` (behaviour). It has one parametrized test with one id per entry point that can make a
+  followed item, a lead notice, a briefing line or a heads-up: the follow finder (calendar and mail), the proactive pass (calendar,
+  goals and commitments, mail), the situation pass (calendar, mail) and the morning card ("coming up", missed dates, missed mail). Each
+  entry point gets inputs that match every shape cue above. The owner's model is a scripted stand-in (`server/tests/naysayer.py`)
+  that says "not worth it" to everything. The test asserts that nothing was made, and that every cue input was in a model request
+  before any side effect. An entry point that breaks the rule on main is marked `xfail(strict=True)` with the card that fixes it. That
+  card removes the mark. A card that adds or reshapes a judge adds that judge's "no" answer to the stand-in.
+- `server/tests/test_judgement_hygiene.py` (static). In the decision modules, no decision (a kind or urgency word returned or
+  assigned, or a thing left out by `continue`, `return None` or a filter) may stand under a shape condition (an ordering comparison
+  with a number or an UPPER_CASE constant, a regular-expression probe, the `bulk` or `all_day` field, or a local name made from one
+  of those). The only places outside this rule are a cue-only function (CUE_ONLY) and the exemptions of point 4 (EXEMPT and
+  NOT_SCANNED), each listed with its reason. The sites on main are listed in KNOWN with the card that removes each. The test compares
+  the scan with KNOWN exactly, so a new site fails, and a fixed site that is still listed fails too.
+
+Guard 1 also has two cases where code skips the model by shape: a reply that holds a promise but ends with a question mark (the
+promise judge is never asked), and a finished run without a tool step (the skill judge is never asked). Both are marked for
+p-urgent-and-promise-shortcuts.
+
+### What the guards do not see
+- A regular expression on Kelo's own tool-output wording (`reply_text.py` `_what_came_back`, the `\bdo not\b` test that labels a step
+  "done"). It labels Kelo's own text in the steps record, and nothing about the owner's life is decided by it. Accepted by Kelo Bot
+  (B8). Guard 2 does not catch it because it returns no decision word.
+- An item made unconditionally from a code-picked list: the shape is upstream and caught there, and Guard 1 covers the effect.
+- A model skipped by a shortcut that returns a non-literal. Guard 1 covers the known ones (the two cases above) by asserting a model
+  request; a new one needs a new case.
+- Modules outside the scanned set that make no followed item, notice, line or heads-up (for example `android/judge.py`).

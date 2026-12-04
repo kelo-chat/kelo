@@ -15,6 +15,8 @@ import KeloShared
     private(set) var skills: [CustomSkillRow] = []
     private(set) var skill: CustomSkill?
     private(set) var note: StringKey?
+    /// The server's own words for a refused open (a file that is not UTF-8 text, or no such file), shown as they are.
+    private(set) var noteWords: String?
     @ObservationIgnored private let api: KeloApi
 
     init(api: KeloApi) { self.api = api }
@@ -56,9 +58,10 @@ import KeloShared
     }
 
     func openFile(_ p: String) async {
-        open = nil; draft = nil
+        open = nil; draft = nil; noteWords = nil
         do { open = try await api.get("/api/files/\(path(p))", as: HomeFile.self); draft = nil }
         catch is CancellationError { return }
+        catch let e as ApiError { if (400..<500).contains(e.status) && !e.detail.isEmpty { noteWords = e.detail } else { note = R.string.files_load_failed } }
         catch { note = R.string.files_load_failed }
     }
 
@@ -136,5 +139,5 @@ import KeloShared
         catch { note = R.string.files_save_failed }
     }
 
-    func clearNote() { note = nil }
+    func clearNote() { note = nil; noteWords = nil }
 }

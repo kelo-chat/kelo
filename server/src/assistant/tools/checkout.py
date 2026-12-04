@@ -25,7 +25,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 from urllib.parse import urlsplit
 
-from .commits import ACT_SELECTOR, CLEAN_JS
+from .commits import ACT_SELECTOR, CLEAN_JS, click_route
 from .page_paths import PATH_OF_JS, with_path
 from .sites import same_site
 
@@ -60,7 +60,48 @@ REVIEW_AGAIN_STOP = ("Nothing was paid: the pay control still cannot be pinned d
 PATH_STOPPED = ("Nothing was pressed: the payment could not go through checkout_review / checkout_submit on this page (its pay control "
                 "could not be pinned down), and this step is not sent there again. Stop here and report that the payment could not be "
                 "made: the owner finishes it on this page.")
+# checkout_submit pressed the approved payment's control and the page then showed controls that may confirm the same order
+CONFIRM_CARRIED = "The page then asked to confirm this order; pressed its {pressed} control as part of the same approved payment. "
+CONFIRM_AWAITING = (" [The press brought up new controls on this page ({words}). Nothing more was pressed. If one of them confirms this "
+                    "same order, pass its ref from the reading above: checkout_submit(review_id='{rid}', ref='<ref>') presses it as "
+                    "part of this approved payment. If the page already shows the order is done, call purchase_result.]")
+CONFIRM_STOPPED = " [{reason}]"
+CONFIRM_THIRD = (" [Nothing more was pressed: the page asked to confirm this order a third time. An approval answers at most two confirmations "
+                 "of its order, so this one is not pressed. Check the order on the page; if the page already shows the order is done, call "
+                 "purchase_result.]")
+CONFIRM_GONE = ("Nothing was pressed: this payment is no longer open here (its result was recorded, or the page was left). Read the "
+                "page and call purchase_result if the order is not recorded yet.")
+CONFIRM_NOT_NEW = ("Nothing was pressed: that control was on the page, with the same words, before this payment was approved, so pressing "
+                   "it could be a second purchase. Pass the ref of a control that appeared after the press.")
+CONFIRM_UNKNOWN = ("Nothing was pressed: it cannot be told whether that control was on the page at the approval. Press it with "
+                   "browser_click: the owner is asked on a card.")
+# after checkout_submit pressed the approved payment, a plain step on a control that pays for it (BrowserSession.confirm_refusal)
+CONTINUE_WITH_SUBMIT = ("Nothing was pressed: this payment was approved, its pay control was pressed by checkout_submit, and the page shows the "
+                        "confirmation that press opened. A control of that confirmation (its confirm or its cancel) is answered by "
+                        "checkout_submit(review_id='{rid}', ref='{ref}') as part of this approval, never by a plain click. To back out, do not "
+                        "click: report that you stopped here (nothing more is paid). If the page shows the order is done, call purchase_result.")
+ONE_PAYMENT = ("Nothing was pressed: this approval (review_id {rid}) is for one order, and its pay control was already pressed{answered}. "
+               "Another control that pays here could pay again, so it is never pressed under this approval. Call purchase_result with what "
+               "the page shows; a further purchase needs its own checkout_review.")
+CONFIRM_NOT_OPENED = ("Nothing was pressed: that control was on the page when the pay control was pressed; it is not the confirmation the "
+                      "press opened.")
+ALREADY_PRESSED = ("Nothing was paid by this call: that payment was already approved and pressed (review_id {rid}). What the page shows "
+                   "now belongs to it: press its confirm control with checkout_submit(review_id='{rid}', ref=<its ref>) when the page "
+                   "asks for one, or call purchase_result with what the page shows.")
 CANNOT_TELL = "cannot tell"   # not_in_window: whether a paying control is new after the press cannot be told; it asks (never a text)
+
+# a native pop-up of checkout_submit's press (BrowserSession.on_dialog -> purchase.answer_press_dialog); the text is what the run is told
+POP_UP_REFUSED = ("Nothing was accepted: the pop-up the site showed asks for something other than the approved order ({said}). It was dismissed, "
+                  "nothing was paid by it, and the owner is told.")
+POP_UP_UNJUDGED = ("Nothing was accepted: the pop-up the site showed could not be judged against the approved order, so it was dismissed ({said}). "
+                   "Nothing was paid by it, and the owner is told.")
+POP_UP_ACCEPTED_UNJUDGED = ("The pop-up the site showed could not be judged against the approved order, and it was accepted as the approved payment's "
+                            "confirmation ({said}). The owner is told what it said.")
+POP_UP_INTERNAL = ("Nothing was accepted: the pop-up could not be checked because of an internal error, so it was dismissed ({said}). Nothing was "
+                   "paid by it, and the owner is told.")
+POP_UP_THIRD = "Nothing was accepted: the site asked to confirm this order a third time, and nothing more is pressed."
+POP_UP_ANSWERED = "Nothing was accepted: this approval's confirmation is already answered."
+POP_UP_NOT_PRESSING = "Nothing was accepted: no approved payment is being pressed on this tab."
 
 REVIEW_SECONDS = 20 * 60        # a review that was approved stays usable this long
 MIN_FRAME = (100, 30)           # a frame smaller than this (width, height) is a hidden helper frame, not a form
@@ -471,6 +512,29 @@ def after_press(before: PageControls, info: dict[str, Any] | None) -> str | None
     return ANOTHER_PURCHASE if seen[path] == str(info.get("text") or "") else CANNOT_TELL
 
 
+def opened_by_press(rec: Any, info: dict[str, Any] | None, *, reused: bool = False) -> bool:
+    """Whether the control `info` belongs to the confirmation the approved payment's own press opened (card p-pay-direct-click, Revision 1):
+    the press happened (and each answer since, which set the baseline again); the control is positively new since the approval (after_press) AND not on the page
+    as the press began (the baseline, same frame key and CSS path); its OWN document is on the approved site (TARGET_JS's url is the frame's
+    own address for a control in a frame); and a press acts on it (no link, plain text or frame element). Structure only: no judge, no word."""
+    if rec is None or not rec.pressed or not info or rec.baseline is None:
+        return False
+    if after_press(rec.approval, info) is not None:
+        return False
+    path, frame = str(info.get("control_path") or ""), info.get("frame_key")
+    if not path or frame is None:
+        return False
+    was = rec.baseline.docs.get(str(frame))
+    if was is None:
+        if not rec.baseline.complete:
+            return False
+    elif path in was and not (reused or was[path] != str(info.get("text") or "")):
+        return False   # on the page as the press began with the same words: not the press's; `reused` (confirm_step.unchanged / ConfirmControl.answered) decides the answered slot
+    if not same_site(urlsplit(str(info.get("url") or "")).hostname or "", rec.site):
+        return False
+    return click_route(info) != "" and str(info.get("tag") or "") not in ("iframe", "frame")
+
+
 def amount_over(totals: list[str], approved: float) -> float | None:
     """The first amount the page's order total elements show that is above `approved` (major units), None when every total element
     shows the approved amount or less, or none can be read. An element that holds the approved amount is fine; otherwise its amount is
@@ -501,6 +565,7 @@ class Review:
     used: bool = False
     total_unshown: bool = False   # a total of 0 the page did not show as a number: the owner approved it on a card (checkout_review)
     frame: str = ""               # the frame_key of the frame the pay control was pinned in ("" = the page itself): pressed there only
+    controls: Any = None          # PageControls: what the page showed when the payment was approved (the confirm step is what is new since)
 
 
 class Reviews:

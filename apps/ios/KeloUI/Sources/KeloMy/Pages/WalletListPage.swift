@@ -28,7 +28,7 @@ struct WalletListPage: View {
                         Text(P(R.plurals.wallet_notices_title, notices.count, notices.count)).font(KeloFont.titleSmall).foregroundStyle(c.ink)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    ForEach(notices.prefix(5), id: \.id) { p in
+                    ForEach(notices, id: \.id) { p in
                         Text(L(R.string.wallet_notice_line, p.site.isEmpty ? p.host : p.site, p.amountText.isEmpty ? walletMoney(p.amount, p.currency) : p.amountText,
                                p.cardLabel, walletWhen(p.at)))
                             .font(KeloFont.small).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)

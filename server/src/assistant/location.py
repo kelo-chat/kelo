@@ -144,7 +144,7 @@ class PlaceLookup:
 
     async def search_near(self, query: str, lat: float, lon: float, limit: int = 8) -> list[dict[str, Any]]:
         """Places matching `query` (a kind like "parking" or a name) near a position, nearest first."""
-        q = " ".join(str(query or "").split())[:100]
+        q = " ".join(str(query or "").split())
         if len(q) < 2 or not (-90 <= lat <= 90 and -180 <= lon <= 180):
             return []
         rlat, rlon = rounded(lat, lon)

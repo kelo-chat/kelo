@@ -62,7 +62,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
 from .keyconnect import KeyError_, google_sa_grant
-from .netguard import NetGuardError, Reply, fetch
+from .netguard import NetGuardError, Reply, fetch, not_reached
 from .store import Store
 
 log = logging.getLogger("uvicorn.error")
@@ -75,15 +75,19 @@ INSTALL_KEY = "push:install_id"         # this copy's own secret towards the bro
 NOTE_TYPES = ("task_done", "task_failed", "approval_waiting", "payment_auto", "schedule_disabled", "schedule_paused", "watch_fired",
               "watch_disabled", "proactive", "followup", "device_task", "storage",
               "beta_request", "cli_update", "server_update", "keyguard_locked",
-              "follow_change", "follow_done", "follow_problem", "follow_reminder", "nest_shared")   # beta_request: a beta or tester sign-up for the operator
+              "follow_change", "follow_done", "follow_problem", "follow_reminder", "nest_shared",   # beta_request: a beta or tester sign-up for the operator
+              "purchase_mismatch", "purchase_unchecked", "purchase_popup", "security", "task_waiting", "hold_idle", "browser_check", "channel_conflict",
+              "channel_pairing", "channel_stopped", "follow_changed", "operator_report")
 # (beta.py, testers.py). Every type a notification is made with must be here or in WIRE_TYPES, or its push is refused
-# (test_every_notification_type_can_be_pushed); the apps then show it with the server's own title.   # device_task: a phone has work waiting (phone_data.py)
+# (test_every_notification_type_in_the_source_can_be_pushed reads the types from the source); the apps then show it with the server's own
+# title.   # device_task: a phone has work waiting (phone_data.py)
 DATA_KEYS = ("type", "id", "task_id", "approval_id", "schedule_id", "ids")
 SETTLED = "settled"                      # a push of its own kind: these waiting items (approval ids) do not wait any more; the phones take
 SETTLED_MAX = 10                         # their notifications down. `ids` = up to this many item ids, comma-separated; `id` = the first one
 SETTLED_DELAY = 1.0                      # seconds settles are collected, so several that settle together go out as one push
 WIRE_TYPES = {"briefing": "proactive",   # the morning briefing (briefing.py) wakes the phones like a proactive message
-              "operator_busy": "storage", "operator_pool": "storage"}   # the Kelo address breaker tripped (kelo_names.py): a notice about the server, like storage
+              "operator_busy": "storage", "operator_pool": "storage",   # the Kelo address breaker tripped (kelo_names.py): a notice about the server, like storage
+              "look_failed": "storage", "look_back": "storage"}         # the hourly look stopped working / works again (outages.py): a notice about the server
 PLATFORMS = ("android", "ios-apns")      # ios-apns: the iPhone app's own APNs device token (hex), no Firebase SDK in the app
 APNS_HOST = "api.push.apple.com"
 APNS_SANDBOX_HOST = "api.sandbox.push.apple.com"
@@ -120,7 +124,7 @@ CREATE TABLE IF NOT EXISTS push_installs (
     owner TEXT PRIMARY KEY, created_at REAL NOT NULL, last_used REAL NOT NULL, requests INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS push_queue (
     id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL, devices TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
-    send_at REAL NOT NULL, last_error TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL);
+    send_at REAL NOT NULL, last_error TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL, unreached INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS push_queue_due ON push_queue(send_at, id);
 """
 
@@ -138,6 +142,8 @@ def _schema(store: Store) -> None:
         store._db.executescript(SCHEMA)
         if "environment" not in {r[1] for r in store._db.execute("PRAGMA table_info(push_tokens)")}:   # a database from before the iPhone
             store._db.execute("ALTER TABLE push_tokens ADD COLUMN environment TEXT NOT NULL DEFAULT 'production'")
+        if "unreached" not in {r[1] for r in store._db.execute("PRAGMA table_info(push_queue)")}:   # a queue from before the outage rule
+            store._db.execute("ALTER TABLE push_queue ADD COLUMN unreached INTEGER NOT NULL DEFAULT 0")
         store._db.commit()
 
 
@@ -324,8 +330,9 @@ class Fcm:
             try:
                 r = await self.fetcher("POST", url, allowed_hosts=[FCM_HOST], content=body,
                                        headers={"Authorization": f"Bearer {state['bearer']}", "Content-Type": "application/json; charset=UTF-8"})
-            except NetGuardError:
-                return {"ok": False, "invalid": False, "retry": True, "retry_after": None, "quota": False, "error": "UNREACHABLE"}
+            except NetGuardError as e:
+                return {"ok": False, "invalid": False, "retry": True, "retry_after": None, "quota": False, "error": "UNREACHABLE",
+                        "unreached": not_reached(e)}
             if r.status == 200:
                 return {"ok": True, "invalid": False}
             code = _fcm_code(r)
@@ -477,6 +484,7 @@ class Apns:
         url = f"https://{host}/3/device/{token}"
         code, attempt, reauth = "UNREACHABLE", 0, False
         ttl = 86400 if push_type == "liveactivity" else PUSH_TTL
+        unreached = False
         while True:
             wait: float | None = None
             quota = False
@@ -486,9 +494,10 @@ class Apns:
                 headers["apns-collapse-id"] = collapse
             try:
                 r = await self.fetcher("POST", url, allowed_hosts=[host], content=body, headers=headers, http2=True)
-            except NetGuardError:
-                code = "UNREACHABLE"
+            except NetGuardError as e:
+                code, unreached = "UNREACHABLE", not_reached(e)
             else:
+                unreached = False                       # this attempt got an answer: the earlier one's silence does not count
                 if r.status == 200:
                     return {"ok": True, "invalid": False}
                 code = _apns_reason(r)
@@ -504,7 +513,8 @@ class Apns:
                     return {"ok": False, "invalid": False, "retry": False, "error": code}
                 wait, quota = _retry_after(r), r.status == 429
             if attempt + 1 >= tries:
-                return {"ok": False, "invalid": False, "retry": True, "retry_after": wait, "quota": quota, "error": code}
+                return {"ok": False, "invalid": False, "retry": True, "retry_after": wait, "quota": quota, "error": code,
+                        "unreached": unreached}
             await self.sleep(min(wait if wait is not None else self.backoff * 2 ** attempt, 10.0))
             attempt += 1
 
@@ -632,6 +642,8 @@ class PushClient:
         self._worker: asyncio.Task[None] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._probe: tuple[float, bool, bool] | None = None   # (when, reachable, push enabled there)
+        # a wake-up parked because no outside service could be reached: the next successful outbound call sends it (reached())
+        self._parked = bool(store._all("SELECT 1 FROM push_queue WHERE unreached = 1 LIMIT 1"))
 
     # ---- where pushes go
     def mode(self) -> str:
@@ -783,6 +795,20 @@ class PushClient:
             return
         self._put({"type": "device_task", "id": str(task_id)})
 
+    def reached(self) -> None:
+        """Kelo reached an outside service (reach.py). The wake-ups parked because no service could be reached are due now: the next try
+        is at once, once. Only `send_at` moves; `tries` and the phones stay. A woken row becomes state 2 (`unreached`): if its try reaches
+        nothing again it keeps its normal back-off, and no later signal wakes it until a try reaches a service or gets an answer. So one
+        outage wakes a row once, however many outside calls succeed meanwhile. Cheap when none is parked."""
+        if not self._parked:
+            return
+        self._parked = False
+        now = self.clock()
+        n = self.store._run("UPDATE push_queue SET send_at = ?, unreached = 2 WHERE unreached = 1 AND send_at > ?", (now, now)).rowcount
+        if n:
+            log.info("push: an outside service answered again: %d waiting wake-up(s) go now", n)
+            self._kick()
+
     def _put(self, data: dict[str, str]) -> None:
         """A wake-up waits in push_queue until FCM/APNs (or the broker) accept it for every paired phone (owner 2026-11-20: until
         accepted). Wake-ups still waiting for the same phone become one (owner 2026-11-20, decision 11): the phone wakes once and reads
@@ -852,7 +878,8 @@ class PushClient:
                     await self._send_row(row)
                 except Exception:  # noqa: BLE001 - one failed row never stops the next; it waits a while and is tried again
                     log.warning("push: sending %s failed", json.loads(row["data"]).get("type"), exc_info=False)
-                    self.store._run("UPDATE push_queue SET send_at = ?, last_error = 'error' WHERE id = ?", (self.clock() + FIRST_WAIT, row["id"]))
+                    self.store._run("UPDATE push_queue SET send_at = ?, last_error = 'error', unreached = 0 WHERE id = ?",
+                                    (self.clock() + FIRST_WAIT, row["id"]))   # an error of Kelo's own is not an outage
             return len(rows)
 
     async def _send_row(self, row: Any) -> None:
@@ -860,10 +887,13 @@ class PushClient:
         removed and its phone is done; a phone that asks to be tried later waits (`wait`); the rest is done."""
         data = json.loads(row["data"])
         if not self.mode():
-            return   # no way to send right now (no key, no broker): the row waits until there is one
+            # no way to send right now (no key, no broker): the row waits until there is one. Its send_at moves on, or the sender would
+            # find it due at once, again and again, and never give the event loop back
+            self.store._run("UPDATE push_queue SET send_at = ? WHERE id = ?", (self.clock() + FIRST_WAIT, row["id"]))
+            return
         want = set(json.loads(row["devices"]))
-        sent, dropped, left, retry_after, quota, attempted, registered = await self._pass(data, want)
-        cur = self.store._all("SELECT devices, tries FROM push_queue WHERE id = ?", (row["id"],))
+        sent, dropped, left, retry_after, quota, attempted, registered, unreached = await self._pass(data, want)
+        cur = self.store._all("SELECT devices, tries, unreached FROM push_queue WHERE id = ?", (row["id"],))
         log.info("push: %s to %d device(s) (%s), %d delivered, %d stale token(s) dropped", data["type"], len(want), self.mode(), sent, dropped)
         if not cur:
             return   # merged into another wake-up meanwhile: that one carries these phones
@@ -873,11 +903,17 @@ class PushClient:
             return
         tries = int(cur[0]["tries"])
         if not left:                                  # only phones merged in meanwhile: they go now
-            self.store._run("UPDATE push_queue SET devices = ?, send_at = ? WHERE id = ?", (json.dumps(now_devices), self.clock(), row["id"]))
+            self.store._run("UPDATE push_queue SET devices = ?, send_at = ?, unreached = 0 WHERE id = ?",
+                            (json.dumps(now_devices), self.clock(), row["id"]))
             return
         nxt = self.clock() + self.wait(tries + 1, retry_after, quota)
-        self.store._run("UPDATE push_queue SET devices = ?, tries = ?, send_at = ?, last_error = ? WHERE id = ?",
-                        (json.dumps(now_devices), tries + 1, nxt, f"{len(left)} waiting", row["id"]))
+        # 0: an answer or a reached service came; 1: parked (the next outside call that succeeds wakes it); 2: woken, and its try reached
+        # nothing again (no wake until a try reaches a service or gets an answer)
+        state = (2 if int(cur[0]["unreached"]) == 2 else 1) if unreached else 0
+        self.store._run("UPDATE push_queue SET devices = ?, tries = ?, send_at = ?, last_error = ?, unreached = ? WHERE id = ?",
+                        (json.dumps(now_devices), tries + 1, nxt, f"{len(left)} waiting", state, row["id"]))
+        if state == 1:
+            self._parked = True
         log.info("push: %s: %d phone(s) not yet accepted, next try in %.0f s (try %d)", data["type"], len(left), nxt - self.clock(), tries + 1)
 
     def wait(self, tries: int, retry_after: float | None, quota: bool) -> float:
@@ -914,13 +950,13 @@ class PushClient:
         count = len(want)
         if not count or not self.mode():
             return {"devices": count, "delivered": 0, "dropped": 0}
-        sent, dropped, _left, _ra, _q, _att, _reg = await self._pass(data, want)
+        sent, dropped, _left, _ra, _q, _att, _reg, _unr = await self._pass(data, want)
         log.info("push: %s to %d device(s) (%s), %d delivered, %d stale token(s) dropped", data["type"], count, self.mode(), sent, dropped)
         return {"devices": count, "delivered": sent, "dropped": dropped}
 
-    async def _pass(self, data: dict[str, str], want: set[int]) -> tuple[int, int, set[int], float | None, bool, set[int], set[int]]:
+    async def _pass(self, data: dict[str, str], want: set[int]) -> tuple[int, int, set[int], float | None, bool, set[int], set[int], bool]:
         """One try for the phones in `want`, in batches of MAX_TOKENS: (delivered, dropped, phones to try again, the longest Retry-After,
-        any rate limit, the phones tried, the phones still paired)."""
+        any rate limit, the phones tried, the phones still paired, whether every phone to try again got no answer at all)."""
         reg = {r["device_id"]: r for r in self.store._all(
             "SELECT device_id, token, platform, environment FROM push_tokens WHERE device_id IN (SELECT id FROM devices)")}
         android = [(i, reg[i]["token"]) for i in sorted(want) if i in reg and reg[i]["platform"] == "android"]
@@ -930,6 +966,7 @@ class PushClient:
         retry_after: float | None = None
         quota = False
         attempted: set[int] = set()
+        no_answer: set[int] = set()
         mode = self.mode()
         for i in range(0, max(len(android), len(ios)), MAX_TOKENS):
             ach, ich = android[i:i + MAX_TOKENS], ios[i:i + MAX_TOKENS]
@@ -945,10 +982,12 @@ class PushClient:
                     dropped += self.drop_tokens([tok])
                 elif r.get("retry", retryable(r)):
                     left.add(dev)
+                    if r.get("unreached"):
+                        no_answer.add(dev)
                     if r.get("retry_after") is not None:
                         retry_after = max(retry_after or 0.0, float(r["retry_after"]))
                     quota = quota or bool(r.get("quota"))
-        return sent, dropped, left, retry_after, quota, attempted, set(reg)
+        return sent, dropped, left, retry_after, quota, attempted, set(reg), bool(left) and left <= no_answer
 
     async def _local(self, chunk: list[tuple[int, str]], ios: list[tuple[int, str, str]],
                      data: dict[str, str]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -961,14 +1000,14 @@ class PushClient:
                 results = await self.fcm.send([t for _, t in chunk], data)
             except PushError as e:
                 log.warning("push: could not send (%s)", e)
-                results = [{"ok": False, "invalid": False, "retry": True, "error": "PUSH_ERROR"} for _ in chunk]
+                results = [{"ok": False, "invalid": False, "retry": True, "error": "PUSH_ERROR", "unreached": not_reached(e)} for _ in chunk]
         ios_results = [dict(not_set) for _ in ios]
         if ios and self.apns is not None and self.apns.enabled():
             try:
                 ios_results = await self.apns.send([(t, env) for _, t, env in ios], data)
             except PushError as e:
                 log.warning("push: could not send (%s)", e)
-                ios_results = [{"ok": False, "invalid": False, "retry": True, "error": "PUSH_ERROR"} for _ in ios]
+                ios_results = [{"ok": False, "invalid": False, "retry": True, "error": "PUSH_ERROR", "unreached": not_reached(e)} for _ in ios]
         return results, ios_results
 
     async def _via_broker(self, chunk: list[tuple[int, str]], ios: list[tuple[int, str, str]],
@@ -992,7 +1031,7 @@ class PushClient:
                                    headers={"Content-Type": "application/json", "Accept": "application/json"})
         except NetGuardError as e:
             log.info("push: broker not reachable (%s)", str(e)[:60])
-            return every(True, retry_after=None, quota=False, error="UNREACHABLE")
+            return every(True, retry_after=None, quota=False, error="UNREACHABLE", unreached=not_reached(e))
         if r.status == 200:
             try:
                 answer = json.loads(r.body) or {}

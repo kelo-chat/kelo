@@ -2,6 +2,9 @@ package chat.kelo.app.chat
 
 import chat.kelo.app.core.KeloApi
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.channels.Channel
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -85,6 +88,9 @@ sealed interface TurnEvent {
         val editable: chat.kelo.app.agent.EditableMessage? = null,
         /** A designed mail (server "mail"): where its sanitized preview is (GET …/mail-preview); null for any other card */
         val mail: MailDesign? = null,
+        /** 2 when the card offers the signature over the card hash; [cardHash] is then that hash (made from the raw card; "" otherwise) */
+        val sigV: Int = 1,
+        val cardHash: String = "",
     ) : TurnEvent {
         /** `forget_confirm`: the waiting cleanup plan whose list the card can show (GET /api/forget/plans/{id}); "" for any other card */
         val forgetPlan: String get() = if (name == "forget_confirm") (arguments["plan_id"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty() else ""
@@ -136,6 +142,8 @@ sealed interface TurnEvent {
     data object Replies : TurnEvent
     /** A comparison card was attached; the app loads the messages again when the reply ends. */
     data object Comparison : TurnEvent
+    /** A trip card was attached; the app loads the messages again when the reply ends (like [Comparison]). */
+    data object Trip : TurnEvent
     /** A picture Kelo shows in the chat (send_screenshot) */
     data class Image(val image: ChatImage) : TurnEvent
     /** The emoji on the user's message this reply answers ([messageId]): 👀 when it starts, the chosen one when the work is over. */
@@ -194,6 +202,8 @@ sealed interface TurnEvent {
                     chat.kelo.app.agent.PreapprovalAsk.parse(o["preapproval"]),
                     chat.kelo.app.agent.EditableMessage.parse(o["editable"]).takeIf { (o["payment"] as? JsonObject) == null },
                     MailDesign.parse(o["mail"]),
+                    sigV = chat.kelo.app.approval.ApprovalSignRules.sigVersion(o).takeIf { chat.kelo.app.approval.ApprovalSignRules.isPayment(o) } ?: 1,
+                    cardHash = chat.kelo.app.approval.ApprovalSignRules.takeIf { it.isPayment(o) && it.sigVersion(o) == 2 }?.cardHashOrEmpty(o) ?: "",
                 )
                 "payment_step" -> PaymentStep.parse(o)?.let { PaymentStepChanged(it) } ?: Unknown(type)
                 "pin_needed" -> PinNeed.parse(o)?.let { PinNeeded(it) } ?: Unknown(type)
@@ -232,6 +242,7 @@ sealed interface TurnEvent {
                 "nest_changed" -> NestChanged(s("id"))
                 "replies" -> Replies
                 "comparison" -> Comparison
+                "trip" -> Trip
                 "image" -> s("url").takeIf { it.startsWith("/api/") }?.let { u ->
                     Image(ChatImage(s("image_id"), u, int("width"), int("height"), s("caption")))
                 } ?: Unknown(type)
@@ -317,20 +328,30 @@ interface TurnApi {
      * [autoText]: the text is the app's own sentence (nothing was typed), so the bubbles show only the files.
      */
     suspend fun start(text: String, timezone: String, answers: List<ReplyAnswer>, secrets: String?, attachments: List<String>, autoText: Boolean): String =
-        start(text, timezone, answers, secrets, attachments, autoText, null)
+        if (attachments.isEmpty() && !autoText) start(text, timezone, answers, secrets)
+        else throw UnsupportedOperationException("attachments")
     /** The same with [call]: the call id when this turn belongs to an in-app voice call. */
     suspend fun start(
         text: String, timezone: String, answers: List<ReplyAnswer>, secrets: String?, attachments: List<String>, autoText: Boolean,
         call: String?,
     ): String = start(text, timezone, answers, secrets, attachments, autoText)
+    /**
+     * The same with [clientMessageId]: the app's id for this message ([SendCheck]). The server makes a send with an id it already
+     * stored answer "again" (no second message, no second turn). Fakes and older code drop the id.
+     */
+    suspend fun start(
+        text: String, timezone: String, answers: List<ReplyAnswer>, secrets: String?, attachments: List<String>, autoText: Boolean,
+        call: String?, clientMessageId: String?,
+    ): String = start(text, timezone, answers, secrets, attachments, autoText, call)
     suspend fun poll(id: String, after: Int): TurnPoll
     /** DELETE /api/turns/{id} */
     suspend fun stop(id: String)
     /**
      * Follows reply [id] over its WebSocket from event [after]: [onEvent] gets (seq, event) in order. Answers how it ended. The
-     * default (fakes, older code) says the socket is not available, so the follower polls.
+     * default (fakes, older code) says the socket is not available, so the follower polls. [onAlive] is called for every sign of life
+     * (any message, the server's ping included).
      */
-    suspend fun socket(id: String, after: Int, onEvent: (Int, TurnEvent) -> Unit): SocketEnd = SocketEnd.Unavailable
+    suspend fun socket(id: String, after: Int, onAlive: () -> Unit, onEvent: (Int, TurnEvent) -> Unit): SocketEnd = SocketEnd.Unavailable
 }
 
 /** How a reply's WebSocket ended. */
@@ -355,13 +376,19 @@ class KeloTurnApi(private val api: KeloApi, private val canCall: () -> Boolean =
 
     override suspend fun start(
         text: String, timezone: String, answers: List<ReplyAnswer>, secrets: String?, attachments: List<String>, autoText: Boolean,
-    ): String = start(text, timezone, answers, secrets, attachments, autoText, null)
+    ): String = start(text, timezone, answers, secrets, attachments, autoText, null, null)
 
     override suspend fun start(
         text: String, timezone: String, answers: List<ReplyAnswer>, secrets: String?, attachments: List<String>, autoText: Boolean,
         call: String?,
+    ): String = start(text, timezone, answers, secrets, attachments, autoText, call, null)
+
+    override suspend fun start(
+        text: String, timezone: String, answers: List<ReplyAnswer>, secrets: String?, attachments: List<String>, autoText: Boolean,
+        call: String?, clientMessageId: String?,
     ): String {
         val answer = api.request("POST", "/api/turns", kotlinx.serialization.json.buildJsonObject {
+            if (clientMessageId != null) put("client_message_id", JsonPrimitive(clientMessageId))
             if (attachments.isNotEmpty()) {
                 put("attachments", kotlinx.serialization.json.JsonArray(attachments.map { p ->
                     kotlinx.serialization.json.buildJsonObject { put("path", JsonPrimitive(p)) }
@@ -388,11 +415,21 @@ class KeloTurnApi(private val api: KeloApi, private val canCall: () -> Boolean =
         api.request("DELETE", "/api/turns/${KeloApi.segment(id)}")
     }
 
-    override suspend fun socket(id: String, after: Int, onEvent: (Int, TurnEvent) -> Unit): SocketEnd {
+    /**
+     * The socket watchdog: no message (the server pings every 25 s) for [KeloTurnSilence.MS] breaks the socket, so a dead line
+     * after the phone came back is noticed instead of waiting forever.
+     */
+    override suspend fun socket(id: String, after: Int, onAlive: () -> Unit, onEvent: (Int, TurnEvent) -> Unit): SocketEnd = coroutineScope {
         val events = Channel<Pair<Int, TurnEvent>>(Channel.UNLIMITED)
         val ended = CompletableDeferred<SocketEnd>()
+        val alive = Channel<Unit>(Channel.CONFLATED)
         val ws = api.newWebSocket("/api/turns/${KeloApi.segment(id)}/ws?after=$after", object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                alive.trySend(Unit)   // the socket is open: the line is up, even before the first message (the ping comes later)
+            }
+
             override fun onMessage(webSocket: WebSocket, text: String) {
+                alive.trySend(Unit)   // every message is a sign of life, the server's ping too
                 val o = runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull() ?: return
                 val seq = (o["seq"] as? JsonPrimitive)?.intOrNull
                 val ev = o["event"] as? JsonObject
@@ -412,15 +449,26 @@ class KeloTurnApi(private val api: KeloApi, private val canCall: () -> Boolean =
                 ended.complete(if (response != null) SocketEnd.Unavailable else SocketEnd.Broken)
             }
         }, withAuth = true)
+        val watch = launch {
+            while (true) {
+                if (withTimeoutOrNull(KeloTurnSilence.MS) { alive.receive() } == null) {
+                    ws.cancel()
+                    ended.complete(SocketEnd.Broken)
+                    break
+                }
+                onAlive()
+            }
+        }
         // Whatever the listener finished with is read after every event it queued before: the queue is drained first.
         ended.invokeOnCompletion { events.close() }
         try {
             for ((seq, ev) in events) onEvent(seq, ev)
-            return ended.await()
+            ended.await()
         } catch (e: Throwable) {
             ws.cancel()   // cancelled, or the caller threw out of onEvent (a gap): close the socket
             throw e
         } finally {
+            watch.cancel()
             if (!ended.isCompleted) ws.cancel()
         }
     }
@@ -430,12 +478,12 @@ class KeloTurnApi(private val api: KeloApi, private val canCall: () -> Boolean =
 data class ApprovalLine(val label: String, val value: String, val full: Boolean = false) {
     /** Drawn as a block (label above, the whole text below) instead of one cut line: a [full] value, a long one or one with line breaks.
      *  A schedule's Task line is the whole task (server schedules.py, audit F6), so it must not be clipped. */
-    val block: Boolean get() = full || value.length > BLOCK_CHARS || '\n' in value
+
+    val block: Boolean get() = full || value.length > BLOCK_CHARS || '\n' in value ||
+        chat.kelo.app.ui.components.TokenText.longestToken(value) > chat.kelo.app.ui.components.TokenText.ROW_MAX   // a long token is shown whole in the block, never cut
 
     companion object {
-        const val BLOCK_CHARS = 60
-        /** a block shows at most this many lines; more of it scrolls inside the card */
-        const val BLOCK_LINES = 8
+        const val BLOCK_CHARS = 60   // layout threshold only (bookkeeping): a longer value is drawn as a block that shows all of it
 
         fun parseList(e: JsonElement?): List<ApprovalLine> {
             val arr = e as? kotlinx.serialization.json.JsonArray ?: return emptyList()
@@ -559,15 +607,18 @@ object PaymentStepRules {
     fun refresh(steps: List<PaymentStep>, fresh: List<PaymentStep>): List<PaymentStep> {
         var out = steps.filter { s -> fresh.any { it.stepId == s.stepId } || !s.open }
         for (f in fresh) out = upsert(out, f)
-        return out.takeLast(MAX)
+        return out   // every step the server lists: an open one is never dropped (owner 2026-11-29)
     }
 
-    /** Steps the chat shows: the open ones, then the last one that ended (folded), newest last. */
-    fun visible(steps: List<PaymentStep>): List<PaymentStep> {
+    /** Steps the chat shows: the open ones, then the last one that ended (folded), newest last; [showEnded]: every ended one too (the fold was tapped). */
+    fun visible(steps: List<PaymentStep>, showEnded: Boolean = false): List<PaymentStep> {
         val open = steps.filter { it.open }
-        val ended = steps.filterNot { it.open }.takeLast(1)
+        val ended = steps.filterNot { it.open }.let { if (showEnded) it else it.takeLast(1) }
         return (ended + open).sortedBy { it.openedAt }
     }
+
+    /** How many ended steps the chat folds away (only the last ended one is shown): told in one line, never dropped without a word. */
+    fun hiddenEnded(steps: List<PaymentStep>): Int = (steps.count { !it.open } - 1).coerceAtLeast(0)
 
     fun pinUpsert(needs: List<PinNeed>, need: PinNeed): List<PinNeed> {
         val i = needs.indexOfFirst { it.slotId == need.slotId }
@@ -605,7 +656,6 @@ object PaymentStepRules {
     /** The dots under the keypad picture: one per tap counted, at most 8 shown. */
     fun dots(taps: Int): String = "●".repeat(taps.coerceIn(0, 8))
 
-    private const val MAX = 12
 }
 
 /**

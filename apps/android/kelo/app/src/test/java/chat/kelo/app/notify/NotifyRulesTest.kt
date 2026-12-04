@@ -77,19 +77,9 @@ class NotifyRulesTest {
     }
 
     @Test fun cursorNeverGoesBack() {
-        assertEquals(12, NotifyRules.nextCursor(5, 12, listOf(note(9))))
-        assertEquals(20, NotifyRules.nextCursor(20, 12, emptyList()))
-        assertEquals(15, NotifyRules.nextCursor(5, 0, listOf(note(15))))
-    }
-
-    @Test fun firstLineOfAnAnswer() {
-        assertEquals("오늘 날씨는 맑아요.", NotifyRules.firstLine("\n\n## 오늘 날씨는 **맑아요**.\n자세히는…"))
-        assertEquals("링크 보기", NotifyRules.firstLine("- [링크 보기](https://x.example)"))
-        assertEquals("표 다음 줄", NotifyRules.firstLine("```\ncode\n```\n|---|\n표 다음 줄"))
-        assertEquals("", NotifyRules.firstLine("   \n "))
-        val long = "가".repeat(200)
-        assertEquals(120, NotifyRules.firstLine(long).length)
-        assertTrue(NotifyRules.firstLine(long).endsWith("…"))
+        assertEquals(9, NotifyRules.nextCursor(5, listOf(note(9))))
+        assertEquals(20, NotifyRules.nextCursor(20, emptyList()))
+        assertEquals(15, NotifyRules.nextCursor(5, listOf(note(15))))
     }
 
     @Test fun idsAreStableAndPositive() {
@@ -147,7 +137,7 @@ class PushDataTest {
 class ReplyRulesTest {
     @Test fun replyDoneOnlyWhileAway() {
         assertNull(ReplyRules.onFinish(ok = true, sawError = false, visible = true, answer = "안녕"))
-        assertEquals(ReplyRules.Post.Done("안녕하세요"), ReplyRules.onFinish(ok = true, sawError = false, visible = false, answer = "안녕하세요\n둘째 줄"))
+        assertEquals(ReplyRules.Post.Done("안녕하세요\n둘째 줄"), ReplyRules.onFinish(ok = true, sawError = false, visible = false, answer = "안녕하세요\n둘째 줄"))
         assertEquals(ReplyRules.Post.Failed, ReplyRules.onFinish(ok = false, sawError = false, visible = false, answer = ""))
         // the reply ended but said it failed (an error event)
         assertEquals(ReplyRules.Post.Failed, ReplyRules.onFinish(ok = true, sawError = true, visible = false, answer = "부분"))

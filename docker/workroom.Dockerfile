@@ -7,9 +7,9 @@
 # System packages are part of this image, not installed at run time. To add one, put it in WORKROOM_APT_PACKAGES (the env file of
 # the copy, space separated) and run `assistant update` (or `docker compose build workroom`): the image is rebuilt with it.
 # Python and Node packages are installed at run time by the assistant, after the user approves (workroom_install), into /tools.
-FROM node:22-slim AS node
+FROM node:22-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS node
 
-FROM python:3.12-slim-bookworm
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 # lets updates delete only Kelo's own unused images (updates.prune_untagged)
 LABEL chat.kelo.image="1"
 ARG WORKROOM_APT_PACKAGES=""

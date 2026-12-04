@@ -18,6 +18,12 @@ class ReplyFieldsTest {
         assertEquals(ReplyFields.TEXT, ReplyFields.kind(q("colour")))
     }
 
+    @Test fun aLongTypedAnswerIsKeptWhole() {
+        val text = "word ".repeat(400).trim()                 // 1999 characters: the old app cut it at 300
+        assertEquals(text, ReplyFields.check(q("text"), text))
+        assertEquals(text, ReplyFields.check(q("text"), "  $text  "))
+    }
+
     @Test fun answersAreCheckedLikeTheServerDoes() {
         assertEquals("2026-11-10", ReplyFields.check(q("date"), "2026-11-10"))
         assertNull(ReplyFields.check(q("date"), "2026-02-30"))

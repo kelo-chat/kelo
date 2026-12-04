@@ -321,11 +321,11 @@ def test_mascot_and_qr_fit_a_phone_sized_terminal():
     assert len(lines) <= 8 and all(len(l) <= 16 for l in lines)
     from rich.console import Console
     buf = io.StringIO()
-    ui = wizard.RichUI("en", console=Console(file=buf, width=50, color_system="truecolor", force_terminal=True))
+    ui = wizard.RichUI("en", console=Console(file=buf, width=50, height=25, color_system="truecolor", force_terminal=True))
     ui.qr("https://alice.kelo.chat/pair#" + "x" * 40)
     assert max(len(wizard.ANSI.sub("", l)) for l in buf.getvalue().splitlines()) <= 50
     wide = io.StringIO()
-    ui = wizard.RichUI("en", console=Console(file=wide, width=200, color_system="truecolor", force_terminal=True))
+    ui = wizard.RichUI("en", console=Console(file=wide, width=200, height=25, color_system="truecolor", force_terminal=True))
     ui.qr("https://alice.kelo.chat/#pair=ABCDEFGHJKLMNP")
     art = [l for l in wide.getvalue().splitlines() if "▀" in l]
     assert 17 <= len(art) <= 19 and all(len(wizard.ANSI.sub("", l).strip()) <= 37 for l in art)   # compact even when there is room
@@ -393,3 +393,38 @@ def test_both_languages_run_through(tmp_path, lang):
     w, _, _ = make(tmp_path, ui)
     assert w() == 0
     assert sum(1 for s in ui.shown if s.startswith("step ")) == 4
+
+
+def test_wizard_check_writes_host_locale_defaults(tmp_path, monkeypatch):
+    monkeypatch.setenv("KELO_HOST_LANG", "de-DE")
+    monkeypatch.setenv("KELO_HOST_TZ", "Europe/Berlin")
+    ui = FakeUI("", "3")
+    w, _, _ = make(tmp_path, ui)
+    assert w.check() is not None
+    assert read_env(w.env_file, "BROWSER_LANG") == "de-DE"
+    assert read_env(w.env_file, "BROWSER_TZ") == "Europe/Berlin"
+    assert any("de-DE" in s and "Europe/Berlin" in s and ".env" in s for s in ui.shown), ui.shown
+
+
+def test_wizard_existing_install_without_the_locale_keys_is_not_changed_and_is_told(tmp_path, monkeypatch):
+    monkeypatch.setenv("KELO_HOST_LANG", "de-DE")
+    monkeypatch.setenv("KELO_HOST_TZ", "Europe/Berlin")
+    ui = FakeUI("", "3")
+    w, _, _ = make(tmp_path, ui)
+    w.env_file.write_text("ASSISTANT_TOKEN=" + "a" * 32 + "\n")
+    assert w.check() is not None
+    assert read_env(w.env_file, "BROWSER_LANG") == "" and read_env(w.env_file, "BROWSER_TZ") == ""
+    told = [s for s in ui.shown if "BROWSER_LANG" in s and "BROWSER_TZ" in s]
+    assert len(told) == 1 and ".env" in told[0], ui.shown
+    assert not any("de-DE" in s for s in ui.shown), ui.shown
+
+
+def test_wizard_existing_install_with_the_locale_keys_is_untouched(tmp_path, monkeypatch):
+    monkeypatch.setenv("KELO_HOST_LANG", "de-DE")
+    monkeypatch.setenv("KELO_HOST_TZ", "Europe/Berlin")
+    ui = FakeUI("", "3")
+    w, _, _ = make(tmp_path, ui)
+    w.env_file.write_text("ASSISTANT_TOKEN=" + "a" * 32 + "\nBROWSER_LANG=ja-JP\nBROWSER_TZ=Asia/Tokyo\n")
+    assert w.check() is not None
+    assert read_env(w.env_file, "BROWSER_LANG") == "ja-JP" and read_env(w.env_file, "BROWSER_TZ") == "Asia/Tokyo"
+    assert not any("BROWSER_LANG" in s or "BROWSER_TZ" in s for s in ui.shown), ui.shown

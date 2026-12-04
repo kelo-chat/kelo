@@ -261,7 +261,7 @@ class ConnectViewModelsTest {
         var bigText: String? = null
         big.pickKeyFile { bigText = it }
         until("unreadable") { big.state.value.error != null }
-        assertEquals(ConnectError.FileUnreadable, big.state.value.error)
+        assertEquals(ConnectError.FileTooLarge(70), big.state.value.error)   // 70 KB: 71680 bytes, rounded up
         assertNull(bigText)
     }
 

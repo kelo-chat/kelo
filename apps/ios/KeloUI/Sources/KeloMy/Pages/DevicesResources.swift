@@ -31,6 +31,7 @@ struct DevicesPage: View {
                             .font(KeloFont.button).foregroundStyle(c.ink).lineLimit(2)
                         if d.owner { KeloTag(L(R.string.devices_owner_badge)) }   // given on the server machine: may open the operator settings
                         MutedText(L(R.string.devices_meta, MyFormat.date(d.createdAt), MyFormat.agoText(d.lastSeen)), small: true)
+                        if d.id == current { ApprovalKeyLine() }   // this phone's payment approval key could not be registered
                         LinkButton(L(R.string.my_disconnect_button), danger: true) { removing = d }
                     }
                 }

@@ -71,7 +71,7 @@ struct DeviceConnectPanel: View {
                 endedLine
                 BoldLine(text: L(R.string.device_register, name))
                 StepsView(lines: provider.help)
-                KeloTextField(L(R.string.client_id), text: $clientId, keyboard: .ascii, maxLength: 100)
+                KeloTextField(L(R.string.client_id), text: $clientId, keyboard: .ascii)
                 PrimaryButton(L(R.string.save), enabled: !model.busy && ConnectorLogic.clientIdReady(clientId)) {
                     model.saveClientId(clientId, saved: { clientId = ""; editId = false })
                 }
@@ -225,8 +225,8 @@ struct OperatorSettings: View {
                 Text(emphasized(L(github ? R.string.operator_callback_github : R.string.operator_callback_google), a.callback, code: true))
                     .font(KeloFont.small).foregroundStyle(c.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
-            KeloTextField(L(R.string.client_id), text: Binding(get: { model.cid }, set: { model.setClientId($0) }), keyboard: .ascii, maxLength: 100)
-            KeloTextField(a.hasSecret ? L(R.string.operator_secret_saved, secretHint) : secretHint, text: $secret, secure: true, maxLength: 200)
+            KeloTextField(L(R.string.client_id), text: Binding(get: { model.cid }, set: { model.setClientId($0) }), keyboard: .ascii)
+            KeloTextField(a.hasSecret ? L(R.string.operator_secret_saved, secretHint) : secretHint, text: $secret, secure: true)
             PrimaryButton(L(R.string.save), enabled: !model.cid.trimmingCharacters(in: .whitespaces).isEmpty) {
                 model.save(secret: secret, saved: onSaved, cleared: { secret = "" })
             }

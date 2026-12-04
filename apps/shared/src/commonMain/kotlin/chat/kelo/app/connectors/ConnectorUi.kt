@@ -137,6 +137,7 @@ fun ConnectErrorLine(error: ConnectError?) {
         is ConnectError.Said -> error.text
         ConnectError.NoBrowser -> string(Res.string.connector_browser_failed)
         ConnectError.FileUnreadable -> string(Res.string.key_file_failed)
+        is ConnectError.FileTooLarge -> string(Res.string.key_file_too_large, error.kb)
     }
     ErrorText(text, small = true)
 }

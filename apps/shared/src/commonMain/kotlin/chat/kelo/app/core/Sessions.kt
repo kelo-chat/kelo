@@ -206,6 +206,7 @@ class Sessions(
     /** Signing out also forgets every screen's kept data. */
     fun signOut() {
         synchronized(this) { uploaderOf = null }
+        _api.value?.let { chat.kelo.app.approval.ApprovalKeyRegistrar.forget(it.baseUrl) }   // what was said about this server's approval key goes with the session
         store.clearSession()
         cache?.clear()
         _keyChanged.value = false

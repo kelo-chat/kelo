@@ -5,6 +5,7 @@
     <string name="pay_step_title_otp">请输入一次性验证码</string>
     <string name="pay_step_title_passkey">请用通行密钥确认</string>
     <string name="pay_step_title_pin">请输入支付密码</string>
+    <string name="pay_steps_earlier">已结束的较早付款步骤：%1$d 个</string>
     <string name="pay_step_copy">复制验证码</string>
     <string name="pay_step_tap_copy">点按验证码即可复制</string>
     <string name="pay_step_copied">已复制</string>

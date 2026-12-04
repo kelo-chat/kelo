@@ -14,6 +14,7 @@ from typing import Any
 from ..agent import Tool
 from ..channels.rooms import RoomError
 from ..i18n import t
+from ..tool_error import ToolError
 
 CHANNELS = ["telegram", "discord", "slack"]
 ACTIONS = ["status", "new_code", "notify_on", "notify_off", "unpair", "groups", "remove_group"]
@@ -28,7 +29,7 @@ def channel_tools(manager: Callable[[], Any]) -> list[Tool]:
         m = manager()
         cid = str(args.get("channel") or "telegram")
         if m is None or cid not in m.items:
-            return "error: this messenger is not available"
+            return ToolError("error: this messenger is not available")
         return m, cid
 
     async def describe(args: dict[str, Any]) -> str:
@@ -70,7 +71,7 @@ def channel_tools(manager: Callable[[], Any]) -> list[Tool]:
         """The rules of what may be said in one group (channels/rooms.py). Only this tool changes them: the group's own turn has none."""
         gid = m.rooms.find(cid, str(args.get("group") or ""))
         if not gid:
-            return "error: no such group (see the groups action)"
+            return ToolError("error: no such group (see the groups action)")
         try:
             if action == "room_rules":
                 return json.dumps(m.rooms.view(cid, gid))
@@ -86,7 +87,7 @@ def channel_tools(manager: Callable[[], Any]) -> list[Tool]:
                 return "ok"
             return json.dumps(await m.release_held(cid, gid, str(args.get("id") or "")))
         except RoomError as e:
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
 
     async def messenger(args: dict[str, Any]) -> str:
         got = get(args)
@@ -100,10 +101,10 @@ def channel_tools(manager: Callable[[], Any]) -> list[Tool]:
         if action in ROOM_ACTIONS:
             return await room(m, cid, action, args)
         if action not in ACTIONS:
-            return f"error: action must be one of {', '.join(ACTIONS + ROOM_ACTIONS)}"
+            return ToolError(f"error: action must be one of {', '.join(ACTIONS + ROOM_ACTIONS)}")
         if action == "new_code":
             if not (st["bot"] or {}).get("username") or not m.status(cid)["connected"]:
-                return f"error: {m.names[cid]} is not connected yet. The user connects it in Connectors -> {m.names[cid]} first."
+                return ToolError(f"error: {m.names[cid]} is not connected yet. The user connects it in Connectors -> {m.names[cid]} first.")
             m.begin_pairing(cid)   # posts the link and the code in the chat itself: the code in a reply of the model is masked as a secret
             return ("A new link and code were posted in the chat just now as a message of yours (the owner sees them there, valid 10 "
                     "minutes). Tell the owner in one short sentence to open that link on their phone; do not write the link or the code again.")
@@ -116,7 +117,7 @@ def channel_tools(manager: Callable[[], Any]) -> list[Tool]:
             group = str(args.get("group") or "").strip()
             return "ok" if group and m.remove_group(cid, group) else "error: no such group (see the groups action)"
         if not st["paired"]:
-            return f"error: no {m.names[cid]} account is connected"
+            return ToolError(f"error: no {m.names[cid]} account is connected")
         m.unpair(cid)
         return "ok"
 

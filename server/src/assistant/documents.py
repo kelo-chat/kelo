@@ -16,10 +16,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-MAX_ROWS = 5_000          # rows per sheet
-MAX_PAGES = 500
-MAX_CHARS = 2_000_000     # the whole text
-
 
 def _cell(v: object) -> str:
     if v is None:
@@ -32,7 +28,7 @@ def _cell(v: object) -> str:
 def pdf_text(path: Path, layout: bool = False) -> str:
     if shutil.which("pdftotext"):
         try:
-            out = subprocess.run(["pdftotext", "-enc", "UTF-8", *(["-layout"] if layout else []), "-l", str(MAX_PAGES), str(path), "-"],
+            out = subprocess.run(["pdftotext", "-enc", "UTF-8", *(["-layout"] if layout else []), str(path), "-"],
                                  capture_output=True, timeout=90, check=True).stdout.decode("utf-8", "replace")
             pages = out.split("\f")
             return "\n\n".join(f"## Page {i}\n\n{p.strip()}" for i, p in enumerate(pages, 1) if p.strip())
@@ -41,7 +37,7 @@ def pdf_text(path: Path, layout: bool = False) -> str:
     from pypdf import PdfReader
     reader = PdfReader(str(path))
     parts = []
-    for i, page in enumerate(reader.pages[:MAX_PAGES], 1):
+    for i, page in enumerate(reader.pages, 1):
         text = (page.extract_text(extraction_mode="layout") if layout else page.extract_text()) or ""
         if text.strip():
             parts.append(f"## Page {i}\n\n{text.strip()}")
@@ -79,10 +75,7 @@ def xlsx_text(path: Path, sheets: list[str] | None = None) -> str:
             if sheets and ws.title not in sheets:
                 continue
             rows = []
-            for i, row in enumerate(ws.iter_rows(values_only=True)):
-                if i >= MAX_ROWS:
-                    rows.append(f"[{MAX_ROWS} rows shown; the sheet has more]")
-                    break
+            for row in ws.iter_rows(values_only=True):
                 cells = [_cell(v) for v in row]
                 while cells and not cells[-1]:
                     cells.pop()
@@ -104,7 +97,7 @@ def extract(path: Path, *, layout: bool = False, sheets: list[str] | None = None
         text = xlsx_text(path, sheets)
     else:
         raise ValueError(f"not a document this server reads: {path.name}")
-    return text[:MAX_CHARS] + (f"\n[cut at {MAX_CHARS:,} characters]" if len(text) > MAX_CHARS else "")
+    return text   # the whole text: the reader reads it on by offset (tools/home_tools.py)
 
 
 def main(argv: list[str] | None = None) -> int:

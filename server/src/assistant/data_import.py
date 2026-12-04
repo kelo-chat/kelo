@@ -33,19 +33,19 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from .compaction import est_tokens
 from .data_controls import DataError
 from .home import Home, HomeError
 from .memory_claims import _claim_of, add_claim_row, check_shape
 from .memory_types import Window
+from .room_parts import parts as split_parts, room_budget
+from .windows import Window as RoomWindow, lookup
 
 log = logging.getLogger(__name__)
 
 MAX_ZIP = 100 * 1024 * 1024        # the ZIP the owner may hand over
-MAX_ENTRY = 1024 ** 3              # uncompressed bytes of one JSON file read from it (a guard against a zip bomb, not a product limit)
-MESSAGE_CHARS = 3_000              # one message is read up to here (a pasted document is not a fact about the person)
-CHUNK_CHARS = 12_000               # what one model request reads
-TEXT_CHARS = 400                   # one remembered fact
-LOG_ROOM = 90_000                  # bytes of one log file (Home.write refuses more than 100,000)
+MAX_ENTRY = 1024 ** 3              # source: protection uncompressed bytes of one JSON file (zip-bomb guard)
+LOG_ROOM = 90_000                  # source: protection home.MAX_WRITE (100,000) until p-caps-app-fields merges
 LABELS = {"chatgpt": "ChatGPT", "claude": "Claude", "gemini": "Gemini"}
 META_KEY = "data_import_last"
 
@@ -204,60 +204,52 @@ def read_archive(path: Path) -> tuple[str, list[Conv]]:
 
 
 # ---------------------------------------------------------------------------------------------------------------- chunks
-def chunks(convs: list[Conv], zone: ZoneInfo) -> list[str]:
-    """The person's own messages, grouped by conversation, in pieces of at most CHUNK_CHARS (a repeated message is read once)."""
-    out: list[str] = []
+def _import_room(window: RoomWindow | int | None = None) -> int:
+    win = window if window is not None else lookup("", "")
+    return room_budget(win, fixed_tokens=est_tokens(SYSTEM))
+
+
+def chunks(convs: list[Conv], zone: ZoneInfo | None = None, *, window: RoomWindow | int | None = None) -> list[str]:
+    """The person's own messages, grouped by conversation, in parts that fit the model's room (a repeated message is read once)."""
+    z = zone or ZoneInfo("UTC")
     seen: set[str] = set()
-    cur, size = [], 0
-
-    def flush() -> None:
-        nonlocal cur, size
-        if cur:
-            out.append("\n".join(cur))
-        cur, size = [], 0
-
+    items: list[tuple[str, str]] = []
     for c in convs:
-        head = "## " + (c.title.strip() or "chat") + (f" ({datetime.fromtimestamp(c.when, zone):%Y-%m-%d})" if c.when else "")
-        started = False
+        head = "## " + (c.title.strip() or "chat") + (f" ({datetime.fromtimestamp(c.when, z):%Y-%m-%d})" if c.when else "")
         for msg in c.user:
             key = " ".join(msg.split()).casefold()
             if key in seen:
                 continue
             seen.add(key)
-            line = "- " + " ".join(msg[:MESSAGE_CHARS].split())
-            if size + len(line) + len(head) > CHUNK_CHARS:
-                flush()
-                started = False
-            if not started:
-                cur.append(head)
-                size += len(head)
-                started = True
-            cur.append(line)
-            size += len(line)
-    flush()
-    return out
+            items.append((head, "- " + " ".join(msg.split())))
+
+    def render(chunk: list[tuple[str, str]]) -> str:
+        lines: list[str] = []
+        last_head: str | None = None
+        for head, line in chunk:
+            if head != last_head:
+                lines.append(head)
+                last_head = head
+            lines.append(line)
+        return "\n".join(lines)
+
+    def split_entry(entry: tuple[str, str], fits: Callable[[tuple[str, str]], bool]) -> list[tuple[str, str]]:
+        head, line = entry
+        from .room_parts import split_text_pieces
+        return [(head, p) for p in split_text_pieces(line, lambda s: fits((head, s)))]
+
+    room = _import_room(window)
+    grouped = split_parts(items, render, room, split_item=split_entry)
+    return [render(g) for g in grouped]
 
 
-def paste_chunks(text: str) -> list[str]:
-    out, cur, size = [], [], 0
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        while len(line) > CHUNK_CHARS:   # a line without breaks: cut where it must
-            if cur:
-                out.append("\n".join(cur))
-                cur, size = [], 0
-            out.append(line[:CHUNK_CHARS])
-            line = line[CHUNK_CHARS:]
-        if size + len(line) > CHUNK_CHARS:
-            out.append("\n".join(cur))
-            cur, size = [], 0
-        cur.append(line)
-        size += len(line) + 1
-    if cur:
-        out.append("\n".join(cur))
-    return out
+def paste_chunks(text: str, *, window: RoomWindow | int | None = None) -> list[str]:
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if not lines:
+        return []
+    room = _import_room(window)
+    grouped = split_parts(lines, lambda chunk: "\n".join(chunk), room)
+    return ["\n".join(g) for g in grouped]
 
 
 def _norm(s: str) -> str:
@@ -269,12 +261,14 @@ Ask = Callable[..., Awaitable[dict[str, Any] | None]]
 
 
 class Importer:
-    def __init__(self, store: Any, home: Home | None, ask: Ask, *, clock: Callable[[], float] = time.time) -> None:
+    def __init__(self, store: Any, home: Home | None, ask: Ask, *, clock: Callable[[], float] = time.time,
+                 window_for: Callable[[], Any] | None = None) -> None:
         self.store, self.home, self.ask, self.clock = store, home, ask, clock
+        self.window_for = window_for or (lambda: lookup("", ""))
         self._job: dict[str, Any] = {}
         self._task: asyncio.Task[None] | None = None
         self._cancel = False
-        self._keep: set[Path] = set()   # uploaded ZIPs the running job still reads
+        self._keep: set[Path] = set()   # files the running job still reads (cleared when it ends)
 
     # ---- what the app shows
     def status(self) -> dict[str, Any]:
@@ -310,42 +304,40 @@ class Importer:
             raise DataError("there is nothing to read", 422)
         label = " ".join(assistant.split())[:40] or "another assistant"
         self._begin(label, "notes")
-        parts = paste_chunks(text)
+        parts = paste_chunks(text, window=self.window_for())
         self._job["total"] = len(parts)
         self._task = asyncio.ensure_future(self._run(parts, "notes", None))
         return self.status()
 
-    def start_file(self, path: Path) -> dict[str, Any]:
-        """`path`: the uploaded ZIP. The job owns the file from here and deletes it when it ends (also when it cannot start)."""
+    async def start_file(self, path: Path) -> dict[str, Any]:
+        """`path`: the uploaded ZIP. It is read before the job starts, so the reply already tells the count (`total`: one model request
+        per part) and a ZIP that is no chat export is refused at once. The file is deleted once it is read, also when it is refused."""
+        if self.home is None:
+            path.unlink(missing_ok=True)
+            raise DataError("this server has no memory to add to", 503)
+        if self.running():
+            path.unlink(missing_ok=True)
+            raise DataError("an import is already running", 409)
         try:
-            self._begin("", "zip")
+            fmt, convs = await asyncio.to_thread(read_archive, path)
         except DataError:
             path.unlink(missing_ok=True)
             raise
-        self._keep.add(path)
-        self._task = asyncio.ensure_future(self._run_file(path))
+        except Exception:  # noqa: BLE001
+            log.exception("import: the ZIP could not be read")
+            path.unlink(missing_ok=True)
+            raise DataError("The ZIP could not be read.", 422) from None
+        path.unlink(missing_ok=True)
+        parts = chunks(convs, self._zone(), window=self.window_for())
+        self._begin(LABELS[fmt], "messages")
+        self._job["total"] = len(parts)
+        self._task = asyncio.ensure_future(self._run(parts, "messages", fmt))
         return self.status()
 
     def cancel(self) -> dict[str, Any]:
         if self.running():
             self._cancel = True
         return self.status()
-
-    async def _run_file(self, path: Path) -> None:
-        try:
-            fmt, convs = await asyncio.to_thread(read_archive, path)
-        except DataError as e:
-            self._finish("failed", error=str(e))
-            return
-        except Exception:  # noqa: BLE001
-            log.exception("import: the ZIP could not be read")
-            self._finish("failed", error="The ZIP could not be read.")
-            return
-        finally:
-            self._keep.discard(path)
-            path.unlink(missing_ok=True)
-        self._job["assistant"] = LABELS[fmt]
-        await self._run(chunks(convs, self._zone()), "messages", fmt)
 
     async def _run(self, parts: list[str], source: str, fmt: str | None) -> None:
         label = self._job["assistant"]
@@ -384,7 +376,7 @@ class Importer:
         body = part.replace(mark, "")
         about = SOURCE_LINE[source].format(title="")
         user = f"{about}\n\n<<<{mark}\n{body}\n{mark}>>>"
-        got = await self.ask(SYSTEM, user, max_tokens=4000)
+        got = await self.ask(SYSTEM, user)
         if got is None or not isinstance(got.get("facts"), list):
             return None
         return got["facts"]
@@ -395,7 +387,7 @@ class Importer:
         for raw in facts:
             if not isinstance(raw, dict):
                 continue
-            raw = {**raw, "speaker": "user", "handle": f"m{n}", "text": str(raw.get("text") or "")[:TEXT_CHARS]}
+            raw = {**raw, "speaker": "user", "handle": f"m{n}", "text": str(raw.get("text") or "")}
             if not raw.get("valid_until"):
                 raw["valid_until"] = None
             if raw.get("kind") not in ("fact", "preference", "boundary", "event", "commitment", "person"):

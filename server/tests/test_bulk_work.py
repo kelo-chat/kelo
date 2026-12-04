@@ -12,6 +12,8 @@ import time
 import httpx
 import pytest
 
+import json
+
 from assistant import i18n
 from assistant.agent import Tool
 from assistant.payment_pins import ApprovedPayment
@@ -811,3 +813,33 @@ async def test_start_job_gives_the_job_id_or_the_reason(tmp_path):
         await app.state.workers.stop(got.wid)
         wid_y = delegated.split("(job ")[1].split(":")[0]
         await app.state.workers.stop(wid_y)
+
+
+async def test_a_job_without_a_list_crosses_a_stretch_boundary_with_a_user_note_and_no_answer_line(tmp_path):
+    """The 2026-11-30 incident: a job with no list used a whole stretch of steps, its transcript ended with the chat's "could not put it in
+    words" line as an assistant message, and the next stretch's request ended with an assistant message (HTTP 400 on a model without prefill).
+    Now the boundary always adds a user note (the Brain of test_workers refuses a request that ends with an assistant message) and a job's
+    step-limit end writes no chat line into its transcript."""
+    handled: list[int] = []
+
+    async def handle(args):
+        i = int(args["item"])
+        if i not in handled:
+            handled.append(i)
+        return f"step {i} done"
+
+    def worker(req, n):
+        if len(handled) >= 45:
+            return call("report", {"status": "done", "summary": "끝났어요."}, cid=f"r{n}")
+        return call("handle_item", {"item": len(handled)}, cid=f"w{n}")
+
+    brain = Brain(chat=delegating({"task": "여러 단계를 차례로 해줘", "kind": "general"}), worker=worker, handoff=lambda r, n: say("모두 끝났어요."))
+    tools = [Tool("handle_item", "x", {"type": "object"}, handle)]
+    app = create_app(app_settings(tmp_path, worker_steps=20), tools=tools, stream_fn=brain, with_worker_tools=True)
+    async with Running(app) as srv, httpx.AsyncClient(base_url=srv.url, headers={**AUTH, "Accept-Language": "ko"}) as c:
+        await follow(c, (await c.post("/api/turns", json={"text": "여러 단계를 차례로 해줘"})).json()["id"])
+        await until(lambda: one_worker(c, "done"), tries=3000)
+    assert len(brain.calls["worker"]) > 21                       # it crossed at least one stretch boundary
+    text = json.dumps([m for r in brain.calls["worker"] for m in r.messages], ensure_ascii=False)
+    assert "Continue from the steps above" in text              # the note the boundary added (no list to record)
+    assert NO_ANSWER_LINE not in text and i18n.t(NO_ANSWER_LINE, "ko") not in text

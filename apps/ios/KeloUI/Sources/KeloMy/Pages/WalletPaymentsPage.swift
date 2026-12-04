@@ -25,6 +25,9 @@ struct WalletPaymentsPage: View {
                     .padding(.vertical, 8)
                     Hairline()
                 }
+                if model.next != nil {
+                    SecondaryButton(L(R.string.wallet_card_history_more), enabled: !model.loading, fill: true) { model.loadMore() }
+                }
             } else {
                 SkeletonRows(rows: 4)
             }

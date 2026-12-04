@@ -46,14 +46,13 @@ MAX_TERMS = 12
 MIN_TERM = 2
 MAX_CANDIDATES = 400       # more places than this: the subject is too broad, the owner is asked to narrow it
 BATCH = 40                 # candidates per judging request
-JUDGE_TOKENS = 2000        # room for one batch's answer (500 cut it off mid-JSON on every call, 2026-11-17)
 SNIPPET = 300
 SHOW = 60                  # characters of an item the owner's list shows
-MAX_FILE_BYTES = 1_000_000
 HIDDEN_COPIES = (".history", ".memory-passes", ".trash", ".backup")   # where older versions of files are kept (home.py, memory_upkeep.py)
 
 # everyday words for the places (the card and the tool result use these, never table or file names)
 CATEGORIES = ("memory", "notes", "reminders", "skills", "history")
+REASON_LABEL = N_("Reasoning record (text not shown)")   # the plan list's line for a reason row: a fixed label, never the text
 CATEGORY_LABELS = {
     "memory": N_("Memory"),
     "notes": N_("Notes"),
@@ -68,8 +67,8 @@ ROW_TABLES: tuple[tuple[str, tuple[str, ...], str], ...] = (
     ("approval_log", ("label", "detail", "target", "edit_before", "edit_after"), "history"),
     ("notifications", ("title", "body"), "history"),
     ("journal", ("title", "summary"), "history"),
-    ("proactive_log", ("title", "reason", "message"), "history"),
-    ("proactive_held", ("title", "reason", "message"), "history"),
+    ("proactive_log", ("title", "shown_title", "reason", "message"), "history"),
+    ("proactive_held", ("title", "shown_title", "reason", "message"), "history"),
     ("schedule_runs", ("result", "error"), "history"),
     ("turn_events", ("ev",), "history"),
     ("trail_labels", ("title", "party"), "history"),
@@ -94,6 +93,15 @@ class ForgetError(Exception):
 
 class ScreenFailed(Exception):
     """The screening request got no usable answer: the caller fails closed (nothing is stored this time)."""
+
+
+def file_lines(text: str) -> list[str]:
+    """The lines of a text file: only \r\n, \r and \n end one (what reading the file line by line does). Finding and deleting a
+    line both use this, so a line that holds \x0c, \x0b, U+2028, U+2029 or \x85 is one line in both places."""
+    lines = re.split(r"\r\n|\r|\n", text)
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
 
 
 def norm(text: str) -> str:
@@ -202,6 +210,15 @@ class Tombstones:
 
 
 # ------------------------------------------------------------------------------------------------------------------ the plan
+def _is_reason(ev: str) -> bool:
+    """A turn_events row that is the record of the model's reasoning (p-step-reason-record)."""
+    try:
+        got = json.loads(ev)
+    except ValueError:
+        return False
+    return isinstance(got, dict) and got.get("type") == "reasoning"
+
+
 def _short(text: str) -> str:
     s = " ".join(str(text or "").split())
     return s if len(s) <= SHOW else s[:SHOW - 1] + "…"
@@ -220,7 +237,8 @@ class Forget:
         self._terms: list[str] = []
 
     # ---- finding candidates (a search with the owner's terms; the model decides what is about the subject)
-    def _candidates(self, terms: list[str], *, before: float | None = None) -> list[dict[str, Any]]:
+    def _candidates(self, terms: list[str], *, before: float | None = None,
+                    unreadable: list[str] | None = None) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
 
         def add(kind: str, ref: str, cat: str, text: str, guard: str | None = None, **extra: Any) -> None:
@@ -248,8 +266,10 @@ class Forget:
             for r in rows:
                 text = " · ".join(str(r[c] or "") for c in cols if r[c])
                 if text and hits(text, terms):
-                    add("row", f"{table}:{r['rid']}", cat, text)
-        self._file_candidates(terms, add)
+                    # the record of the model's reasoning can quote what is to be forgotten: it is never shown to the judge (a model);
+                    # a row of it that holds the owner's terms is planned and deleted on the terms alone, like the rows the card leaves
+                    add("row", f"{table}:{r['rid']}", cat, text, sure=table == "turn_events" and _is_reason(text))
+        self._file_candidates(terms, add, unreadable=unreadable)
         if self.schedules is not None:
             for s in [*self.schedules.list(), *self.schedules.archived()]:
                 if hits(f"{s.get('name', '')} {s.get('prompt', '')}", terms):
@@ -279,34 +299,38 @@ class Forget:
 
     def _read(self, rel: str) -> str:
         p = self.home.root / rel   # type: ignore[union-attr]
-        if p.is_symlink() or not p.is_file() or p.stat().st_size > MAX_FILE_BYTES:
+        if p.is_symlink() or not p.is_file():
             return ""
         return p.read_text(encoding="utf-8", errors="replace")
 
-    def _file_candidates(self, terms: list[str], add: Callable[..., None]) -> None:
+    def _iter_lines(self, rel: str):
+        p = self.home.root / rel   # type: ignore[union-attr]
+        if p.is_symlink() or not p.is_file():
+            return
+        with p.open("r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                yield line.rstrip("\r\n")
+
+    def _file_candidates(self, terms: list[str], add: Callable[..., None], *, unreadable: list[str] | None = None) -> None:
         for rel in self._text_files():
-            for line in self._read(rel).splitlines():
-                if line.strip() and hits(line, terms):
-                    add("line", rel, "history" if rel.startswith("memory/log/") else "notes" if rel.startswith("notes/") else "memory",
-                        line, guard=sha(line))
+            try:
+                for line in self._iter_lines(rel):
+                    if line.strip() and hits(line, terms):
+                        add("line", rel, "history" if rel.startswith("memory/log/") else "notes" if rel.startswith("notes/") else "memory",
+                            line, guard=sha(line))
+            except (OSError, UnicodeDecodeError):
+                if unreadable is not None:
+                    unreadable.append(rel)
+                log.warning("forget: could not read %s", rel, exc_info=True)
 
     # ---- judging
-    async def _ask_long(self, system: str, user: str) -> dict[str, Any] | None:
-        """One judging request with room for a whole batch's answer (BATCH indexes plus `mixed`)."""
-        import inspect
-        try:
-            takes = "max_tokens" in inspect.signature(self.ask).parameters
-        except (TypeError, ValueError):
-            takes = False
-        return await (self.ask(system, user, max_tokens=JUDGE_TOKENS) if takes else self.ask(system, user))
-
     async def _judge(self, subject: str, terms: list[str], cands: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """The candidates the main model says are about the subject (the others only shared a word). Raises ForgetError when it cannot."""
         keep: list[dict[str, Any]] = []
         for start in range(0, len(cands), BATCH):
             part = cands[start:start + BATCH]
             body = "\n".join(f"[{i}] ({c['cat']}) {c['text'][:SNIPPET]}" for i, c in enumerate(part))
-            got = await self._ask_long(_prompt("select.md"),
+            got = await self.ask(_prompt("select.md"),
                                        f"Subject the owner wants forgotten: {subject}\nTerms searched: {', '.join(terms)}\n\n<items>\n{fence(body, budget=30_000)}\n</items>")
             rows = got.get("about") if got else None
             if not isinstance(rows, list):
@@ -343,11 +367,14 @@ class Forget:
         if claims and self.home is not None:
             for rel in self._text_files():
                 if rel.startswith("memory/log/"):
-                    for line in self._read(rel).splitlines():
-                        m = re.match(r"\s*-\s*claim:(c[0-9a-f]+)\b", line)
-                        if m and m.group(1) in claims and (rel, sha(line)) not in have:
-                            extra.append({"k": "line", "ref": rel, "cat": "history", "text": line, "guard": sha(line), "derived": True})
-                            have.add((rel, sha(line)))
+                    try:
+                        for line in self._iter_lines(rel):
+                            m = re.match(r"\s*-\s*claim:(c[0-9a-f]+)\b", line)
+                            if m and m.group(1) in claims and (rel, sha(line)) not in have:
+                                extra.append({"k": "line", "ref": rel, "cat": "history", "text": line, "guard": sha(line), "derived": True})
+                                have.add((rel, sha(line)))
+                    except (OSError, UnicodeDecodeError):
+                        log.warning("forget: could not read %s", rel, exc_info=True)
         return extra
 
     # ---- the plan
@@ -358,19 +385,22 @@ class Forget:
         if not subject or not words:
             raise ForgetError("say in a few words what to forget, and give the words or names it may be stored under")
         self._purge_old()
-        cands = self._candidates(words, before=self.clock())
-        if len(cands) > MAX_CANDIDATES:
+        unreadable: list[str] = []
+        cands = self._candidates(words, before=self.clock(), unreadable=unreadable)
+        unjudged = [c for c in cands if c.get("sure")]   # reason rows: never sent to a model, deleted on the terms: not counted
+        judged = [c for c in cands if not c.get("sure")]
+        if len(judged) > MAX_CANDIDATES:
             raise ForgetError("those words match too many places to be about one thing; give more specific words or names")
-        chosen = await self._judge(subject, words, cands) if cands else []
+        chosen = [*unjudged, *(await self._judge(subject, words, judged) if judged else [])]
         items = [*chosen, *self._derived(chosen)]
         items = [i for i in items if i["k"] != "msg"]   # the visible chat is not a cleanup target: its messages stay (docs/forget.md)
         counts = {c: sum(1 for i in items if i["cat"] == c) for c in CATEGORIES}
         counts = {c: n for c, n in counts.items() if n}
         pid = "p" + secrets.token_hex(4)
-        keep = [{k: v for k, v in i.items() if k != "text"} | {"show": _short(i["text"])} for i in items]
+        keep = [{k: v for k, v in i.items() if k != "text"} | {"show": t(REASON_LABEL) if i.get("sure") else _short(i["text"])} for i in items]   # never a reason's text
         self.store._run("INSERT INTO forget_plans(id, label, terms, items, created_at, state) VALUES (?,?,?,?,?, 'open')",
                         (pid, subject, json.dumps(words, ensure_ascii=False), json.dumps(keep, ensure_ascii=False), self.clock()))
-        return {"plan_id": pid, "counts": counts, "total": len(items)}
+        return {"plan_id": pid, "counts": counts, "total": len(items), "unreadable": unreadable}
 
     def _purge_old(self) -> None:
         self.store._run("DELETE FROM forget_plans WHERE created_at < ?", (self.clock() - PLAN_TTL,))
@@ -526,7 +556,7 @@ class Forget:
             except OSError:
                 continue
             keep, gone = [], []
-            for line in old.splitlines():
+            for line in file_lines(old):
                 (gone if line.strip() and sha(line) in guards else keep).append(line)
             if not gone:
                 continue
@@ -571,13 +601,12 @@ class Forget:
         files = [path] if path.is_file() else [p for p in path.rglob("*") if p.is_file() and not p.is_symlink()]
         for p in files:
             try:
-                if p.stat().st_size > MAX_FILE_BYTES:
-                    continue
-                body = p.read_text(encoding="utf-8", errors="ignore")
+                with p.open("r", encoding="utf-8", errors="ignore") as f:
+                    for line in f:
+                        if any(x in line for x in needles):
+                            return True
             except OSError:
                 continue
-            if any(x in body for x in needles):
-                return True
         return False
 
     def _tidy_state(self, claim_ids: list[str]) -> None:
@@ -613,7 +642,12 @@ class Forget:
                 return bool(got) and hits(" ".join(str(v or "") for v in got[0].values()), self._terms)
             return bool(got)
         if k == "line":
-            return self.home is not None and any(line.strip() and sha(line) == it["guard"] for line in self._read(ref).splitlines())
+            if self.home is None:
+                return False
+            try:
+                return any(line.strip() and sha(line) == it["guard"] for line in self._iter_lines(ref))
+            except (OSError, UnicodeDecodeError):
+                return False
         if k == "schedule" and self.schedules is not None:
             return self.schedules.get(int(ref)) is not None or any(str(x["id"]) == ref for x in self.schedules.archived())
         if k == "skill" and self.skills is not None:
@@ -624,18 +658,20 @@ class Forget:
 # ------------------------------------------------------------------------------------------------------------------ the tools
 def forget_tools(forget: Forget) -> list[Any]:
     """forget_plan and forget_confirm (loaded on demand, never remembered: every forget asks the owner)."""
-    from .agent.loop import Ours, Tool
+    from .agent.loop import Ours, OursError, Tool
 
     async def forget_plan(args: dict[str, Any]) -> str:
         try:
             got = await forget.plan(str(args.get("subject") or ""), args.get("terms"))
         except ForgetError as e:
-            return Ours(f"error: {e}")
+            return OursError(f"error: {e}")
+        unreadable = got.get("unreadable") or []
+        note = f" Could not check: {', '.join(unreadable)}." if unreadable else ""
         if not got["total"]:
             return Ours("Nothing stored on this server matches that subject, so there is nothing to forget. Say so in one short line. "
-                        "Do not call forget_confirm.")
+                        f"Do not call forget_confirm.{note}")
         parts = ", ".join(f"{CATEGORY_LABELS[c]}: {n}" for c, n in got["counts"].items())
-        return Ours(f"Plan {got['plan_id']} is ready ({got['total']} places: {parts}). Next call forget_confirm with plan_id {got['plan_id']}: "
+        return Ours(f"Plan {got['plan_id']} is ready ({got['total']} places: {parts}).{note} Next call forget_confirm with plan_id {got['plan_id']}: "
                     "the owner sees one card with these categories and answers yes or no, so do not ask the same question in the chat. "
                     "Speak of it only as 'that information'; never write the subject in notes, memory, skills or your answer.")
 
@@ -643,7 +679,7 @@ def forget_tools(forget: Forget) -> list[Any]:
         try:
             got = await forget.confirm(str(args.get("plan_id") or ""))
         except ForgetError as e:
-            return Ours(f"error: {e}")
+            return OursError(f"error: {e}")
         say = ", ".join(f"{CATEGORY_LABELS[c]}: {n}" for c, n in got["removed"].items()) or "nothing"
         lines = [f"Forgotten ({say})."]
         if got["older_copies"]:

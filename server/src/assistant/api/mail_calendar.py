@@ -27,7 +27,7 @@ log = logging.getLogger("uvicorn.error")
 class CalDavIn(BaseModel):
     url: str = Field(max_length=300)
     username: str = Field(max_length=200)
-    password: str = Field(max_length=200)
+    password: str   # the app password as typed: no cut (a cut one fails the sign-in like a wrong password)
 
 
 class GoogleOpenIn(BaseModel):
@@ -42,7 +42,7 @@ class GoogleStartIn(BaseModel):
 class MailIn(BaseModel):
     provider: str = Field(max_length=20)
     address: str = Field(max_length=200)
-    password: str = Field(max_length=200)
+    password: str   # the app password as typed: no cut (a cut one fails the sign-in like a wrong password)
 
 
 class RefreshIn(BaseModel):
@@ -101,8 +101,6 @@ def router(ctx: AppContext) -> APIRouter:
     @router.put("/api/phone-calendar", dependencies=[Depends(require_auth)])
     async def put_phone_calendar(request: Request) -> dict[str, Any]:
         raw = await request.body()
-        if len(raw) > 3_000_000:
-            raise HTTPException(413, "the calendar snapshot is too large")
         try:
             body = json.loads(raw or b"{}")
             if not isinstance(body, dict):

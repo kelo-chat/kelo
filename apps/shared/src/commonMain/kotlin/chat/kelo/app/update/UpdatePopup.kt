@@ -29,8 +29,6 @@ object UpdatePopupRules {
 
     const val EVERY_MS = 24L * 60 * 60 * 1000
     const val AWAY_MS = 60L * 60 * 1000
-    /** The release line is a short plain sentence: longer text is cut. */
-    const val NOTES_MAX = 240
 
     fun candidate(state: UpdateState, serverVersion: String?, channel: String): UpdateCandidate? {
         val store = AppNoticeRules.action(channel) == AppNoticeRules.Action.STORE
@@ -40,7 +38,7 @@ object UpdatePopupRules {
         if (store) return if (serverNewer && (state.offer != null || state.storeNewer)) UpdateCandidate(v, "", Source.STORE) else null
         state.offer?.let { r ->
             // the offer already passed UpdateRules.offer (newer than this build) and the release signature
-            return UpdateCandidate(r.version, r.notes.trim().take(NOTES_MAX), Source.UPDATER)
+            return UpdateCandidate(r.version, r.notes.trim(), Source.UPDATER)
         }
         return if (serverNewer) UpdateCandidate(v, "", Source.UPDATER) else null
     }

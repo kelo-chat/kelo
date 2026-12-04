@@ -89,6 +89,8 @@
     <string name="chat_error_step_limit">ステップ数の上限に達したため停止しました。</string>
     <string name="chat_error_pick_model">まだAIモデルが選ばれていません。入力欄の下のモデルボタンから選んで、もう一度送ってください。</string>
     <string name="chat_error_network">接続が切れました（ネットワークエラー）。画面がオフになったか、電波が一時的に途切れた可能性があります。もう一度送信してください。</string>
+    <string name="chat_error_maybe_sent">メッセージが Kelo サーバーに届いたかを確認できませんでした。すでに届いている可能性があるため、もう一度は送信していません。</string>
+    <string name="chat_error_stored_no_reply">メッセージは Kelo サーバーに届きましたが、返信を始められませんでした。「もう一度試す」で返信を始めます。</string>
     <string name="chat_approval_deny">拒否</string>
     <string name="chat_approval_allow">許可</string>
     <string name="chat_model_none">モデルを選択</string>
@@ -229,6 +231,7 @@
     <string name="key_note_checked">Keloはまず一度試し、使える場合だけ保存します。値は暗号化して保存され、エージェントからは見えません。</string>
     <string name="key_note_unchecked">このサービスはテストのリクエストにも料金がかかるため、正しいかどうかは最初に使うときにわかります。値は暗号化して保存され、エージェントからは見えません。</string>
     <string name="key_file_failed">ファイルを読み込めませんでした。</string>
+    <string name="key_file_too_large">ファイルは %1$d KB で、キーファイルにするには大きすぎます。</string>
     <string name="browser_saved">ログイン情報をキーチェーンに保存済み · %1$s</string>
     <string name="browser_saved_default">保存済み</string>
     <string name="browser_ask">ログイン情報をKeloに預ける（任意）</string>

@@ -26,8 +26,11 @@ The storage warning and the cleanup screen cover their size.
 | `usage` | one row per day | none (a few bytes a day, the lifetime total is a feature) | none needed |
 | `usage_events` | one row per model call | 400 days and newest 200 000 (`store.prune_usage_events`) | none |
 | `tasks`, `approval_log`, `notifications` | per run / approval / notice | newest 5000 / 3000 / 1000 (`activity.py`) | none |
-| `trail_labels` | per tool result | 7 days, and with the run | none |
-| `turn_log`, `turn_events` | per reply | 24 hours | none |
+| `trail_labels` | per tool result; a tapped or resumed turn copies the outside, given and found rows of the run it goes on from (about the same number again), and an `outside_unknown` row (one) marks a run whose labels could not be made or whose earlier part is gone | 7 days from the READING time (a copy keeps the original time), and with the run | none |
+| `tree_allows` | per allowed read card (one per host per job tree) | with the task log (the same cut as tasks) | none |
+| `turn_log`, `turn_events` | per reply (its events, also the model's reasoning text of each step when the provider gives it: a private record, masked, never sent to a model) | 24 hours | none |
+
+A model that hides its reasoning on the Anthropic wire is first called without the summary request (that first call is the observation), so its first reply of that address and model has no reasoning record; from the next request on the summary is asked for and recorded. Whether the summary changes the provider's bill is not measured here (OPEN).
 | `actions` (done-once) | per action | 30 days | none |
 | `injection_events`, `injection_notices` | per detected injection | 90 days / 3 days | none |
 | `proactive_log` | per looked-at item | newest 4000; source `situation` rows older than 90 days (`SituationResearch.cleanup`) | yes (both rules) |
@@ -58,7 +61,11 @@ The storage warning and the cleanup screen cover their size.
 | `follow_checks` | per planned check | NONE | finished or stopped and window ended 30 days ago; checks of an item that is gone |
 | `follow_items` | per trip / appointment | NONE | ended more than 60 days ago |
 | `follow_usage` | one row per source and month | NONE | older than 24 months |
+| `mail_plans` | one row per dated plan found in new mail (mail_plans.py) | plans that ended more than 90 days ago, a plan without an end time counts from its start (`MailPlans.cleanup`, called by `SituationResearch.cleanup` daily 04:35) | yes |
+| `mail_waiting` | new mail still waiting to be read for bookings (triage, then facts; one row per mail) | a mail given up after three tries, the oldest beyond 800 rows, and rows older than 90 days by the mail date (`MailPlans.trim_waiting`, `MailPlans.cleanup_waiting`, from `SituationResearch.cleanup`) | yes |
 | `follow_removed` | one per item the owner removed from the list | NONE | start more than 60 days ago (`disk_limits.py`) |
+| `follow_series_off` | one short id per repeating calendar event the owner took off the list (`follow/store.py`) | NONE | kept: the owner's no holds for the whole series, so it is never pruned (a few bytes per series) |
+| `calendar_marks` | one row per calendar event Kelo itself added, changed or deleted (`calendar_marks.py`; ids, a version, times; no content) | NONE | MAX(written, event end) older than FOLLOW_REMOVED_DAYS (60); a phone's rows go when its calendar sharing is turned off |
 | `work_follow` | one per work item that is linked to a followed item | NONE | the work item is gone (its link goes with it) |
 | `memory_runs` | one row per memory pass | NONE | newest 500 (claims untouched) |
 | `forget_plans` | one row per forget request | removed at confirm; open plans after `PLAN_TTL` (forget.py) | none needed |
@@ -75,7 +82,7 @@ The storage warning and the cleanup screen cover their size.
 | `buy_plans` | per site and product | only failed plans | not used for 180 days |
 | `buy_ready` | per watcher | removed with the watcher by hand | rows whose watcher is gone |
 | `payment_paths` | per site and way of paying | NONE | not seen for 365 days |
-| `message_replies`, `message_comparisons` | per chat card | chat clear | rows whose message is gone |
+| `message_replies`, `message_comparisons`, `message_trips` | per chat card | chat clear | rows whose message is gone |
 | `messages_fts` | per chat message (index only, no second copy of the text) | follows `messages`: a deleted or edited message leaves the index in the same write (triggers); chat clear | none (grows with `messages`) |
 | `resume_offers` | per resumable task | chat clear | rows whose task is gone |
 | `notices_read`, `push_installs`, `push_tokens`, `access_codes`, `pairings` | per notice / install / phone | tiny and one row per device; `pairings` expire | none (a deleted `notices_read` row would show a notice as new again) |
@@ -95,6 +102,7 @@ The storage warning and the cleanup screen cover their size.
 | `<state>/browser-history/` (step pictures of unattended runs) | per browser step of a task or schedule | per tab 300 frames / 60 MB, 14 days, purged only when a run wrote | purge also runs on its own now; and the whole folder is capped at 1 GB, whole tabs oldest first, never one written in the last hour |
 | Work room scratch (`workroom-scratch:/work`) | per job | emptied before and after every job; no cap unless the owner sets `WORKROOM_DISK`; a run is stopped when the disk has less than `DISK_KEEP_FREE_BYTES` (hosting/capacity.py, the upload margin) free | none |
 | Work room tools (`workroom-tools:/tools`) | packages the owner approved | the owner's choice; counted in the job cap; an install is stopped when the disk has less than `DISK_KEEP_FREE_BYTES` free, and what it half installed is removed | none (not removed on its own: the owner installed them) |
+| Tool output store (`tool-output/` next to the home folder: `tool_output.py`) | one file per long MCP answer and per work room run output longer than the result shows (whole, read on by read_file) | NONE yet: no existing rule removes finished runs' leftovers, and the store is not the owner's files, so the removal rule is OPEN (owner decision; not invented) | open |
 | Update backups `/state/.backups` | per update | newest 3, plus the backups of the kept rollback points; downloads/, browser-history/ and .thumbs/ are not in them (2026-11-20) | none |
 | Memory pass backups `.memory-passes` | per pass | newest 3 | none |
 | `.backup` (older layouts) | once | newest 1 | none |
@@ -190,6 +198,30 @@ installers (kelo-<version>.<ext>, kelo-server-<version>.<ext>) are considered; m
 never touched; nothing goes when the manifest cannot be read or names no file of that platform, and the removal reads the manifest
 again just before it. The site only ever serves the named file.
 `docker cp` writes the files as root, so the removal runs in the server container as root first, then as the server's user.
+
+## Whole results (2026-11-30, p-caps-owner-texts)
+
+A result, a message or a report is kept whole now (no silent cut), so one long answer takes its full size in each place that keeps it.
+The same text can sit in several places at once. Nothing here adds a byte limit: the row counts below are the limits.
+
+| Place | What is kept whole | Limit today |
+|---|---|---|
+| `notifications.body` (activity.notify) | a notice's whole body; the app's list reads it with the rows | newest 1000 rows (`KEEP_NOTIFICATIONS`); no byte cap |
+| `tasks.answer` | a reply's whole answer; the task row's `result` is one line | newest 5000 tasks (`KEEP_TASKS`) |
+| `messages` | a chat message, a scheduled run's text, a job's report line | the chat's own history (cleared by `chat_clear.py`) |
+| `deliveries.payload` | the chat text, the task answer and the notice body of a delivery | a delivered record is deleted one year after delivery (`KEEP_DELIVERED_SECONDS`) |
+| `schedule_runs.result` | a scheduled run's whole text | newest 100 runs per schedule (`KEEP_RUNS`), archived schedules 30 days |
+| `workers` (a job's report, its brief and its transcript) | the report summary and details, the brief, the last words | newest 200 finished jobs (`KEEP_WORKERS`) |
+
+What that means in practice: a 3 MB answer is about 3 MB in `messages`, `tasks.answer`, `notifications.body`, the `deliveries` payload for
+a year, and the run row, so up to five copies. A 1000-row notification list of such answers could reach gigabytes; the row counts are
+the only bounds today. A byte limit would be a new number (owner question, not added here).
+
+The closing request of a scheduled run (its report is sent to the model) and a job's request (its brief and its chat text, carried whole in
+every request of that job) are bounded by the model's window, not by this table: `workers._fit` keeps the brief and every text note, so a
+brief over the window is refused by the provider and the job is told in plain words that its instructions are too long (`BRIEF_TOO_LONG` only when the brief itself is at least
+`CONTEXT_REJECT_SHARE` of the window; otherwise `JOB_TOO_LONG`: the job's own history grew past the window, and the instructions are not blamed).
+A closing request the model refuses for its size gives one line that the report is in the task (`scheduled_runs.TOO_BIG_LINE`).
 
 ## Decisions
 

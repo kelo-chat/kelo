@@ -172,13 +172,11 @@ fun ModelPage(profile: Profile, onProfile: (Profile) -> Unit, onBack: () -> Unit
                     KeloTextField(
                         addName, { addName = it; vm.clearEndpointMessage() },
                         string(Res.string.endpoint_name_hint),
-                        maxLength = 40,
                     )
                     FieldLabel(string(Res.string.model_url_label))
                     KeloTextField(
                         addUrl, { addUrl = it; vm.clearEndpointMessage() },
                         string(Res.string.model_url_placeholder),
-                        maxLength = 300,
                         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
                     )
                     Row(
@@ -261,7 +259,7 @@ fun ModelPage(profile: Profile, onProfile: (Profile) -> Unit, onBack: () -> Unit
                                     KeloTextField(
                                         renameInput, { renameInput = it; vm.clearEndpointMessage() },
                                         string(Res.string.endpoint_name_hint),
-                                        maxLength = 40, modifier = m,
+                                        modifier = m,
                                     )
                                 },
                                 action = {
@@ -311,7 +309,7 @@ fun ModelPage(profile: Profile, onProfile: (Profile) -> Unit, onBack: () -> Unit
                             field = { m ->
                                 KeloTextField(
                                     s.urlInput, vm::typeUrl, string(Res.string.model_url_placeholder),
-                                    maxLength = 300, modifier = m,
+                                    modifier = m,
                                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
                                 )
                             },
@@ -345,7 +343,7 @@ fun ModelPage(profile: Profile, onProfile: (Profile) -> Unit, onBack: () -> Unit
                                 field = { m ->
                                     KeloTextField(
                                         s.keyInput, vm::typeKey, string(Res.string.model_key_paste),
-                                        password = true, maxLength = 512, modifier = m,
+                                        password = true, modifier = m,
                                         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
                                     )
                                 },
@@ -388,7 +386,7 @@ fun ModelPage(profile: Profile, onProfile: (Profile) -> Unit, onBack: () -> Unit
                     }
                 }
                 if (s.customModel || !showSelect) {
-                    KeloTextField(model, vm::typeModel, string(Res.string.model_picker_custom_placeholder), maxLength = 200)
+                    KeloTextField(model, vm::typeModel, string(Res.string.model_picker_custom_placeholder))
                 }
                 l?.error?.let { ErrorText(it, small = true) }
                 if (l?.stale == true) MutedText(string(Res.string.model_list_stale), small = true)

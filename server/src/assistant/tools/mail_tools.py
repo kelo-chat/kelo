@@ -9,9 +9,9 @@ import json
 from email.utils import parseaddr
 from typing import Any
 
-from ..agent import Ours, Tool, current_call
+from ..agent import Ours, OursError, Tool, current_call
 from ..agent.loop import ToolStopped
-from ..agent.fence import data
+from ..agent.fence import MAX_TOOL_OUTPUT_CHARS, all_inside, data, neutralize, render, text_window, window_note
 from ..code_shelf import SHELF
 from .. import mail_html
 from ..data_trail import USES_PARAM, note_item
@@ -21,9 +21,10 @@ from ..mailboxes import listed
 from ..microsoft_accounts import norm
 from ..netguard import NetGuardError
 from ..vault import VaultError
+from ..tool_error import ToolError
 
 
-READ_MAX = 10   # messages email_read reads in one call
+SHORT_FILES = 10   # source: bookkeeping short line of the card; the next line lists every attached file whole
 TRASH_ONE = N_("1 message in {folder}")
 TRASH_MANY = N_("{count} messages in {folder}")
 TRASH_SEARCH = N_("Search: {query}")
@@ -156,7 +157,10 @@ def card_extra(approval_id: str, args: dict[str, Any], sender: str = "") -> dict
     return extra
 
 
-def mail_tools(mail: Mail) -> list[Tool]:
+def mail_tools(mail: Mail, files: Any = None) -> list[Tool]:
+    from .. import mail_attachments
+    if files is not None:
+        mail_attachments.current = files   # the frozen send and the fingerprint judge an attached file by its bytes (prepared_send, done_once)
     def _entry(name: str) -> dict[str, Any]:
         return next((m for m in mail.accounts() if m["name"] == name), {"name": name})
 
@@ -244,9 +248,9 @@ def mail_tools(mail: Mail) -> list[Tool]:
         query, unread = str(args.get("query") or ""), bool(args.get("unread"))
         try:
             got = await mail.look(str(args.get("account", "")), str(args.get("folder") or "INBOX"), query, int(args.get("limit") or 10),
-                                  unread)
+                                  unread, **({"offset": int(args["offset"])} if args.get("offset") else {}))
         except (MailError, NetGuardError, ValueError) as e:
-            return Ours(f"error: {e}")
+            return OursError(f"error: {e}")
         rows = got["rows"]
         if not rows:
             others = [a["name"] + (f" ({a['address']})" if a.get("address") else "") for a in mail.accounts() if a["name"] != got.get("account")]
@@ -257,40 +261,96 @@ def mail_tools(mail: Mail) -> list[Tool]:
             note_item(str(m["uid"]), party=_address(str(m["from"])), title=str(m["subject"]), text=line)
         # a one-time code in a subject is held back: the model reads "[verification code #N]" (code_shelf.py); one judge request for all
         subjects = await SHELF.mask_many([(str(m["subject"]), str(m["from"]), str(m["subject"])) for m in rows], channel="mail")
-        return "\n".join(f"- uid {m['uid']}{' (unread)' if m['unread'] else ''} · {m['date']} · from {m['from']} · {sub}"
-                         for m, sub in zip(rows, subjects))
+        lines = [f"- uid {m['uid']}{' (unread)' if m['unread'] else ''} · {m['date']} · from {m['from']} · {sub}"
+                 for m, sub in zip(rows, subjects)]
+        offset = max(0, int(args.get("offset") or 0))
+        more = int(got.get("more") or 0)   # matches the page did not show
 
-    async def read_one(account: str, uid: str, folder: str, room: int) -> str:
+        def page(n: int) -> str:
+            left = more + len(lines) - n
+            note = (f"\n[{left:,} more matched; call email_list again with offset={offset + n} for them]") if left else ""
+            return data("\n".join(lines[:n])) + note
+
+        n = len(lines)   # as many rows as one result holds (the same rendering the loop uses, so it is never cut again)
+        while n > 1:
+            rendered = render(page(n), source="email")
+            if len(rendered) <= MAX_TOOL_OUTPUT_CHARS and "\n".join(lines[:n]) in all_inside(rendered):
+                break
+            n -= 1
+        return page(n)
+
+    async def load(account: str, uid: str, folder: str) -> tuple[str | None, str, str]:
+        """(an error line or None, the headers, the text) of one message."""
         try:
             m = await mail.read(account, uid, folder)
         except (MailError, NetGuardError) as e:
-            return Ours(f"error: uid {uid}: {e}")
+            return OursError(f"error: uid {uid}: {e}"), "", ""
         # codes become "[verification code #N]" first: subject and body in one judge request
         subject, text = await SHELF.mask_many([(str(m["subject"]), str(m["from"]), str(m["subject"])), (m["text"], str(m["from"]), str(m["subject"]))],
                                               channel="mail", key=f"{account}|{folder}|{uid}")
-        text = text[:room]
-        cut = f"\n[Cut: showed the first {room:,} of {len(m['text']):,} characters of this message.]" if len(m["text"]) > room else ""
         files = f"\nAttachments: {', '.join(m['attachments'])}" if m["attachments"] else ""
         note_item(uid, party=_address(str(m["from"])), title=str(m["subject"]), text=f"{m['subject']}\n{m['text']}")
-        # the whole message (headers too) is the sender's: marked as external data; the cut note is ours, outside
-        return data(f"From: {m['from']}\nTo: {m['to']}\n{('Cc: ' + m['cc'] + chr(10)) if m['cc'] else ''}Date: {m['date']}\n"
-                    f"Subject: {subject}{files}\n\n{text}") + cut
+        # the whole message (headers too) is the sender's: marked as external data; the notes are ours, outside
+        head = (f"From: {m['from']}\nTo: {m['to']}\n{('Cc: ' + m['cc'] + chr(10)) if m['cc'] else ''}Date: {m['date']}\n"
+                f"Subject: {subject}{files}\n\n")
+        return None, head, text
+
+    def how(uid: str):
+        return lambda at: f"call email_read again with uid={uid} and start={at} for more"
 
     async def email_read(args: dict[str, Any]) -> str:
         account, folder = str(args.get("account", "")), str(args.get("folder") or "INBOX")
         uids = args.get("uids") if isinstance(args.get("uids"), list) else []
-        uids = [str(u).strip() for u in uids if str(u).strip()][:READ_MAX] or [str(args.get("uid", ""))]
+        uids = [str(u).strip() for u in uids if str(u).strip()] or [str(args.get("uid", ""))]
+        try:
+            start = max(0, int(args.get("start") or 0))
+        except (TypeError, ValueError):
+            start = 0
         if len(uids) == 1:
-            return await read_one(account, uids[0], folder, 12_000)
-        # several at once: one step instead of one per message, each message a little shorter
-        room = max(2_000, 24_000 // len(uids))
-        parts = []
-        for uid in uids:
-            got = await read_one(account, uid, folder, room)
-            parts.append(got if isinstance(got, Ours) else f"--- message uid {uid} ---\n{got}")
-        if all(isinstance(p, Ours) for p in parts):
-            return Ours("\n".join(parts))
-        return "\n\n".join(parts)
+            err, head, text = await load(account, uids[0], folder)
+            if err is not None:
+                return err
+            result, _ = text_window(text, start, lambda piece, note: data(head + piece) + note, how=how(uids[0]), label="The message",
+                                    source="email")
+            return result
+        # several at once: one step instead of one per message. Messages are shown whole one after the other while one result holds them;
+        # the one that does not fit is shown from its start with the way to read on, and the uids not reached are named
+        acc, only_errors = "", True
+        loaded = [(uid, *await load(account, uid, folder)) for uid in uids]
+        for i, (uid, err, head, text) in enumerate(loaded):
+            sep = "\n\n" if acc else ""
+            if err is not None:
+                acc += sep + str(err)
+                continue
+            rest = [u for u, *_ in loaded[i + 1:]]
+            left = f"\n[Not shown yet: uid {', '.join(rest)}; call email_read again with those uids.]" if rest else ""
+            body = neutralize(text)[0]   # the text in the form the fence shows it (as text_window takes it)
+
+            def build(n: int, tail: str = "") -> str:
+                return (acc + sep + f"--- message uid {uid} ---\n" + data(head + body[:n])
+                        + window_note(0, n, len(body), how(uid), "The message") + tail)
+
+            def fits(n: int, tail: str) -> bool:
+                rendered = render(build(n, tail), source="email")
+                return len(rendered) <= MAX_TOOL_OUTPUT_CHARS and body[:n] in all_inside(rendered)
+
+            def widest(tail: str) -> int:   # the most of this message one result holds after the earlier ones (fits() only gets harder as n grows)
+                lo, hi = 0, len(body)
+                while lo < hi:
+                    mid = (lo + hi + 1) // 2
+                    lo, hi = (mid, hi) if fits(mid, tail) else (lo, mid - 1)
+                return lo
+
+            n = len(body) if fits(len(body), "") else widest(left)
+            goes_on = n < len(body)
+            result = build(n, left if goes_on else "")
+            if i > 0 and goes_on and n == 0:   # nothing of this message fits after the earlier ones: it starts the next call
+                acc += f"\n[Not shown yet: uid {', '.join(u for u, *_ in loaded[i:])}; call email_read again with those uids.]"
+                break
+            acc, only_errors = result, False
+            if goes_on:
+                break
+        return Ours(acc) if only_errors else acc
 
     def _moved(args: dict[str, Any]) -> str | None:
         """The check right before the send: the pinned mailbox is still the account behind the name (kind, item and address; the Microsoft
@@ -308,6 +368,51 @@ def mail_tools(mail: Mail) -> list[Tool]:
             return SENDER_MOVED.format(account=account, shown=pin.shown)
         return None
 
+    def attachments_of(args: dict[str, Any]) -> list[Any]:
+        """The files of this send, resolved now (their bytes are read by the sender, at send time, never from the model's text)."""
+        return files.resolve_all(args.get("attachments")) if files is not None and args.get("attachments") else []
+
+    async def send_check(args: dict[str, Any]) -> str | None:
+        """The checks of email_send before any card: the account (canonical), the files (only the user's own, by path, and not more than the
+        mailbox takes in one message: its own published number), and that the mail has some content: a body, a designed version or a file."""
+        problem = canonical("email_send")(args)
+        if problem:
+            return problem
+        if args.get("attachments"):
+            if files is None:
+                return "this server cannot attach files"
+            try:
+                found = files.resolve_all(args["attachments"])
+            except mail_attachments.AttachmentError as e:
+                return str(e)
+            total = sum(a.size for a in found)
+            try:   # the provider's own limit for ONE file (Outlook: 150 MB each), checked per file
+                per_file = await mail.file_limit(str(args.get("account") or "")) if hasattr(mail, "file_limit") else None
+            except Exception:  # noqa: BLE001 - not known: the provider decides when it is sent
+                per_file = None
+            if per_file and (over := [a for a in found if a.size > per_file]):
+                return (f"{', '.join(a.name for a in over)} is larger than this mailbox takes as one file "
+                        f"({mail_attachments.human_size(per_file)} at most), so nothing was prepared. Tell the user, and offer a smaller file (or a link)")
+            limit = None
+            try:
+                limit = await mail.attachment_limit(str(args.get("account") or "")) if hasattr(mail, "attachment_limit") else None
+            except Exception:  # noqa: BLE001 - not known: the provider decides when it is sent
+                limit = None
+            wire = total * 4 // 3 + len(str(args.get("body") or "")) + len(str(args.get("html") or ""))   # base64 makes a file a third bigger
+            if limit and wire > limit:
+                names = ", ".join(a.name for a in found)[:120]
+                return (f"the files ({names}) are {mail_attachments.human_size(total)} together; this mailbox takes at most "
+                        f"{mail_attachments.human_size(limit)} in one message, so nothing was prepared. Tell the user, and offer to send "
+                        "fewer or smaller files (or a link)")
+        if not (str(args.get("body") or "").strip() or str(args.get("html") or "").strip() or args.get("attachments")):
+            return "the mail has no content: give a body, a designed (html) version or attachments"
+        return None
+
+    def _declined_send(args: dict[str, Any]) -> str:
+        if files is not None:
+            files.drop()   # the files held for this send are released
+        return "The user declined sending this mail. Nothing was sent; do not retry it, ask what they would like instead."
+
     async def email_send(args: dict[str, Any]) -> str:
         moved = _moved(args)
         if moved:
@@ -315,11 +420,13 @@ def mail_tools(mail: Mail) -> list[Tool]:
         to, cc, bcc = args.get("to") or [], args.get("cc") or [], args.get("bcc") or []
         to, cc, bcc = ([x] if isinstance(x, str) else x for x in (to, cc, bcc))
         try:
+            blobs = files.take(args.get("attachments")) if files is not None and args.get("attachments") else []
+            extra = {"attachments": blobs} if blobs else {}   # exactly the bytes frozen for this send (read once, when the card was built)
             return await mail.send(str(args.get("account", "")), [str(x) for x in to], str(args.get("subject", "")), str(args.get("body", "")),
                                    [str(x) for x in cc], str(args.get("reply_to_uid") or ""), str(args.get("folder") or "INBOX"),
-                                   bcc=[str(x) for x in bcc], html=str(args.get("html") or ""))
-        except (MailError, NetGuardError) as e:
-            return f"error: {e}"
+                                   bcc=[str(x) for x in bcc], html=str(args.get("html") or ""), **extra)
+        except (MailError, NetGuardError, mail_attachments.AttachmentError) as e:
+            return ToolError(f"error: {e}")
 
     def selection(args: dict[str, Any]) -> Selection:
         return Selection.of(str(args.get("folder") or "INBOX"), args.get("uids") or ([args["uid"]] if args.get("uid") else []),
@@ -335,7 +442,7 @@ def mail_tools(mail: Mail) -> list[Tool]:
         try:
             plan = await mail.plan(str(args.get("account", "")), "trash", selection(args))
         except (MailError, NetGuardError, VaultError, ValueError) as e:
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
         if not plan["uids"]:
             return f"No messages matched in the mailbox {plan.get('account') or ''}, folder {plan['folder']}; nothing was moved to the trash."
         if not str(args.get("account") or "").strip():
@@ -368,46 +475,99 @@ def mail_tools(mail: Mail) -> list[Tool]:
     async def email_update(args: dict[str, Any]) -> str:
         action = _action(args)
         if action not in ACTIONS:
-            return f"error: action must be one of {', '.join(ACTIONS)}"
+            return ToolError(f"error: action must be one of {', '.join(ACTIONS)}")
         plan = trash_batches.pop(current_call.get(), None) if action == "trash" else None
         try:
             got = await mail.update(str(args.get("account", "")), action, selection(args), str(args.get("to") or ""),
                                     plan["uids"] if plan else None)
         except (MailError, NetGuardError, VaultError, ValueError) as e:
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
         return update_report(action, got)
 
+    def _files(args: dict[str, Any]) -> list[Any]:
+        """The attached files that can be read now (the card names the others as no longer there: _gone)."""
+        out: list[Any] = []
+        for item in args.get("attachments") or [] if files is not None else []:
+            try:
+                a = files.resolve(item)
+            except mail_attachments.AttachmentError:
+                continue
+            if all(a.path != b.path for b in out):
+                out.append(a)
+        return out
+
+    def _gone(args: dict[str, Any]) -> list[str]:
+        """Names of attached files that cannot be read any more (they went away after the call was checked)."""
+        if files is None or not args.get("attachments"):
+            return []
+        gone: list[str] = []
+        for item in args["attachments"]:
+            try:
+                files.resolve(item)
+            except mail_attachments.AttachmentError:
+                name = str(item or "").replace("\\", "/").rsplit("/", 1)[-1]
+                if name and name not in gone:
+                    gone.append(name)
+        return gone
+
     async def describe(args: dict[str, Any]) -> str:
-        return describe_text(args, _sender(args))
+        found, gone = _files(args), _gone(args)
+        if not found and not gone:
+            return describe_text(args, _sender(args))
+        # the card's first 300 characters: who gets it, the subject, and that files go with it (their number and total size) first
+        summary = t("{count} attachment(s), {size}", count=len(found), size=mail_attachments.human_size(sum(a.size for a in found)))
+        if gone:   # a file that went away since the call was checked is named, never left out
+            summary += " · " + ", ".join(f"{g} ({t('no longer there')})" for g in gone)
+        first = " · ".join([t("To: {to}", to=", ".join(_addresses(args.get("to")))), t("Subject: {subject}", subject=str(args.get("subject", ""))[:80]),
+                            t("Attachments: {files}", files=summary)])
+        rest = describe_text({**args, "to": [], "subject": ""}, _sender(args))   # sender, cc, bcc, designed: after
+        return first + " · " + " · ".join(x for x in rest.split(" · ") if not x.startswith((t("To: {to}", to=""), t("Subject: {subject}", subject=""))))
+
+    def card(approval_id: str, args: dict[str, Any]) -> dict[str, Any]:
+        extra = card_extra(approval_id, args, sender=_sender(args))
+        found, gone = _files(args), _gone(args)
+        if found or gone:   # each file by name and size (never its path on this server); the short line is bounded, the full body names every file
+            names = [f"{a.name} ({mail_attachments.human_size(a.size)})" for a in found] + [f"{g} ({t('no longer there')})" for g in gone]
+            short = ", ".join(names[:SHORT_FILES]) + (f" · +{len(names) - SHORT_FILES} more" if len(names) > SHORT_FILES else "")
+            extra["lines"] += [{"label": t("Attachments"), "value": short},
+                               {"label": t("Attached files"), "value": "\n".join(names), "full": True},
+                               {"label": t("Not checked"), "value": t("The privacy guard does not read attached files: check them before you allow this.")}]
+        return extra
 
     account = {"type": "string", "description": "which connected mailbox when there are several: its name or address (e.g. gmail, outlook-2)"}
     return [
         Tool("email_list", "List messages in one of the user's connected mailboxes, newest first.",
              {"type": "object", "properties": {"account": account, "folder": {"type": "string"},
                                                "query": {"type": "string", "description": "the mailbox's own search syntax if it has one, else words"},
-                                               "limit": {"type": "integer"}, "unread": {"type": "boolean"}}},
+                                               "limit": {"type": "integer"}, "unread": {"type": "boolean"},
+                                               "offset": {"type": "integer", "description": "matches to skip"}}},
              email_list, read_only=True, untrusted=True, source="email", trail="mail", fetches=True, validate=canonical("email_list")),
         Tool("email_read", "Read messages by their uid from email_list (not marked as read). To read several, pass them all in uids "
              "in one call instead of one call each. One-time codes in a message appear as '[verification code #N]': you never see the code; "
              "a browser sign-in uses it with find_login_code code_ref N.",
              {"type": "object", "properties": {"account": account, "uid": {"type": "string"},
-                                               "uids": {"type": "array", "items": {"type": "string"}, "maxItems": READ_MAX,
-                                                        "description": f"several uids at once (up to {READ_MAX})"},
+                                               "uids": {"type": "array", "items": {"type": "string"},
+                                                        "description": "several uids at once"},
+                                               "start": {"type": "integer", "description": "read on from this character of one message"},
                                                "folder": {"type": "string"}}},
              email_read, read_only=True, untrusted=True, source="email", trail="mail", fetches=True, validate=canonical("email_read")),
-        Tool("email_send", "Send an email from the user's connected mailbox; the user approves each one. For a styled mail, also pass html.",
+        Tool("email_send", "Send an email from the user's connected mailbox; the user approves each one. For a styled mail, also pass html. A file the user has "
+             "(uploads/ or files/) is sent with `attachments`, not typed into `body`.",
              {"type": "object", "properties": {"account": account, "to": {"type": "array", "items": {"type": "string"}},
                                                "cc": {"type": "array", "items": {"type": "string"}},
                                                "bcc": {"type": "array", "items": {"type": "string"}}, "subject": {"type": "string"},
-                                               "body": {"type": "string", "description": "the whole message, plain text (always, also with html)"},
+                                               "body": {"type": "string", "description": "the whole message, plain text; may be empty when html or attachments are given"},
+                                               "attachments": {"type": "array", "items": {"type": "string"}, "description": "files to attach, "
+                                                               "by path under uploads/ or files/ (as list_files shows them); the file goes as "
+                                                               "it is, do not paste its content into body"},
                                                "html": {"type": "string", "description": "optional designed version of the same mail: simple "
                                                         "table-based HTML with inline CSS (no <style> block, no scripts, no forms); "
                                                         "scripts, forms and remote images are removed"},
                                                "reply_to_uid": {"type": "string", "description": "answer this message in its thread"},
                                                "uses": USES_PARAM},
-              "required": ["to", "subject", "body"]},
-             email_send, requires_approval=True, describe=describe, validate=canonical("email_send"),
-             approval_extra=lambda aid, a: card_extra(aid, a, sender=_sender(a))),
+              "required": ["to", "subject"]},
+             email_send, requires_approval=True, describe=describe, validate=send_check, approval_extra=card,
+             always_ask=lambda a: bool(a.get("attachments")), declined=lambda a: _declined_send(a)),
         Tool("email_update", "Change messages in the user's connected mailbox: mark read or unread, flag (star) or unflag, archive, "
              "move to a folder or label, or move to the trash (restorable; the user approves that once per batch). Pick them by uids "
              "from email_list, or by a search like email_list's (folder, query, unread): a search covers every match, thousands too.",

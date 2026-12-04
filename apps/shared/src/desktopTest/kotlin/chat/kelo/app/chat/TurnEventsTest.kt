@@ -67,6 +67,25 @@ class TurnEventsTest {
         }
     }
 
+    @Test fun `every start carries the app's client message id and an empty id answer means the reply is over`() = runBlocking {
+        val server = MockWebServer().apply { start() }
+        try {
+            server.enqueue(MockResponse().setBody("""{"id":"turn_1"}"""))
+            server.enqueue(MockResponse().setBody("""{"id":"","again":true}"""))
+            val api = chat.kelo.app.core.KeloApi(server.url("/").toString(), "token")
+            val turnApi = KeloTurnApi(api)
+            assertEquals("turn_1", turnApi.start("hello", "UTC", emptyList(), null, emptyList(), false, null, "abcd-1234-efgh"))
+            val first = Json.parseToJsonElement(server.takeRequest().body.readUtf8()) as JsonObject
+            assertEquals("abcd-1234-efgh", first["client_message_id"]?.jsonPrimitive?.content)
+            // the same id again: the server answers "again" with no id (the reply is over): the same id goes in the body
+            assertEquals("", turnApi.start("hello", "UTC", emptyList(), null, emptyList(), false, null, "abcd-1234-efgh"))
+            val second = Json.parseToJsonElement(server.takeRequest().body.readUtf8()) as JsonObject
+            assertEquals("abcd-1234-efgh", second["client_message_id"]?.jsonPrimitive?.content)
+        } finally {
+            server.shutdown()
+        }
+    }
+
     @Test fun `a fake TurnApi without 7-arg override still works via default implementation`() = runBlocking {
         var called6Arg = false
         val fakeApi = object : TurnApi {

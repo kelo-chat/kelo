@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -13,10 +14,11 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from . import cli_agents, cli_remote, oauth, refused, vertex_auth
+from . import cli_agents, cli_remote, oauth, reasoning_ask, refused, vertex_auth
 from .registry import KEYLESS_OK, USER_ENDPOINT_PREFIX, Provider, get_provider
 from .transports import anthropic_messages, bedrock_converse, openai_chat, responses
-from .types import ChatRequest, Event, ProviderError, ProviderStalled, UnsupportedProvider, Usage, late_notes_as_user
+from .types import (OUTPUT_LIMIT_CODE, ChatRequest, Event, OutputLimitRefused, ProviderError, ProviderStalled, Reasoning, UnsupportedProvider, Usage,
+                    late_notes_as_user)
 
 _TRANSPORTS = {
     "chat_completions": openai_chat.stream,
@@ -29,11 +31,11 @@ log = logging.getLogger(__name__)
 ANTHROPIC_VERSION = "2023-06-01"
 # Gemini's own "the tool call you wrote could not be parsed" (MALFORMED_FUNCTION_CALL), as agy reports it: worth one more ask
 MALFORMED_CALL = re.compile(r"improperly formatted function call|MALFORMED_FUNCTION_CALL", re.I)
-MALFORMED_RETRIES = 2
+MALFORMED_RETRIES = 2   # source: owner 2026-11-29 item 36 Q-C11 (kept as the owner's value)
 # Gemini out of capacity for a moment ("Our servers are experiencing high traffic right now, please try again in a minute",
 # UNAVAILABLE 503 "No capacity available for model"): a job of 123 steps failed on one such answer (2026-11-11). Waited out a few times.
 BUSY_CALL = re.compile(r"high traffic|No capacity available|UNAVAILABLE \(code 503\)|try again in a minute", re.I)
-BUSY_WAITS = (20.0, 40.0, 60.0)
+BUSY_WAITS = (20.0, 40.0, 60.0)   # source: owner 2026-11-29 item 36 Q-C11 (kept as the owner's value)
 
 # The stall guard: a request is given up when NOTHING arrives from the provider for this long (no answer, no reasoning delta, not
 # even an SSE keep-alive comment). Streamed reasoning counts, so a model that thinks for many minutes while it streams is never cut;
@@ -62,28 +64,79 @@ def build_headers(provider: Provider, api_key: str | None) -> dict[str, str]:
     return headers
 
 
-# The output cap: a provider that bills by the most a reply may use (OpenRouter holds credit for max_tokens, and without one for the
-# model's whole output limit, 131072 for some) gets a sensible number per model: the model's own output limit when it is lower than
-# the provider's default_max_tokens (providers.json), else that default. A 402 that names what the balance can still pay for
-# ("can only afford 9882") is tried once more under it; below MIN_AFFORDABLE it is the balance that ran out (model_limits.py).
-MIN_AFFORDABLE = 1024
-_AFFORD = re.compile(r"can only afford (\d+)", re.I)
+# The output cap (owner decision item 36, 2026-11-29, Q-C1/Q-C2). A cap is only ever the model's own published output limit (provider
+# listing, else model_windows.json), bounded by the room the window leaves after the request's input, or the room itself when no limit
+# is known (owner decision 2026-11-29 item 36, limits-decisions.md C1). Which wires get a cap:
+#   - the anthropic wire: always (it needs a number);
+#   - OpenRouter: it holds credit for the reply's max_tokens (OPEN: its source is not yet cited; card p-caps-provider-output), so it
+#     gets min(own limit, room);
+#   - any other OpenAI-style wire takes no cap and gets none (the provider's own limit applies), unless the provider sets its own
+#     default_max_tokens in the registry (a user-added provider; the built-in providers have none; owner decision 2026-11-29 item 36, C2).
+# A 402 that names what the balance can still pay for ("can only afford 9882") is tried once more at exactly that number; a number
+# followed by a separator and a digit ("9,882") is not read (OPEN: the wording's source is not yet cited; card p-caps-provider-output).
+# "can only afford 0" is the balance that ran out (model_limits.py).
+CAP_BILLED_BY_MAX = frozenset({"openrouter"})
+_AFFORD = re.compile(r"can only afford (\d+)(?![.,]?\d)", re.I)
 
 
-def output_cap(prov: Provider, req: ChatRequest) -> ChatRequest:
-    if req.max_tokens is not None or not prov.default_max_tokens:
-        return req
+# The anthropic wire needs a number. Its cap comes from the model: the provider's listing, else the table (model_windows.json), bounded by
+# the room the window leaves after the request's input (the compaction estimate). A room below the compaction's next-turn margin is not
+# sent with a tiny cap: it takes the context-full path (a 400 with the provider's context code, which the loop handles by compacting).
+ANTHROPIC_WIRE = "anthropic_messages"
+
+
+def known_output_limit(name: str, model: str) -> int | None:
+    """The model's own output limit: the provider's listing, else the table row; None when neither names one."""
     from ..windows import provider_windows, table_window
-    listed = provider_windows(prov.name).get(req.model) or table_window(req.model)
-    own = listed[1] if listed and listed[1] else None
-    return replace(req, max_tokens=min(int(prov.default_max_tokens), own) if own else int(prov.default_max_tokens))
+    listed = provider_windows(name).get(model)
+    hit = table_window(model)
+    return (listed[1] if listed and listed[1] else None) or (hit[1] if hit and hit[1] else None)
+
+
+def output_cap(prov: Provider, req: ChatRequest, window_of: Callable[[str, str], int] | None = None) -> ChatRequest:
+    if req.max_tokens is not None or (not prov.default_max_tokens and prov.transport != ANTHROPIC_WIRE and prov.name not in CAP_BILLED_BY_MAX):
+        return req
+    from ..windows import lookup, provider_windows, table_window
+    from ..compaction import NEXT_TURN_MARGIN, est_tokens, request_tokens
+    if prov.default_max_tokens:
+        listed = provider_windows(prov.name).get(req.model) or table_window(req.model)
+        own = listed[1] if listed and listed[1] else None
+        return replace(req, max_tokens=min(int(prov.default_max_tokens), own) if own else int(prov.default_max_tokens))
+    own = known_output_limit(prov.name, req.model)
+    if own is None:
+        log.info("%s/%s: no output limit known (no listing, no table row): sending the room left", prov.name, req.model)
+    window = window_of(prov.name, req.model) if window_of is not None else lookup(prov.name, req.model).context
+    carried = request_tokens(req.messages, extra=est_tokens(json.dumps(req.tools)) if req.tools else 0)
+    room = window - carried
+    if room < NEXT_TURN_MARGIN:
+        raise ProviderError(f"{prov.name}: the conversation ({carried} tokens) leaves no room in {req.model}'s window ({window})",
+                            status=400, code="context_length_exceeded")
+    return replace(req, max_tokens=room if own is None else min(own, room))
+
+
+# A provider's refusal of a reply length that is too large: the sentence "max_tokens: SENT > MAX" (the field name and the order are the
+# provider's own). Exactly one such sentence in the body, with SENT the value we sent and 0 < MAX < SENT: one resend at MAX, for that
+# request only, nothing stored. Any other count or a different SENT: no resend (the refusal is told, OutputLimitRefused). Other numbers
+# in the body (request ids, model ids) do not matter.
+_OUTPUT_OVER = re.compile(r"(?<!\w)max_tokens: (\d+) > (\d+)(?!\d)")
+
+
+def refused_max(error: str, sent: int | None) -> int | None:
+    if sent is None:
+        return None
+    body = (error or "").split("from provider:", 1)[-1]
+    found = _OUTPUT_OVER.findall(body)
+    if len(found) != 1:
+        return None
+    said, most = int(found[0][0]), int(found[0][1])
+    return most if said == sent and 0 < most < sent else None
 
 
 def affordable(error: str) -> int | None:
-    """The output a 402 says the balance still covers, a little under it; None when it says none or too little to answer."""
+    """The output a 402 says the balance still covers, as the provider states it; None when it says none (or 0)."""
     m = _AFFORD.search(error or "")
-    n = int(m.group(1)) * 9 // 10 if m else 0
-    return n if n >= MIN_AFFORDABLE else None
+    n = int(m.group(1)) if m else 0
+    return n if n > 0 else None
 
 
 def _without(req: ChatRequest, field: str) -> ChatRequest:
@@ -121,6 +174,7 @@ async def stream_chat(
     aws_client: Any | None = None,
     region: str | None = None,
     vertex_token_source: Callable[[], tuple[str, str | None]] | None = None,
+    window_of: Callable[[str, str], int] | None = None,
 ) -> AsyncIterator[Event]:
     """Stream normalized events from any supported provider.
 
@@ -197,12 +251,20 @@ async def stream_chat(
 
         impl = _TRANSPORTS[prov.transport]
         is_oauth = prov.name in oauth.OAUTH_PROVIDERS
-        request = output_cap(prov, request)
-        afforded = False
+        unlisted = (request.max_tokens is None and (prov.transport == ANTHROPIC_WIRE or prov.name in CAP_BILLED_BY_MAX)
+                    and known_output_limit(prov.name, request.model) is None)
+        request = output_cap(prov, request, window_of)
+        afforded = resized = False
         # the thinking level on an OpenAI-compatible wire: left out where this server and model turned it away before (refused.py)
         effort_field = refused.EFFORT_FIELD if prov.transport == "chat_completions" and refused.EFFORT_FIELD in request.extra else ""
         if effort_field and refused.refused(effort_field, url, request.model):
             request, effort_field = _without(request, effort_field), ""
+        # the readable summary of the thinking, asked for only where this model was seen thinking and hiding it (reasoning_ask.py)
+        on_wire = prov.transport == ANTHROPIC_WIRE and reasoning_ask.FIELD not in request.extra
+        asked = False
+        if on_wire and reasoning_ask.noted(url, request.model) and not refused.refused(reasoning_ask.FIELD, url, request.model):
+            request, asked = replace(request, extra={**request.extra, reasoning_ask.FIELD: dict(reasoning_ask.ASKED)}), True
+        retried_without_ask = False
         refreshed = without_effort = False
         while True:
             if is_oauth:
@@ -214,7 +276,13 @@ async def stream_chat(
                 async for event in impl(http, url, headers, request):
                     if not started and without_effort:   # it answered once the field was gone: this server does not take it
                         refused.mark(effort_field, url, request.model)
+                    if not started and retried_without_ask:   # it answered once the thinking field was gone: this model does not take it
+                        refused.mark(reasoning_ask.FIELD, url, request.model)
                     started = True
+                    if isinstance(event, Reasoning) and not event.text.strip():
+                        if on_wire and not asked:   # thinking blocks with no text, asked about nothing: it thinks and hides the text
+                            reasoning_ask.note(url, request.model)
+                        continue   # only a signal here, never an event
                     yield event
                 return
             except httpx.ReadTimeout as e:
@@ -227,8 +295,24 @@ async def stream_chat(
                     refreshed = True
                     _, key, oauth_headers = await oauth.resolve(prov.name, client=http, force_refresh=True)
                     continue
+                if e.status == 400 and unlisted and not resized and (most := refused_max(str(e), request.max_tokens)) is not None:
+                    # The room sent for a model with no known limit was too large, and the provider names its maximum: once, with it.
+                    # Nothing is stored; a second refusal is the error.
+                    request, resized = replace(request, max_tokens=most), True
+                    continue
+                if e.status == 400 and unlisted and _OUTPUT_OVER.search(str(e)):
+                    # The provider refused the length of a reply whose limit was the room: told in plain words, never a context overflow.
+                    raise OutputLimitRefused(f"{prov.name}/{request.model}: the provider refused the reply length (max_tokens {request.max_tokens})",
+                                             status=400) from e
                 if e.status == 402 and not afforded and (n := affordable(str(e))) is not None and n < (request.max_tokens or n + 1):
                     request, afforded = replace(request, max_tokens=n), True   # once, under what the balance still covers
+                    continue
+                if asked and not retried_without_ask and e.status == 400:
+                    # A 400 with the thinking field we added: once more without it. Noted at once when the error names the field,
+                    # otherwise when the request then works. A refused model is never sent the field again.
+                    if reasoning_ask.mentions(str(e)):
+                        refused.mark(reasoning_ask.FIELD, url, request.model)
+                    request, asked, retried_without_ask = _without(request, reasoning_ask.FIELD), False, True
                     continue
                 if effort_field and not without_effort and e.status == 400:
                     # A 400 with the thinking level in the request: once more without it, and the turn goes on. When the error names

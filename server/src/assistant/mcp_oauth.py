@@ -555,6 +555,9 @@ class McpConnections:
         self.store.add_vault_log(svc.item, "saved", "OAuth connection")
 
 
+RENEWERS: dict[str, Callable[[str], Awaitable[dict[str, Any]]]] = {}   # token endpoint -> the renewer of its sign-ins (GitHub: through the broker)
+
+
 def bundle(p: dict[str, Any], tok: dict[str, Any], old: dict[str, Any] | None = None) -> dict[str, Any]:
     expires = tok.get("expires_in")
     return {"mark": MARK, "access_token": str(tok["access_token"]),
@@ -581,16 +584,25 @@ async def open_token(store: Store, cred: dict[str, Any], fetcher: Fetcher = fetc
         if not b["refresh_token"]:
             store.set_credential_result(cred["name"], "rejected", "the sign-in ran out")
             raise VaultError(f"the connection to {cred['label']} has run out. Ask the user to connect it again in the Connectors tab.")
-        conn = McpConnections(store, fetcher=fetcher)
-        form = {"grant_type": "refresh_token", "refresh_token": b["refresh_token"], "client_id": b["client_id"]}
-        if b["resource"]:
-            form["resource"] = b["resource"]
-        headers = conn._client_auth(b, form)
-        try:
-            status, tok = await conn._post(b["token_endpoint"], form=form, headers=headers)
-        except McpOAuthError:
-            status, tok = 0, {}
-        if status != 200 or not tok.get("access_token"):
+        renew = RENEWERS.get(b["token_endpoint"])
+        if renew is not None:   # this service's sign-ins renew another way (GitHub: with the app secret, through the broker)
+            try:
+                tok = await renew(b["refresh_token"])
+            except Exception:   # the renewer's own failure (not connected, the broker, the service) is a refused renewal
+                tok = {}
+        else:
+            conn = McpConnections(store, fetcher=fetcher)
+            form = {"grant_type": "refresh_token", "refresh_token": b["refresh_token"], "client_id": b["client_id"]}
+            if b["resource"]:
+                form["resource"] = b["resource"]
+            headers = conn._client_auth(b, form)
+            try:
+                status, tok = await conn._post(b["token_endpoint"], form=form, headers=headers)
+            except McpOAuthError:
+                status, tok = 0, {}
+            if status != 200:
+                tok = {}
+        if not tok.get("access_token"):
             store.set_credential_result(cred["name"], "rejected", "the service did not renew the sign-in")
             store.add_vault_log(cred["name"], "failed", "OAuth renewal refused", ok=False)
             raise VaultError(f"{cred['label']} did not renew the connection. Ask the user to connect it again in the Connectors tab.")

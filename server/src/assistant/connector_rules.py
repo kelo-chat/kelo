@@ -22,8 +22,6 @@ POLICIES = ("standing", "task", "fresh")
 KINDS = ("send", "change", "delete")
 VIAS = ("request", "tool")
 HTTP = ("POST", "PUT", "PATCH", "DELETE")
-MAX_METHODS = 60
-MAX_RECIPIENTS = 50
 DATA = Path(__file__).with_name("data") / "connector_rules.json"
 SEP = "#"   # connector:<name>#<recipient>
 KIND_ORDER = {"read": 0, "change": 1, "send": 2, "delete": 3}
@@ -52,7 +50,7 @@ class Method:
                 for piece in _split(raw):
                     if piece and piece not in out:
                         out.append(piece)
-        return out[:MAX_RECIPIENTS]
+        return out
 
 
 def _split(value: Any) -> list[str]:
@@ -162,8 +160,8 @@ def parse_rules(raw: Any, where: str = "rules") -> dict[str, tuple[Method, ...]]
         raise RulesError(f"{where} must be an object of connectors")
     out: dict[str, tuple[Method, ...]] = {}
     for cid, rows in raw.items():
-        if not isinstance(cid, str) or not cid.strip() or not isinstance(rows, list) or not rows or len(rows) > MAX_METHODS:
-            raise RulesError(f"{where}: each connector needs a list of up to {MAX_METHODS} methods")
+        if not isinstance(cid, str) or not cid.strip() or not isinstance(rows, list) or not rows:
+            raise RulesError(f"{where}: each connector needs a list of methods")
         methods = tuple(parse_method(r, f"{where}.{cid}") for r in rows)
         ids = [m.id for m in methods]
         if len(set(ids)) != len(ids):

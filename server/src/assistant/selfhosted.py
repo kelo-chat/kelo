@@ -10,6 +10,8 @@ Paths and headers are from each project's own API documentation (named in `api`)
 
 from __future__ import annotations
 
+from typing import Any
+
 from .i18n import N_
 from .presets import Field, KeyPreset
 

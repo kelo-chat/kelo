@@ -42,6 +42,7 @@ def router(ctx: AppContext) -> APIRouter:
     pending_links = ctx.pending_links
     pending_replies = ctx.pending_replies
     pending_comparisons = ctx.pending_comparisons
+    pending_trips = ctx.pending_trips
     require_auth = ctx.require_auth
     resolved_checks = ctx.resolved_checks
     running_turns = ctx.running_turns
@@ -63,6 +64,7 @@ def router(ctx: AppContext) -> APIRouter:
         rows = [with_call(r) for r in rows]
         rows = goal_book.replies_for(rows)   # tap-to-answer buttons on the newest agent messages
         rows = ctx.comparisons.for_messages(rows)   # comparison cards (comparison.py)
+        rows = ctx.trip_cards.for_messages(rows)   # trip cards (trip_card.py)
         rows = chat_images.for_messages(rows)  # screenshots Kelo showed with a reply (chat_images.py)
         rows = chat_attachments.for_messages(rows)   # files the user sent with a message (chat_attachments.py)
         return briefing.attach(rows)         # the morning briefing's card on its message (briefing.py)
@@ -71,6 +73,9 @@ def router(ctx: AppContext) -> APIRouter:
     async def get_messages(limit: int = 100, before_id: int | None = None) -> list[dict[str, Any]]:
         rows = store.messages(limit=max(1, min(limit, 500)), before_id=before_id)
         rows = [m for m in rows if not (m["role"] == "user" and m["content"].startswith(NOT_THE_USERS_WORDS))]   # not the user's words
+        for m in rows:   # the app's own id of a message it sent (talk_once.py), null when it has none: a pending row is matched by it
+            key = str(m.pop("once_key", "") or "")
+            m["client_message_id"] = key[len("talk:"):] if m["role"] == "user" and key.startswith("talk:") else None
         return decorate(rows)
 
     @router.get("/api/messages/search", dependencies=[Depends(require_auth)])
@@ -113,6 +118,7 @@ def router(ctx: AppContext) -> APIRouter:
             turns.pop(tid, None)
         pending_replies.clear()
         pending_comparisons.clear()
+        pending_trips.clear()
         pending_links.clear()
         chat_images.clear()
         owner_tasks.clear()

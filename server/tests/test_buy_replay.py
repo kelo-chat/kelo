@@ -9,7 +9,7 @@ import pytest
 from assistant import server as server_mod
 from assistant.agent import AssistantText, Tool
 from assistant.agent.loop import run_agent
-from assistant.buy_ready import FAST_STEPS, FAST_TOOLS
+from assistant.buy_ready import FAST_TOOLS
 from assistant.buy_replay import (
     DONE_LINE,
     STOP_NOTE,

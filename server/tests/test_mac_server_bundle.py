@@ -361,7 +361,7 @@ def test_setup_creates_the_instance_with_its_own_flags():
     assert '--memory "$MEMORY" --cpus "$CPUS"' in text
     assert "tmutil addexclusion" in text
     assert "--web-port" in text and "--no-open" in text and "setup --web" in text
-    assert '"$LIMACTL" shell "$VM" -- bash /opt' in text
+    assert '"$LIMACTL" shell "$VM" -- env $(host_locale_env) bash /opt' in text
     assert "/home/kelo/kelo/compose.yml" in text
     for code in ("70", "71", "72", "73"):
         assert f"die {code}" in text, f"exit code {code} is used by the script"
@@ -487,3 +487,80 @@ def test_user_stage_waits_for_the_shell_and_retries_the_copies():
     assert text.count("copy_retry ") >= 3
     assert '"$LIMACTL" copy' not in text.split("copy_retry()", 1)[1].split("}", 1)[1]
 
+
+def test_setup_passes_host_locale_env_to_vm(tmp_path):
+    text = _read("bin/kelo-server-setup")
+    assert "host_locale_env()" in text
+    assert text.count("$(host_locale_env)") >= 2
+
+    # Run host_locale_env in bash with stub defaults and KELO_LOCALTIME symlink
+    zone_dir = tmp_path / "zoneinfo" / "Europe"
+    zone_dir.mkdir(parents=True)
+    (zone_dir / "Rome").write_text("")
+    localtime = tmp_path / "localtime"
+    localtime.symlink_to(zone_dir / "Rome")
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    defaults = bin_dir / "defaults"
+    defaults.write_text('#!/bin/sh\nprintf \'(\\n    "it-IT",\\n    "en-US"\\n)\\n\'\n')
+    defaults.chmod(0o755)
+
+    # Extract host_locale_env() and invoke it
+    fn_start = text.index("host_locale_env()")
+    fn_end = text.index("\n}\n", fn_start) + 3
+    out = subprocess.run(
+        ["bash", "-c", f"{text[fn_start:fn_end]}\nhost_locale_env"],
+        capture_output=True, text=True, check=False,
+        env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "KELO_LOCALTIME": str(localtime)},
+    )
+    assert out.returncode == 0, out.stderr
+    assert out.stdout == "KELO_HOST_TZ=Europe/Rome KELO_HOST_LANG=it-IT"
+
+
+
+def test_host_locale_env_survives_unknown_zone_and_language(tmp_path):
+    # set -euo pipefail: a missing defaults key or a non-symlink /etc/localtime must not abort the setup step
+    text = _read("bin/kelo-server-setup")
+    fn_start = text.index("host_locale_env()")
+    fn_end = text.index("\n}\n", fn_start) + 3
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    failing = bin_dir / "defaults"
+    failing.write_text("#!/bin/sh\nexit 1\n")
+    failing.chmod(0o755)
+    plain = tmp_path / "localtime"
+    plain.write_text("")
+    out = subprocess.run(
+        ["bash", "-c", f"set -euo pipefail\n{text[fn_start:fn_end]}\nhost_locale_env"],
+        capture_output=True, text=True, check=False,
+        env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "KELO_LOCALTIME": str(plain)},
+    )
+    assert out.returncode == 0, out.stderr
+    assert out.stdout == "KELO_HOST_TZ= KELO_HOST_LANG="
+
+
+def test_applelanguages_entry_with_a_modifier_is_read_the_same_by_shell_and_python(tmp_path):
+    from assistant import host_locale
+
+    plist = '(\n    "en-US@rg=krzzzz",\n    "ja-JP"\n)\n'
+    text = _read("bin/kelo-server-setup")
+    fn_start = text.index("host_locale_env()")
+    fn_end = text.index("\n}\n", fn_start) + 3
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (tmp_path / "plist.txt").write_text(plist)
+    defaults = bin_dir / "defaults"
+    defaults.write_text(f'#!/bin/sh\n[ "$3" = AppleLanguages ] && cat {tmp_path / "plist.txt"}\nexit 0\n')
+    defaults.chmod(0o755)
+    localtime = tmp_path / "localtime"
+    localtime.write_text("")
+    out = subprocess.run(
+        ["bash", "-c", f"{text[fn_start:fn_end]}\nhost_locale_env"],
+        capture_output=True, text=True, check=False,
+        env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "KELO_LOCALTIME": str(localtime)},
+    )
+    assert out.returncode == 0, out.stderr
+    shell_lang = out.stdout.rsplit("KELO_HOST_LANG=", 1)[1]
+    assert shell_lang == "en-US", out.stdout
+    assert host_locale.host_language({}, mac_languages=lambda: plist) == shell_lang

@@ -89,6 +89,8 @@
     <string name="chat_error_step_limit">चरणों की सीमा पूरी होने पर रुक गया।</string>
     <string name="chat_error_pick_model">अभी कोई AI मॉडल नहीं चुना गया है। संदेश बॉक्स के नीचे मॉडल बटन दबाकर एक चुनें, फिर दोबारा भेजें।</string>
     <string name="chat_error_network">कनेक्शन टूट गया (नेटवर्क त्रुटि)। हो सकता है स्क्रीन बंद हो गई हो या सिग्नल थोड़ी देर के लिए गया हो। कृपया फिर से भेजें।</string>
+    <string name="chat_error_maybe_sent">पक्का नहीं हो सका कि संदेश Kelo सर्वर तक पहुँचा है या नहीं। हो सकता है वह पहले से वहाँ हो, इसलिए उसे फिर से नहीं भेजा गया।</string>
+    <string name="chat_error_stored_no_reply">Kelo को आपका संदेश मिल गया है, पर जवाब शुरू नहीं हो सका। शुरू करने के लिए «फिर कोशिश करें» दबाएँ।</string>
     <string name="chat_approval_deny">मना करें</string>
     <string name="chat_approval_allow">अनुमति दें</string>
     <string name="chat_model_none">मॉडल चुनें</string>
@@ -228,6 +230,7 @@
     <string name="key_note_checked">Kelo पहले एक बार आज़माता है और काम करे तभी सेव करता है। वैल्यू एन्क्रिप्ट होकर रहती है और एजेंट से छिपी रहती है।</string>
     <string name="key_note_unchecked">यह सर्विस टेस्ट अनुरोधों का भी पैसा लेती है, इसलिए सही है या नहीं, यह पहली बार इस्तेमाल पर पता चलेगा। वैल्यू एन्क्रिप्ट होकर रहती है और एजेंट से छिपी रहती है।</string>
     <string name="key_file_failed">फ़ाइल पढ़ी नहीं जा सकी।</string>
+    <string name="key_file_too_large">फ़ाइल %1$d KB की है, जो कुंजी फ़ाइल के लिए बहुत बड़ी है।</string>
     <string name="browser_saved">साइन-इन कीचेन में सेव है · %1$s</string>
     <string name="browser_saved_default">सेव है</string>
     <string name="browser_ask">अपना साइन-इन Kelo के पास रखें (वैकल्पिक)</string>

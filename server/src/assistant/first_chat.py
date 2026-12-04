@@ -18,6 +18,7 @@ from typing import Any
 from . import home as homes
 from .prompt import valid_timezone
 from .proactive import HHMM
+from .tool_error import ToolError
 
 META_DONE, META_COUNT = "first_chat_done", "first_chat_owner_messages"
 AUTO_FINISH_MESSAGES = 30       # the owner's messages after which it is over whatever was asked
@@ -87,7 +88,7 @@ class FirstChat:
         return not homes.bare_template("user.md", text)
 
 
-def settings_tool(store: Any, proactive: Any, first: FirstChat) -> Any:
+def settings_tool(store: Any, proactive: Any, first: FirstChat, set_zone: Any = None) -> Any:
     """set_owner_settings: what the first conversation learns, saved like the app's own settings (the profile and the proactive settings)."""
     from .agent import Tool
 
@@ -100,14 +101,17 @@ def settings_tool(store: Any, proactive: Any, first: FirstChat) -> Any:
         if a.get("timezone"):
             tz = valid_timezone(str(a["timezone"]).strip())
             if tz is None:
-                return "Error: timezone must be an IANA name such as Asia/Seoul or Europe/Berlin."
-            store.set_profile(timezone=tz)
+                return ToolError("Error: timezone must be an IANA name such as Asia/Seoul or Europe/Berlin.")
+            if set_zone is not None:
+                set_zone(tz, notify=False)   # the same path as a chat message's zone: schedules with no zone of their own follow it (the owner said it here)
+            else:
+                store.set_profile(timezone=tz)
             saved.append(f"timezone {tz}")
         changes: dict[str, Any] = {}
         for key in ("wake_start", "wake_end"):
             if a.get(key):
                 if not HHMM.match(str(a[key]).strip()):
-                    return f"Error: {key} must be a time like 07:00."
+                    return ToolError(f"Error: {key} must be a time like 07:00.")
                 changes[key] = str(a[key]).strip()
         if isinstance(a.get("proactive"), bool):
             changes["enabled"] = a["proactive"]
@@ -115,7 +119,7 @@ def settings_tool(store: Any, proactive: Any, first: FirstChat) -> Any:
             try:
                 proactive.update(**changes)
             except ValueError as e:
-                return f"Error: {e}"
+                return ToolError(f"Error: {e}")
             saved += [f"{'proactive messages' if k == 'enabled' else k} {v}" for k, v in changes.items()]
         return ("Saved: " + ", ".join(saved) + ".") if saved else "Nothing to save: give at least one value."
 

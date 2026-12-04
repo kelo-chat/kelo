@@ -78,7 +78,7 @@ def keyring_ok(cred: dict, secret: str | None) -> bool:
     hosts = cred.get("hosts")
     if not isinstance(hosts, list) or not (1 <= len(hosts) <= 5) or not all(_valid_host(h) for h in hosts):
         return False
-    if not isinstance(secret, str) or not secret or "\n" in secret or "\r" in secret or len(secret) > 4096:
+    if not isinstance(secret, str) or not secret or "\n" in secret or "\r" in secret or len(secret) > 4096:   # OPEN: protection (no provider document, owner decision or measurement) the same bound as connections SecretIn.secret
         return False
     from .keyconnect import is_minted
     if is_minted(secret) or is_login(secret) or is_bundle(secret):

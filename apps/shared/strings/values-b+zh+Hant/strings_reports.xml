@@ -10,6 +10,9 @@
     <string name="report_reason_privacy">洩漏個人資訊</string>
     <string name="report_reason_other">其他</string>
     <string name="report_comment_hint">還有要補充的嗎？（選填）</string>
+    <string name="report_reply_cut">檢舉時只會傳送回覆的前 %1$d 個字元。</string>
+    <string name="report_asked_cut">檢舉時只會送出你的問題的前 %1$d 個字元。</string>
+    <string name="report_comment_cut">檢舉時只會送出留言的前 %1$d 個字元。</string>
     <string name="report_include_asked">一併傳送我前一則傳送的訊息</string>
     <string name="report_sent_title">會傳給 Kelo 開發者的內容</string>
     <string name="report_sent_reply">你要回報的回覆</string>

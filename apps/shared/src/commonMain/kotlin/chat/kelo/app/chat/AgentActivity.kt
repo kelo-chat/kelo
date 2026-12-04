@@ -31,6 +31,15 @@ data class AgentStatus(
     @SerialName("briefing_rev") val briefingRev: String? = null,
     /** Keyguard: the server holds no key until an owner phone unlocks it ("Kelo is locked"); false from an older server */
     val locked: Boolean = false,
+    /** The turns running now (a reply, a task); empty from an older server. A reply this app started and was killed meanwhile is found here. */
+    val running: List<RunningTurn> = emptyList(),
+)
+
+/** One turn the server runs now: its id, and its source ("chat" for a reply in the chat). */
+@Serializable
+data class RunningTurn(
+    @SerialName("turn_id") val turnId: String = "",
+    val source: String = "",
 )
 
 /**

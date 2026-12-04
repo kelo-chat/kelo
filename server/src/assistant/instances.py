@@ -168,6 +168,7 @@ class Instances:
             raise InstanceError(f"{domain!r} is not a domain name (example: example.com)")
         server_port = self._next_port(SERVER_PORT_BASE)
         env = self.env_path(name)
+        fresh = not env.exists()   # always true here (an existing copy is refused above); the rule stays the same as for the main copy
         env.parent.mkdir(parents=True, exist_ok=True)
         env.parent.chmod(0o700)
         write_env(env, {"ENV_FILE": f"instances/{name}/env", "SERVER_PORT": str(server_port),
@@ -179,6 +180,8 @@ class Instances:
         ensure_token(env)
         ensure_secret_key(env)
         ensure_keyring_token(env)   # the key container's shared secret (keyring_service.py)
+        from .host_locale import apply_locale_defaults
+        apply_locale_defaults(env, fresh=fresh)
         return self.load(name)
 
     def compose(self, inst: Instance, *args: str) -> list[str]:

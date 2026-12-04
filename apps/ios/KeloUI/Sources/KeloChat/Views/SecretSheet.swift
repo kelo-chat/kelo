@@ -168,12 +168,12 @@ private struct SecretSaveStep: View {
             FieldLabel(L(R.string.vault_login_site))
             KeloTextField(L(R.string.vault_login_site_placeholder), text: $site, keyboard: .url)
             FieldLabel(L(R.string.vault_username))
-            KeloTextField(L(R.string.vault_username), text: $user, keyboard: .email, maxLength: 200)
+            KeloTextField(L(R.string.vault_username), text: $user, keyboard: .email)
             FieldLabel(L(R.string.secret_label))
-            KeloTextField(L(R.string.vault_login_name_placeholder), text: $label, maxLength: 80)
+            KeloTextField(L(R.string.vault_login_name_placeholder), text: $label)
         case .serviceKey:
             FieldLabel(L(R.string.secret_label))
-            KeloTextField(L(R.string.secret_label), text: $label, maxLength: 80)
+            KeloTextField(L(R.string.secret_label), text: $label)
             FieldLabel(L(R.string.secret_host))
             KeloTextField(L(R.string.secret_host_hint), text: $host, keyboard: .url)
         default:
@@ -181,7 +181,7 @@ private struct SecretSaveStep: View {
         }
         FieldLabel(L(use == .login ? R.string.vault_password : R.string.secret_value))
         HStack(spacing: 4) {
-            KeloTextField(L(R.string.secret_value), text: $value, secure: !shown, keyboard: .ascii, maxLength: 4096)
+            KeloTextField(L(R.string.secret_value), text: $value, secure: !shown, keyboard: .ascii)
                 .accessibilityIdentifier("kelo.secret.value")
             Button { shown.toggle() } label: {
                 KeloIconView(.eye, size: 20, tint: shown ? c.accent : c.muted).frame(width: 44, height: 44)

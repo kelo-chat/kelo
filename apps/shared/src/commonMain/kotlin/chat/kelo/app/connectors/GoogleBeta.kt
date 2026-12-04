@@ -82,7 +82,7 @@ private fun BetaSheet(sending: Boolean, error: String, onClose: () -> Unit, onSe
             Text(string(Res.string.beta_request), style = MaterialTheme.typography.titleMedium, color = c.ink)
             MutedText(string(Res.string.beta_sheet_note), small = true)
             KeloTextField(
-                email, { email = it; onEdit() }, string(Res.string.beta_email_hint), maxLength = 254,
+                email, { email = it; onEdit() }, string(Res.string.beta_email_hint),
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Email, imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(onSend = { send() }),
             )

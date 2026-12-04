@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The trip card under a message (server trip_card.py; TripCardView, TripCardRules): one word, line or plural per key. -->
+<resources>
+    <plurals name="trip_card_next_day">
+        <item quantity="other">+%1$d วัน</item>
+    </plurals>
+    <string name="trip_card_duration">%1$d ชม. %2$d นาที</string>
+    <string name="trip_card_reference">การจอง %1$s</string>
+    <string name="trip_card_zone_unknown">ไม่ทราบเขตเวลา</string>
+    <string name="trip_card_status_scheduled">ตามกำหนดการ</string>
+    <string name="trip_card_status_delayed">ล่าช้า</string>
+    <string name="trip_card_status_departed">ออกเดินทางแล้ว</string>
+    <string name="trip_card_status_landed">ลงจอดแล้ว</string>
+    <string name="trip_card_status_cancelled">ยกเลิก</string>
+    <string name="trip_card_status_diverted">เปลี่ยนเส้นทาง</string>
+    <string name="trip_card_gate">ประตู %1$s</string>
+    <string name="trip_card_terminal">อาคาร %1$s</string>
+    <string name="trip_card_expected">คาดว่า %1$s</string>
+    <string name="trip_card_departed_at">ออกเดินทาง %1$s</string>
+    <string name="trip_card_checked_page">หน้าสถานะ %1$s ตรวจเมื่อ %2$s</string>
+    <string name="trip_card_checked">ตรวจสถานะเมื่อ %1$s</string>
+    <string name="trip_card_from_mail">จากอีเมลของ %1$s, %2$s</string>
+    <string name="trip_card_unconfirmed">มีอีเมลระบุข้อมูลอื่นเกี่ยวกับการเดินทางนี้ ยังไม่ได้รับการยืนยัน</string>
+    <string name="trip_card_kind_flight">เที่ยวบิน</string>
+    <string name="trip_card_kind_trip">การเดินทาง</string>
+    <string name="trip_card_kind_stay">ที่พัก</string>
+    <string name="trip_card_kind_train">รถไฟ</string>
+    <string name="trip_card_kind_parcel">พัสดุ</string>
+    <string name="trip_card_kind_other">การจอง</string>
+</resources>

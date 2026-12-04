@@ -138,7 +138,7 @@ fun RenameDialog(profile: Profile, onProfile: (Profile) -> Unit, onClose: () -> 
         title = { Text(string(Res.string.agent_rename_title), color = c.ink) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                KeloTextField(name, { name = it }, string(Res.string.agent_rename_placeholder), maxLength = 60)
+                KeloTextField(name, { name = it }, string(Res.string.agent_rename_placeholder))
                 error?.let { Text(it, color = c.danger, style = MaterialTheme.typography.bodySmall) }
             }
         },

@@ -39,11 +39,9 @@ log = logging.getLogger("uvicorn.error")
 
 # budgets (named, never inline magic numbers)
 READ_SECONDS = 20.0            # one read
-READ_PARALLEL = 4              # reads at once
+READ_PARALLEL = 4              # OPEN p-caps-memory-reads: concurrency of reads (no source; nothing is lost by it)
 SOURCES_SECONDS = 90.0         # all reads of one pass; what is not done by then is a timeout
 SOURCES_CHARS = 24_000         # the sum of all declared sections; the rest (in sid order) is left out
-MAX_IDS = 500                  # ids kept per snapshot (changes mode)
-ROW_VALUE_CHARS = 200          # one value in a row
 MODES = ("state", "changes")
 SNAPSHOT = "situation:source:{sid}"
 KINDS_DIR = "situation_kinds"   # content/prompts/<KINDS_DIR>/<kind>.md: one guidance file per kind of data; the file names are the kinds
@@ -252,13 +250,13 @@ def _value(v: Any) -> str:
     if isinstance(v, bool):
         return "yes" if v else "no"
     if isinstance(v, (int, float, str)):
-        return _clip(v, ROW_VALUE_CHARS)
-    return _clip(json.dumps(v, ensure_ascii=False, sort_keys=True, separators=(",", ":")), ROW_VALUE_CHARS)
+        return " ".join(str(v).split())
+    return json.dumps(v, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 def _row_text(read: SituationRead, row: Any) -> str:
     if not read.fields:
-        return _clip(json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":")), ROW_VALUE_CHARS * 4)
+        return json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     parts = []
     for label, path in read.fields.items():
         v = _value(_dig(row, path)) if isinstance(row, (Mapping, list)) else ""
@@ -304,7 +302,7 @@ def project(read: SituationRead, result_text: str) -> Projected:
         kept = [ln.strip() for ln in data.splitlines() if ln.strip()]
         if read.lines:
             kept = [ln for ln in kept if re.search(read.lines, ln)]
-        keyed = [(hashlib.sha256(ln.encode()).hexdigest()[:16], _clip(ln, ROW_VALUE_CHARS * 4)) for ln in kept]
+        keyed = [(hashlib.sha256(ln.encode()).hexdigest()[:16], " ".join(ln.split())) for ln in kept]
     rows: list[str] = []
     ids: list[str] = []
     used = 0
@@ -482,7 +480,7 @@ class SourceReader:
                 section = SourceSection(d.sid, self._title(d), [r for r, _i in fresh], list(got.ids), got.fingerprint,
                                         f"{got.more} more not shown" if got.more else "", read.wakes, d.kind, outcome, call,
                                         since=now, kind=d.kind, content=read.content)
-            self._pending[d.sid] = {"fp": got.fingerprint, "ids": list(got.ids)[:MAX_IDS], "since": section.since or now, "read_at": now}
+            self._pending[d.sid] = {"fp": got.fingerprint, "ids": list(got.ids), "since": section.since or now, "read_at": now}
             return section
         same = bool(saved.get("fp")) and saved.get("fp") == got.fingerprint
         since = float(saved.get("since") or now) if same else now

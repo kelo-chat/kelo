@@ -5,13 +5,13 @@
 # What is inside: Python's standard library and ten files of this project (no third-party Python packages), the Docker CLI with the
 # Compose and Buildx plugins (to pull, tag, build the Claude/agy sidecars and restart, exactly as `assistant update` does from a terminal), cosign (to check the signatures of
 # release images), and compose.yml (the setup file of the release it came with). Multi-arch: linux/amd64, linux/arm64.
-ARG DOCKER_CLI=docker:27.5.1-cli
-ARG COSIGN=ghcr.io/sigstore/cosign/cosign:v2.4.1
+ARG DOCKER_CLI=docker:27.5.1-cli@sha256:851f91d241214e7c6db86513b270d58776379aacc5eb9c4a87e5b47115e3065c
+ARG COSIGN=ghcr.io/sigstore/cosign/cosign:v2.4.1@sha256:b03690aa52bfe94054187142fba24dc54137650682810633901767d8a3e15b31
 
 FROM ${DOCKER_CLI} AS dockercli
 FROM ${COSIGN} AS cosign
 
-FROM python:3.12-slim-bookworm
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 # lets updates delete only Kelo's own unused images (updates.prune_untagged)
 LABEL chat.kelo.image="1"
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/kelo HOME=/tmp DOCKER_CONFIG=/tmp/.docker

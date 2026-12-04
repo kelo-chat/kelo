@@ -60,6 +60,9 @@ RULES: tuple[Rule, ...] = (
          "DELETE FROM follow_readings WHERE check_id NOT IN (SELECT id FROM follow_checks)"),
     Rule("follow usage months", "follow_usage", "DELETE FROM follow_usage WHERE month < :cut_month", days=FOLLOW_USAGE_MONTHS * 30.5),
     Rule("follow removed items", "follow_removed", "DELETE FROM follow_removed WHERE starts_at < :cut", days=FOLLOW_REMOVED_DAYS),
+    # calendar marks (calendar_marks.py): the event ids and versions Kelo wrote; a mark matters only while its event can still be a plan
+    Rule("calendar marks of past events", "calendar_marks", "DELETE FROM calendar_marks WHERE MAX(written_at, ends_at) < :cut",
+         days=FOLLOW_REMOVED_DAYS),
     # memory pipeline: the run log only (memory_claims are the owner's memory and stay)
     Rule("memory pass log", "memory_runs",
          "DELETE FROM memory_runs WHERE run_id NOT IN (SELECT run_id FROM memory_runs ORDER BY started_at DESC LIMIT :keep)",
@@ -81,6 +84,8 @@ RULES: tuple[Rule, ...] = (
          "DELETE FROM message_replies WHERE message_id NOT IN (SELECT id FROM messages)"),
     Rule("comparison cards of removed messages", "message_comparisons",
          "DELETE FROM message_comparisons WHERE message_id NOT IN (SELECT id FROM messages)"),
+    Rule("trip cards of removed messages", "message_trips",
+         "DELETE FROM message_trips WHERE message_id NOT IN (SELECT id FROM messages)"),
     Rule("resume offers of removed tasks", "resume_offers", "DELETE FROM resume_offers WHERE task_id NOT IN (SELECT id FROM tasks)"),
 )
 

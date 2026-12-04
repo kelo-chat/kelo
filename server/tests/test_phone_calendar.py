@@ -118,11 +118,11 @@ async def test_a_search_with_several_words_finds_any_of_them_and_an_empty_search
     assert "account me@example.test (Google)" in out
 
 
-def test_clean_event_keeps_the_new_fields_clipped_and_old_snapshots_still_read():
+def test_clean_event_keeps_the_new_fields_whole_and_old_snapshots_still_read():
     from assistant.phone_calendar import clean_event
     e = clean_event({"title": "t", "start": ts("2026-11-09T15:00"), "end": ts("2026-11-09T16:00"), "notes": " n " * 400,
                      "account": "a" * 200, "account_type": "com.google"})
-    assert len(e["notes"]) == 500 and len(e["account"]) == 120 and e["account_type"] == "com.google"
+    assert len(e["notes"]) == 1198 and len(e["account"]) == 200 and e["account_type"] == "com.google"
     old = clean_event({"title": "t", "start": ts("2026-11-09T15:00")})
     assert not {"notes", "account", "account_type"} & set(old)
 

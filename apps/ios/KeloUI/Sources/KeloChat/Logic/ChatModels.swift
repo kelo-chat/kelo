@@ -17,6 +17,8 @@ public struct ChatMessage: Codable, Equatable, Sendable {
     public var briefing: BriefingCard?
     /// A comparison card under an agent message (server comparison.py).
     public var comparison: ComparisonCard?
+    /// The trip card under an agent message (server trip_card.py): the stored bookings it tells, built by the server.
+    public var trip: TripCard?
     /// Screenshots Kelo showed with an agent reply (server chat_images.py); none on older servers.
     public var images: [ChatImage]
     /// The files the user sent with a message (server chat_attachments.py); none on older servers.
@@ -27,13 +29,15 @@ public struct ChatMessage: Codable, Equatable, Sendable {
     public var via: String
     /// The in-app call this message belongs to (server "call"); "" on other messages and from older servers.
     public var callId: String
+    /// The app's id for the send of the owner's own message (`client_message_id`); nil when none (older servers, other messages).
+    public var clientMessageId: String?
 
     public init(id: Int64, role: String = "", content: String = "", createdAt: Double = 0, replies: ReplySet? = nil, reaction: String = "",
                 briefing: BriefingCard? = nil, comparison: ComparisonCard? = nil, images: [ChatImage] = [], attachments: [MessageFile] = [], autoText: Bool = false,
-                via: String = "", callId: String = "") {
+                via: String = "", callId: String = "", clientMessageId: String? = nil, trip: TripCard? = nil) {
         self.id = id; self.role = role; self.content = content; self.createdAt = createdAt; self.replies = replies; self.reaction = reaction
         self.briefing = briefing; self.comparison = comparison; self.images = images; self.attachments = attachments; self.autoText = autoText
-        self.via = via; self.callId = callId
+        self.via = via; self.callId = callId; self.clientMessageId = clientMessageId; self.trip = trip
     }
 
     public init(from decoder: Decoder) throws {
@@ -46,11 +50,14 @@ public struct ChatMessage: Codable, Equatable, Sendable {
         reaction = j.str("reaction")
         briefing = j.decode("briefing", as: BriefingCard.self)
         comparison = j.decode("comparison", as: ComparisonCard.self)
+        trip = j.decode("trip", as: TripCard.self)
         images = j.list("images", of: ChatImage.self)
         attachments = MessageFile.parseList(j["attachments"])
         autoText = j.bool("auto_text")
         via = j.str("via")
         callId = j.str("call")
+        let cid = j.str("client_message_id")
+        clientMessageId = cid.isEmpty ? nil : cid
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -63,11 +70,13 @@ public struct ChatMessage: Codable, Equatable, Sendable {
         if !reaction.isEmpty { try c.encode(reaction, forKey: AnyKey("reaction")) }
         try c.encodeIfPresent(briefing, forKey: AnyKey("briefing"))
         try c.encodeIfPresent(comparison, forKey: AnyKey("comparison"))
+        try c.encodeIfPresent(trip, forKey: AnyKey("trip"))
         if !images.isEmpty { try c.encode(images, forKey: AnyKey("images")) }
         if !attachments.isEmpty { try c.encode(attachments, forKey: AnyKey("attachments")) }
         if autoText { try c.encode(true, forKey: AnyKey("auto_text")) }
         if !via.isEmpty { try c.encode(via, forKey: AnyKey("via")) }
         if !callId.isEmpty { try c.encode(callId, forKey: AnyKey("call")) }
+        try c.encodeIfPresent(clientMessageId, forKey: AnyKey("client_message_id"))
     }
 
     /// The server sends the list bare; anything without an id is left out.
@@ -256,6 +265,148 @@ public struct ChatVaultInfo: Decodable, Equatable, Sendable {
     }
 
     public func find(_ name: String) -> ChatVaultItem? { (items + pending).first { $0.name == name } }
+}
+
+/// A trip card under an agent message (server trip_card.py): one leg per stored booking and the one note line. No buttons.
+public struct TripCard: Codable, Equatable, Sendable {
+    public var legs: [TripLeg]
+    public var note: String
+
+    public init(legs: [TripLeg] = [], note: String = "") { self.legs = legs; self.note = note }
+
+    public init(from decoder: Decoder) throws {
+        let j = try Lenient(decoder)
+        legs = j.list("legs", of: TripLeg.self)
+        note = j.str("note")
+    }
+}
+
+/// One leg. `name` is the booking's own name (the heading); `label` is the code-built label, shown only when `name` is empty.
+/// Times are local as written; a zone is "" when unknown. `status` is nil when no flight reading is kept.
+public struct TripLeg: Codable, Equatable, Sendable {
+    public var name: String
+    public var label: String
+    public var kind: String
+    public var flight: String
+    public var from: String
+    public var to: String
+    public var fromCode: String
+    public var toCode: String
+    public var departLocal: String
+    public var departZone: String
+    public var departZoneLabel: String
+    public var arriveLocal: String
+    public var arriveZone: String
+    public var arriveZoneLabel: String
+    public var dateOnly: Bool
+    public var dayShift: Int
+    public var durationMin: Int?
+    public var reference: String
+    public var cancelled: Bool
+    /// A later mail says something different about this booking; not confirmed (the card says so in one line).
+    public var unconfirmed: Bool
+    public var status: TripStatus?
+    public var fromMail: TripMail?
+
+    enum CodingKeys: String, CodingKey {
+        case name, label, kind, flight, from, to, reference, cancelled, unconfirmed, status
+        case fromCode = "from_code", toCode = "to_code", departLocal = "depart_local", departZone = "depart_zone"
+        case departZoneLabel = "depart_zone_label", arriveLocal = "arrive_local", arriveZone = "arrive_zone"
+        case arriveZoneLabel = "arrive_zone_label", dateOnly = "date_only", dayShift = "day_shift", durationMin = "duration_min"
+        case fromMail = "from_mail"
+    }
+
+    public init(name: String = "", label: String = "", kind: String = "", flight: String = "", from: String = "", to: String = "",
+                fromCode: String = "", toCode: String = "", departLocal: String = "", departZone: String = "", departZoneLabel: String = "",
+                arriveLocal: String = "", arriveZone: String = "", arriveZoneLabel: String = "", dateOnly: Bool = false, dayShift: Int = 0,
+                durationMin: Int? = nil, reference: String = "", cancelled: Bool = false, unconfirmed: Bool = false,
+                status: TripStatus? = nil, fromMail: TripMail? = nil) {
+        self.name = name; self.label = label; self.kind = kind; self.flight = flight; self.from = from; self.to = to
+        self.fromCode = fromCode; self.toCode = toCode; self.departLocal = departLocal; self.departZone = departZone
+        self.departZoneLabel = departZoneLabel; self.arriveLocal = arriveLocal; self.arriveZone = arriveZone
+        self.arriveZoneLabel = arriveZoneLabel; self.dateOnly = dateOnly; self.dayShift = dayShift; self.durationMin = durationMin
+        self.reference = reference; self.cancelled = cancelled; self.unconfirmed = unconfirmed; self.status = status; self.fromMail = fromMail
+    }
+
+    public init(from decoder: Decoder) throws {
+        let j = try Lenient(decoder)
+        name = j.str("name")
+        label = j.str("label")
+        kind = j.str("kind")
+        flight = j.str("flight")
+        from = j.str("from")
+        to = j.str("to")
+        fromCode = j.str("from_code")
+        toCode = j.str("to_code")
+        departLocal = j.str("depart_local")
+        departZone = j.str("depart_zone")
+        departZoneLabel = j.str("depart_zone_label")
+        arriveLocal = j.str("arrive_local")
+        arriveZone = j.str("arrive_zone")
+        arriveZoneLabel = j.str("arrive_zone_label")
+        dateOnly = j.bool("date_only")
+        dayShift = j.int("day_shift")
+        durationMin = j.optInt("duration_min")
+        reference = j.str("reference")
+        cancelled = j.bool("cancelled")
+        unconfirmed = j.bool("unconfirmed")
+        status = j.decode("status", as: TripStatus.self)
+        fromMail = j.decode("from_mail", as: TripMail.self)
+    }
+}
+
+/// A flight's status from its last good reading. `code`: scheduled|delayed|departed|landed|cancelled|diverted, "" none.
+public struct TripStatus: Codable, Equatable, Sendable {
+    public var code: String
+    public var gate: String
+    public var terminal: String
+    /// "YYYY-MM-DD HH:MM" in the departure zone, or "".
+    public var time: String
+    /// "actual" (left at) | "expected" | "".
+    public var timeKind: String
+    /// The status page's host, or "" when the reading came from another source.
+    public var host: String
+    /// Epoch seconds of the reading.
+    public var checkedAt: Double
+
+    enum CodingKeys: String, CodingKey {
+        case code, gate, terminal, time, host
+        case timeKind = "time_kind", checkedAt = "checked_at"
+    }
+
+    public init(code: String = "", gate: String = "", terminal: String = "", time: String = "", timeKind: String = "", host: String = "", checkedAt: Double = 0) {
+        self.code = code; self.gate = gate; self.terminal = terminal; self.time = time; self.timeKind = timeKind; self.host = host; self.checkedAt = checkedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let j = try Lenient(decoder)
+        code = j.str("code")
+        gate = j.str("gate")
+        terminal = j.str("terminal")
+        time = j.str("time")
+        timeKind = j.str("time_kind")
+        host = j.str("host")
+        checkedAt = j.double("checked_at")
+    }
+}
+
+/// The mail a booking came from: its sender as written and the mail's date (epoch seconds).
+public struct TripMail: Codable, Equatable, Sendable {
+    public var sender: String
+    public var mailAt: Double
+
+    enum CodingKeys: String, CodingKey {
+        case sender
+        case mailAt = "mail_at"
+    }
+
+    public init(sender: String = "", mailAt: Double = 0) { self.sender = sender; self.mailAt = mailAt }
+
+    public init(from decoder: Decoder) throws {
+        let j = try Lenient(decoder)
+        sender = j.str("sender")
+        mailAt = j.double("mail_at")
+    }
 }
 
 /// A comparison card under an agent message (server comparison.py); `open`: the owner has not written since (the buttons show).

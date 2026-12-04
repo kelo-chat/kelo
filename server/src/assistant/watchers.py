@@ -78,7 +78,7 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from .agent import Ours, Tool
+from .agent import Ours, OursError, Tool
 from .agent.fence import data, fence
 from .browser_identity import user_agent as chrome_user_agent
 from .i18n import N_, t
@@ -86,6 +86,7 @@ from .netguard import VPN_DOWN, NetGuardError, resolve_public, valid_host
 from .signin_state import sign_in_address
 from .tools.browser import site_tab_key
 from .tools.challenge import detect
+from .tool_error import ToolError
 
 log = logging.getLogger("uvicorn.error")
 
@@ -94,7 +95,7 @@ KINDS = ("page", "script")
 MIN_EVERY_MINUTES, DEFAULT_EVERY_MINUTES, MAX_EVERY_MINUTES = 5, 60, 7 * 24 * 60
 ARMED_MIN_MINUTES = 2          # a watcher that is ready to buy (buy_ready.py) may look this often
 MAX_WATCHERS = 30
-MAX_ERRORS = 5                 # failed checks in a row before a watcher turns itself off
+MAX_ERRORS = 5                 # source: owner 2026-11-29 Q-C11 (kept; failed checks in a row before a watcher turns itself off, told)
 DRY_RUN_FRESH = 24 * 3600.0    # a dry run older than this does not count for turning a watcher on
 MAX_PAGE = 2_000_000           # bytes read from a page
 MAX_TEXT = 300_000             # characters of page text a condition looks at
@@ -156,6 +157,7 @@ class Page:
     body: str
     headers: dict[str, str] = field(default_factory=dict)   # the response headers a bot check shows itself in (lower-case names)
     challenge: Any = None                                    # page level: the bot check the browser's own reading found (tools/challenge.py)
+    truncated: bool = False                                  # the read stopped at max_body bytes: the page may be longer
 
 
 def _charset(content_type: str, head: bytes) -> str:
@@ -240,7 +242,8 @@ async def public_get(url: str, *, resolver: Callable[..., list] | None = None, t
                     raw = b"".join(chunks)[:max_body]
                     seen = {k.lower(): v[:200] for k, v in r.headers.items()
                             if k.lower() in ("server", "cf-mitigated", "x-amzn-waf-action") or k.lower().startswith(("x-px", "x-datadome", "x-dd-"))}
-                    return Page(url, r.status_code, ctype, raw.decode(_charset(ctype, raw), "replace"), seen)
+                    return Page(url, r.status_code, ctype, raw.decode(_charset(ctype, raw), "replace"), seen,
+                                truncated=size >= max_body)
             except httpx.TimeoutException:
                 raise NetGuardError("the page did not answer in time") from None
             except down:
@@ -1232,7 +1235,7 @@ def watch_tools(watchers: Watchers) -> list[Tool]:
         try:
             w = watchers.create("agent", **{k: args.get(k) for k in fields})
         except WatchError as e:
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
         wid_ = w["id"]
         again = wid_ in known
         head = f"Watcher #{wid_} '{w['name']}' ({w['description']})"
@@ -1271,9 +1274,9 @@ def watch_tools(watchers: Watchers) -> list[Tool]:
         try:
             w = watchers.update(wid(args), **{k: args.get(k) for k in fields if k in args})
         except WatchError as e:
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
         if w is None:
-            return "error: no such watcher"
+            return ToolError("error: no such watcher")
         return "Updated:\n" + line(w) + ("" if w["enabled"] else "\nIt is off: call watch_enable (it checks once first).")
 
     async def remove(args: dict[str, Any]) -> str:
@@ -1282,7 +1285,7 @@ def watch_tools(watchers: Watchers) -> list[Tool]:
     async def dry_run(args: dict[str, Any]) -> str:
         res = await watchers.dry_run(wid(args))
         if res is None:
-            return Ours("error: no such watcher")
+            return OursError("error: no such watcher")
         if not res["ok"]:
             return f"Dry run failed: {data(str(res['detail']) + ' (' + str(res['error']) + ')')}. Fix the watcher (watch_update) and try again."
         now = "the condition is TRUE right now" if res["satisfied"] else "the condition is not true right now"
@@ -1329,15 +1332,15 @@ def watch_tools(watchers: Watchers) -> list[Tool]:
             if on and not (watchers.get(wid(args)) or {}).get("can_enable") and is_get(args):
                 dry = await watchers.dry_run(wid(args))   # a GET watcher: its check is run here (never a POST's)
                 if dry is None:
-                    return "error: no such watcher"
+                    return ToolError("error: no such watcher")
                 if not dry["ok"]:
                     return (f"Not turned on: the check failed ({data(str(dry['error'] or dry['detail']))}). Fix the watcher with "
                             "watch_update, then call watch_enable again.")
             w = watchers.enable(wid(args), on)
         except WatchError as e:
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
         if w is None:
-            return "error: no such watcher"
+            return ToolError("error: no such watcher")
         return ("Turned on: " if on else "Turned off: ") + line(w)
 
     props = {"name": {"type": "string", "description": "short name the user will recognise"},

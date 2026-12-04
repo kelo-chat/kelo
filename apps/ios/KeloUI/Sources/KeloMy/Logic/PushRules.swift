@@ -68,12 +68,14 @@ public enum PushRules {
     /// The kind of a push that says waiting items stopped waiting (the server's push.py SETTLED): nothing is shown, notifications go.
     public static let settledType = "settled"
 
-    /// The item ids of a settled push: comma-separated, each a plain id word, at most 10 (the same rules as Android PushData.settledIds).
+    public static let maxSettledIds = 10   // OPEN: no source yet
+
+    /// The item ids of a settled push: comma-separated, each a plain id word, at most `maxSettledIds`.
     public static func settledIds(_ raw: String?) -> [String] {
         var seen = Set<String>()
         let ids = (raw ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { $0.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil && seen.insert($0).inserted }
-        return Array(ids.prefix(10))
+        return Array(ids.prefix(maxSettledIds))
     }
 
     /// Where a tapped push opens: the same place the local notification of that kind opens (NotifyRules.target); a follow-up's

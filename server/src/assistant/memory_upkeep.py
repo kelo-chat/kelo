@@ -44,7 +44,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from .compaction import TIME_TAG
-from .home import Home, HomeError, front_matter
+from .home import INJECT_CAPS, Home, front_matter
 from .model_limits import limit_of
 from .providers import ChatRequest
 from .owner_messages import OWNER, OwnerMessages
@@ -52,16 +52,11 @@ from .reflection import IDLE_BEFORE_RUN, IDLE_POLL, IDLE_WAIT_MAX
 
 log = logging.getLogger(__name__)
 
-MEMORY_BUDGET = 20_000                      # bytes of MEMORY.md, as the reference (ASSISTANT_MEMORY_BUDGET)
-CAPS = {"user.md": 1_500, "AGENTS.md": 1_500}
-PERSON_CAP = 2_000
-ITEM_MAX = 220                              # one MEMORY.md line, at most, once the budget has to be met
-DONE_ITEM_MAX = 160
+MEMORY_BUDGET = 20_000                      # source: owner 2026-11-22 memory budget range 800-20000
 LOOKBACK_SECONDS = 24 * 3600
-MAX_LOOKBACK_SECONDS = 3 * 24 * 3600
-RELATED_CLAIMS = 8                          # active claims shown next to the new ones in a reconcile request
+MAX_LOOKBACK_SECONDS = 3 * 24 * 3600        # OPEN p-caps-memory-reads: kept until this pass reads in room parts (no room split yet)
+RELATED_CLAIMS = 8                          # OPEN p-caps-memory-reads: kept until the reconcile request is split by room
 KEEP_PASSES = 10
-CHANGED_LINES = 60                          # changed lines kept per file and side for the app
 PASS_EVERY = 3600                           # seconds: the reference's memory upkeep runs hourly when there is new signal
 LIMIT_RETRY_MIN = 600.0                     # a pass the usage limit held back tries again no sooner than this (seconds)
 MODEL_TIMEOUT = 600.0                       # seconds the model may take; a pass cut off here changes nothing
@@ -208,26 +203,28 @@ def _shorten(item: str, limit: int) -> str:
     return cut.rstrip(" ,;·") + "…"
 
 
-def fit_budget(text: str, cap: int) -> str:
-    """MEMORY.md at most `cap` characters, the least useful going first: long finished items are shortened, then finished items
-    go (oldest first), then long ongoing and long About-the-user items are shortened, then ongoing items go (oldest first), and
-    only then About-the-user items from the end."""
+def fit_budget_told(text: str, cap: int) -> tuple[str, int]:
+    """MEMORY.md at most `cap` characters, the least useful going first: finished items go (oldest first), then ongoing items go
+    (oldest first), and only then About-the-user items from the end. Lines are never shortened. Returns (text, items dropped), so
+    the caller can tell the owner what was left out."""
     sec = parse_sections(text)
     size = lambda: len(render_sections(sec))  # noqa: E731
     if size() <= cap:
-        return render_sections(sec)
+        return render_sections(sec), 0
+    before = sum(len(v) for v in sec.values())
     done, ongoing, about = sec["Decided & done"], sec["Ongoing"], sec["About the user"]
-    done[:] = [_shorten(i, DONE_ITEM_MAX) for i in done]
     while done and size() > cap:
         _pop_oldest(done)
-    for items in (ongoing, about):
-        if size() > cap:
-            items[:] = [_shorten(i, ITEM_MAX) for i in items]
     while ongoing and size() > cap:
         _pop_oldest(ongoing)
     while about and size() > cap:
         about.pop()
-    return render_sections(sec)
+    return render_sections(sec), before - sum(len(v) for v in sec.values())
+
+
+def fit_budget(text: str, cap: int) -> str:
+    """fit_budget_told without the count."""
+    return fit_budget_told(text, cap)[0]
 
 
 _DATE_TAG = re.compile(r"\[(\d{4}-\d{2}-\d{2})[^\]]*\]\s*$")
@@ -295,8 +292,7 @@ def line_changes(before: str, after: str) -> dict[str, Any]:
         if best is not None and difflib.SequenceMatcher(None, _norm(r), _norm(best)).ratio() >= 0.5:
             left.remove(best)
             paired += 1
-    clip = lambda xs: [x[:300] for x in xs[:CHANGED_LINES]]  # noqa: E731
-    return {"added": clip(added), "removed": clip(removed), "new": len(left), "tidied": len(removed)}
+    return {"added": added, "removed": removed, "new": len(left), "tidied": len(removed)}
 
 
 def _overlap(a: str, b: str) -> float:
@@ -429,12 +425,29 @@ class MemoryUpkeep:
     def _inbox_lines(self) -> list[str]:
         return self.inbox.lines() if self.inbox is not None else []
 
-    def _cap_of(self, rel: str) -> int:
+    def _cap_of(self, rel: str) -> int | None:
         if rel == "MEMORY.md":
             return self.budget
-        if rel in CAPS:
-            return CAPS[rel]
-        return PERSON_CAP
+        if rel in INJECT_CAPS:
+            return INJECT_CAPS[rel]
+        return None
+
+    @staticmethod
+    def _budget_notice(bytes_map: dict[str, list[int]], caps_map: dict[str, int | None], texts: dict[str, str] | None = None) -> str:
+        """The over-budget line of the pass record. The rewrite is kept as it is (nothing is cut); for MEMORY.md the line also says how
+        many items fit_budget_told would take out to fit the budget, so the owner can decide."""
+        over, would = [], []
+        for rel, vals in sorted(bytes_map.items()):
+            if caps_map.get(rel) is None or len(vals) < 2 or vals[1] <= int(caps_map[rel]):
+                continue
+            over.append(f"{rel} ({vals[1]} > {caps_map[rel]})")
+            if rel == "MEMORY.md" and texts and texts.get(rel):
+                n = fit_budget_told(texts[rel], int(caps_map[rel]))[1]
+                if n:
+                    would.append(f"{n} item(s) would go to fit it; all kept, the owner decides")
+        if not over:
+            return ""
+        return f"Over budget after rewrite: {', '.join(over)}." + (f" {'; '.join(would)}." if would else "")
 
     def _resolver(self) -> Callable[[str], bool]:
         """Step 8's handle check (memory-owner-only): claim:<id> must be active; m<id> must be one of the owner's own messages (not the
@@ -556,10 +569,7 @@ class MemoryUpkeep:
 
     def _log_append(self, window: Any) -> Callable[[str], None]:
         def append(block: str) -> None:
-            try:
-                old = self.home.read(window.log_path)
-            except HomeError:
-                old = ""
+            old = self.home.read_for_update(window.log_path)   # the whole log: a cut read would be saved as the log
             self.home.write(window.log_path, (old.rstrip() + "\n\n" if old.strip() else "") + block.rstrip("\n") + "\n", by="system")
         return append
 
@@ -710,8 +720,13 @@ class MemoryUpkeep:
             tidied += ch["tidied"]
         if applied_files:
             self._file_inbox_backup(pass_id, filed)
-            extra = dict(added=added, tidied=tidied, files=sorted(applied_files), changes=changes, id=pass_id, filed=len(filed))
+            caps_map = {rel: self._cap_of(rel) for rel in applied_files}
+            budget_note = self._budget_notice(stats["bytes"], caps_map, {rel: a for rel, (_b, a) in applied_files.items()})
+            extra = dict(added=added, tidied=tidied, files=sorted(applied_files), changes=changes, id=pass_id, filed=len(filed),
+                         **({"over_budget": budget_note} if budget_note else {}))
             self._prune_backups()
+        else:
+            budget_note = ""
         if failure is not None:
             if (lim := limit_of(failure)) is not None:
                 retry = max(float(lim.until or 0), self.clock() + LIMIT_RETRY_MIN)
@@ -731,8 +746,10 @@ class MemoryUpkeep:
                 self.recall.refresh()
             except Exception:  # noqa: BLE001
                 log.warning("memory pass: the recall index could not be refreshed", exc_info=True)
-        return finish("done", "", (f"{added} added, {tidied} tidied in {', '.join(sorted(applied_files))}" if applied_files
-                                   else "nothing to change"), **extra)
+        msg = (f"{added} added, {tidied} tidied in {', '.join(sorted(applied_files))}" if applied_files else "nothing to change")
+        if budget_note:
+            msg = f"{msg} ({budget_note})"
+        return finish("done", "", msg, **extra)
 
     def _mid(self, handle: str) -> int:
         m = re.fullmatch(r"m(\d+)", str(handle or ""))

@@ -78,6 +78,7 @@ import chat.kelo.app.ui.components.KeloTextField
 import chat.kelo.app.ui.components.LinkButton
 import chat.kelo.app.ui.components.MutedText
 import chat.kelo.app.ui.components.PrimaryButton
+import chat.kelo.app.core.ListPaging
 import chat.kelo.app.ui.components.SecondaryButton
 import chat.kelo.app.ui.components.SkeletonRows
 import chat.kelo.app.ui.icons.KeloIcons
@@ -150,9 +151,9 @@ fun ScheduleEditPage(vm: AgentViewModel, id: Long?, onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             FieldLabel(string(Res.string.agent_schedule_name))
-            KeloTextField(name, { name = it }, string(Res.string.agent_schedule_name_hint), maxLength = 60)
+            KeloTextField(name, { name = it }, string(Res.string.agent_schedule_name_hint))
             FieldLabel(string(Res.string.agent_schedule_prompt))
-            KeloTextField(prompt, { prompt = it }, string(Res.string.agent_schedule_prompt_hint), singleLine = false, maxLength = 2000,
+            KeloTextField(prompt, { prompt = it }, string(Res.string.agent_schedule_prompt_hint), singleLine = false,
                 modifier = Modifier.heightIn(min = 112.dp))
             if (!simple && s != null) {
                 // made by the agent in a way the form has no words for: say it in a sentence, offer to replace it
@@ -334,7 +335,8 @@ private fun GrantsBlock(vm: AgentViewModel, id: Long) {
 private fun RunHistory(vm: AgentViewModel, id: Long) {
     val c = Kelo.colors
     var runs by remember(id) { mutableStateOf<List<ScheduleRun>?>(null) }
-    androidx.compose.runtime.LaunchedEffect(id) { runs = runCatching { vm.scheduleRuns(id) }.getOrDefault(emptyList()) }
+    var limit by remember(id) { mutableStateOf(RUN_PAGE) }
+    androidx.compose.runtime.LaunchedEffect(id, limit) { runs = runCatching { vm.scheduleRuns(id, limit) }.getOrDefault(emptyList()) }
     FieldLabel(string(Res.string.work_schedule_runs))
     val list = runs
     when {
@@ -357,6 +359,9 @@ private fun RunHistory(vm: AgentViewModel, id: Long) {
                 }
             }
         }
+    }
+    list?.let { ListPaging.nextLimit(limit, it.size, RUN_PAGE) }?.let { more ->
+        SecondaryButton(string(Res.string.agent_more), onClick = { limit = more }, modifier = Modifier.fillMaxWidth())
     }
 }
 

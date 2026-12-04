@@ -10,6 +10,7 @@ import chat.kelo.app.connectors.ConnectorCalls
 import chat.kelo.app.connectors.askToForget
 import chat.kelo.app.core.ApiError
 import chat.kelo.app.core.KeloApi
+import chat.kelo.app.core.ListPaging
 import chat.kelo.app.core.Sessions
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,6 +30,8 @@ data class VaultUiState(
     val waiting: List<SecretRequest> = emptyList(),
     /** the vault's log; null = loading */
     val log: List<VaultLogRow>? = null,
+    /** the limit the next page of the log asks for; null = the log is at its end */
+    val logMore: Int? = null,
     /** an error line on a login or key page */
     val itemError: String = "",
     val addLoginError: String = "",
@@ -38,6 +41,11 @@ data class VaultUiState(
 )
 
 /** 마이 → 키체인: every password and key the assistant may use. Values are added or replaced here, never read. */
+/** The log page asks this many rows at a time (the same count as before paging); the server keeps [LOG_KEEP] rows. */
+private const val LOG_PAGE = 200 // OPEN: page size, no provable source (listed for the guard)
+/** The server keeps 1000 log rows (vault.py LOG_KEEP) and answers at most that many. */
+private const val LOG_KEEP = 1000 // OPEN: code constant vault.py LOG_KEEP, not a provable source kind
+
 class VaultViewModel(private val sessions: Sessions) : ViewModel() {
     private val _state = MutableStateFlow(VaultUiState())
     val state: StateFlow<VaultUiState> = _state.asStateFlow()
@@ -205,10 +213,16 @@ class VaultViewModel(private val sessions: Sessions) : ViewModel() {
 
     // ---- the log
 
-    fun loadLog() {
+    /** The newest [limit] rows of the log; "more" asks one page more ([ListPaging.nextLimit], capped at the server's keep). */
+    fun loadLog(limit: Int = LOG_PAGE) {
         viewModelScope.launch {
-            val rows = try { sessions.requireApi().get<List<VaultLogRow>>("/api/vault/log?limit=200") } catch (_: ApiError) { emptyList() }
-            _state.update { it.copy(log = rows) }
+            val rows = try { sessions.requireApi().get<List<VaultLogRow>>("/api/vault/log?limit=$limit") } catch (_: ApiError) { emptyList() }
+            _state.update { it.copy(log = rows, logMore = ListPaging.nextLimit(limit, rows.size, LOG_PAGE)?.takeIf { n -> n <= LOG_KEEP }) }
         }
+    }
+
+    fun loadMoreLog() {
+        val more = _state.value.logMore ?: return
+        loadLog(more)
     }
 }

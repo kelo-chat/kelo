@@ -5,6 +5,7 @@
     <string name="pay_step_title_otp">Введите одноразовый код</string>
     <string name="pay_step_title_passkey">Подтвердите ключом доступа</string>
     <string name="pay_step_title_pin">Введите платёжный PIN</string>
+    <string name="pay_steps_earlier">Более ранние завершённые шаги оплаты: %1$d</string>
     <string name="pay_step_copy">Копировать код</string>
     <string name="pay_step_tap_copy">Нажмите на код, чтобы скопировать</string>
     <string name="pay_step_copied">Скопировано</string>

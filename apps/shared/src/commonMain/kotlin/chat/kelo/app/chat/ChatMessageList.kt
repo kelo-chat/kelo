@@ -163,7 +163,8 @@ fun Messages(
     var focusAsked by remember { mutableStateOf(false) }
     var lit by remember { mutableStateOf<Pair<Long, Int>?>(null) }   // the message to light, with a count so the same one lights again
     val litAlpha = remember { Animatable(0f) }
-    LaunchedEffect(focus, rows.size) {
+    // a message opened while a reply is written waits for the reply's end (OpenAt.Later): asked again when the rows or the busy state change
+    LaunchedEffect(focus, rows.size, state.busy) {
         val id = focus ?: return@LaunchedEffect
         val i = rows.indexOfFirst { it is ChatItem.Msg && it.id == id || it is ChatItem.CallCard && it.lines.any { l -> l.id == id } }
         (rows.getOrNull(i) as? ChatItem.CallCard)?.let { openCalls = openCalls + it.callId }   // a search hit in a call opens its card
@@ -176,7 +177,8 @@ fun Messages(
             focusAsked = true
             vm.openAt(id) { found ->
                 focusAsked = false
-                if (!found) focusFlow.value = null   // not there (unknown, hidden, or no answer): nothing to scroll to
+                // not there (unknown, hidden, or no answer): nothing to scroll to; while a reply runs it stays set and is asked again
+                if (found == OpenAt.Missing) focusFlow.value = null
             }
         }
     }
@@ -190,11 +192,13 @@ fun Messages(
     val entryFlow = services.chatEntryFocus
     val entryFocus by entryFlow.collectAsState()
     var entryAsked by remember { mutableStateOf(false) }
+    var showEarlier by remember { mutableStateOf(false) }   // the folded earlier payment steps were opened by a tap
     var marked by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(entryFocus, rows.size) {
         val id = entryFocus ?: return@LaunchedEffect
         val i = rows.indexOfFirst { it is ChatItem.Secret && it.request.id == id }
-        val before = asks.size + state.pinNeeds.takeLast(2).size + PaymentStepRules.visible(state.paymentSteps).size + if (state.phase != null) 1 else 0
+        val before = asks.size + state.pinNeeds.size + PaymentStepRules.visible(state.paymentSteps, showEarlier).size +
+            (if (PaymentStepRules.hiddenEnded(state.paymentSteps) > 0 && !showEarlier) 1 else 0) + if (state.phase != null) 1 else 0
         when {
             i >= 0 -> {
                 list.animateScrollToItem(i + before)
@@ -298,15 +302,19 @@ fun Messages(
                 }
             }
             // payment steps that need the user, and PINs waiting for this phone: time-critical, at the very bottom
-            items(state.pinNeeds.takeLast(2).asReversed(), key = { "pin:" + it.slotId }, contentType = { "pin" }) { need ->
+            items(state.pinNeeds.asReversed(), key = { "pin:" + it.slotId }, contentType = { "pin" }) { need ->
                 val send = { haptics.tick(); vm.releasePin(need.slotId, pinSender(need.slotId, need.pinId)) }
                 val card = hooks.pinCard
                 if (card != null) card(need, send) else PinNeedCard(need, send)
             }
-            items(PaymentStepRules.visible(state.paymentSteps).asReversed(), key = { "step:" + it.stepId }, contentType = { "step" }) { step ->
+            items(PaymentStepRules.visible(state.paymentSteps, showEarlier).asReversed(), key = { "step:" + it.stepId }, contentType = { "step" }) { step ->
                 PaymentStepCard(step, stepActions(step), approvalNote = hooks.approvalNote)
             }
-            state.phase?.let { p -> item(key = "status") { StatusLine(p) } }
+            PaymentStepRules.hiddenEnded(state.paymentSteps).takeIf { it > 0 && !showEarlier }?.let { n ->
+                // tapping it opens every earlier ended step (they would otherwise be unreachable)
+                item(key = "steps-earlier") { chat.kelo.app.ui.components.LinkButton(string(Res.string.pay_steps_earlier, n), onClick = { showEarlier = true }) }
+            }
+            state.phase?.let { p -> item(key = "status") { StatusLine(p, reconnecting = state.reconnecting) } }
             items(rows, key = { it.key }, contentType = { it::class }) { item ->
                 // rows made during this session rise into place; rows from history just appear
                 val fresh = remember(item.key) { vm.takeFresh(item.key) }
@@ -371,6 +379,7 @@ fun Messages(
                                 item.images.forEach { img -> ChatPicture(img) }
                                 item.id?.let { id -> state.followups[id] }?.let { f -> chat.kelo.app.followup.MessageFollowups(f, state, vm) }
                                 item.comparison?.let { ComparisonCardView(it, onChoose = { text -> haptics.tick(); vm.send(text) }) }
+                                item.trip?.let { TripCardView(it) }
                                 item.replies?.takeIf { !state.busy && QuickReplyRules.isOpen(state.items, item.key) }?.let { r ->
                                     QuickReplies(r, onSend = { text, answers -> haptics.tick(); vm.send(text, answers = answers) })
                                 }

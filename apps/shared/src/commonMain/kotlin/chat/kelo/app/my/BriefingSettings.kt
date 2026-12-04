@@ -123,8 +123,8 @@ object BriefingSettingsRules {
     /** The PUT body that turns one section on or off. */
     fun sectionBody(id: String, on: Boolean): JsonObject = buildJsonObject { put("sections", buildJsonObject { put(id, on) }) }
 
-    /** A key the owner pastes: one line, no spaces, 8..512 characters (the server checks it with a real request). */
-    fun keyOk(key: String): Boolean = key.trim().let { it.length in 8..512 && it.none(Char::isWhitespace) }
+    /** A key the owner pastes: one line, no spaces, at least 8 characters (the server checks it with a real request). */
+    fun keyOk(key: String): Boolean = key.trim().let { it.length >= 8 && it.none(Char::isWhitespace) }
 
     /** The quiet "weather shows once location is allowed" line: the weather is in the briefing, and there is no location to use. */
     fun needsLocation(b: BriefingSettings, granted: Boolean): Boolean = sectionOn(b, "weather") && (!granted || b.weather.here == null)
@@ -314,7 +314,7 @@ private fun KeyDialog(id: String, name: String, vm: BriefingSettingsViewModel, o
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 MutedText(string(if (id == "kma") Res.string.briefing_key_help_kma else Res.string.briefing_key_help_weatherapi), small = true)
-                KeloTextField(key, { key = it; error = "" }, string(Res.string.briefing_key_placeholder), password = true, maxLength = 512)
+                KeloTextField(key, { key = it; error = "" }, string(Res.string.briefing_key_placeholder), password = true)
                 if (error.isNotEmpty()) ErrorText(error, small = true)
             }
         },

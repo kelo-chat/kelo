@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The trip card under a message (server trip_card.py; TripCardView, TripCardRules): one word, line or plural per key. -->
+<resources>
+    <plurals name="trip_card_next_day">
+        <item quantity="other">+%1$d ngày</item>
+    </plurals>
+    <string name="trip_card_duration">%1$d giờ %2$d phút</string>
+    <string name="trip_card_reference">Đặt chỗ %1$s</string>
+    <string name="trip_card_zone_unknown">chưa rõ múi giờ</string>
+    <string name="trip_card_status_scheduled">Theo lịch</string>
+    <string name="trip_card_status_delayed">Bị trễ</string>
+    <string name="trip_card_status_departed">Đã cất cánh</string>
+    <string name="trip_card_status_landed">Đã hạ cánh</string>
+    <string name="trip_card_status_cancelled">Đã hủy</string>
+    <string name="trip_card_status_diverted">Đã chuyển hướng</string>
+    <string name="trip_card_gate">Cổng %1$s</string>
+    <string name="trip_card_terminal">Nhà ga %1$s</string>
+    <string name="trip_card_expected">Dự kiến %1$s</string>
+    <string name="trip_card_departed_at">Cất cánh lúc %1$s</string>
+    <string name="trip_card_checked_page">Trang trạng thái %1$s, kiểm tra %2$s</string>
+    <string name="trip_card_checked">Đã kiểm tra trạng thái %1$s</string>
+    <string name="trip_card_from_mail">Từ email của %1$s, %2$s</string>
+    <string name="trip_card_unconfirmed">Một email nói khác về chuyến đi này; chưa được xác nhận</string>
+    <string name="trip_card_kind_flight">Chuyến bay</string>
+    <string name="trip_card_kind_trip">Chuyến đi</string>
+    <string name="trip_card_kind_stay">Lưu trú</string>
+    <string name="trip_card_kind_train">Tàu hỏa</string>
+    <string name="trip_card_kind_parcel">Bưu kiện</string>
+    <string name="trip_card_kind_other">Đặt chỗ</string>
+</resources>

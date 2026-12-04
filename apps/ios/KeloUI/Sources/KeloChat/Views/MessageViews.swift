@@ -349,7 +349,7 @@ struct ResultLine: View {
     var body: some View {
         HStack(spacing: 8) {
             KeloIconView(icon, size: 16, tint: muted ? c.muted : c.ink)
-            Text(text).font(KeloFont.small).foregroundStyle(muted ? c.muted : c.ink).fixedSize(horizontal: false, vertical: true)
+            ApprovalValueText(text).font(KeloFont.small).foregroundStyle(muted ? c.muted : c.ink)
         }
     }
 }
@@ -414,7 +414,7 @@ struct QuickReplies: View {
                 }
                 if writing.contains(i) {
                     KeloTextField(QuickReplyRules.placeholder(q) ?? L(R.string.reply_type_hint),
-                                  text: Binding(get: { typed[i] ?? "" }, set: { typed[i] = $0 }), axis: .vertical, maxLength: 300) {
+                                  text: Binding(get: { typed[i] ?? "" }, set: { typed[i] = $0 }), axis: .vertical) {
                         send()
                     }
                 }

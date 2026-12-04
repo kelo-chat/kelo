@@ -20,6 +20,31 @@ assistant phone add                 # QR code for a phone; the link uses the add
 assistant connect off               # close it again (a Kelo name is given back)
 ```
 
+## Who a request counts as (the sign-in failure limit)
+
+Kelo stops a client that tries 10 wrong access keys within 60 seconds (it gets "too many failed attempts" for a minute). Which client a
+request is: the address it connects from. Behind your own Cloudflare tunnel (`cloudflared`) or the free `name.kelo.chat` tunnel
+(`kelo-tunnel`) every request comes from that tunnel connector, so Kelo reads the real address from the `cf-connecting-ip` header, and only
+from those two (their addresses are looked up again every minute, so a recreated tunnel container is followed). Direct mode (Caddy), your
+own proxy, Tailscale and the local network count by the connecting address, and any `cf-connecting-ip` or `X-Forwarded-For` header they
+send is ignored (anyone could write it).
+
+**While an address is blocked**, a key that cannot be guessed still gets in: every paired device's token and the operator link key always,
+and the access key (`ASSISTANT_TOKEN`) when it is as long as one Kelo generates (43 characters). A shorter access key you chose yourself is
+checked only while the address is not blocked, so that a blocked address never learns whether a guess was right: someone else's wrong tries
+can still lock a short chosen key out for a minute. Use the generated key (`assistant token`, or leave `ASSISTANT_TOKEN` empty).
+
+**Behind your own proxy** (Nginx Proxy Manager, Traefik, your own Caddy): if you do nothing, you and your paired devices are never
+locked out. Everyone who comes through that proxy counts as ONE client (the proxy's address), so someone's wrong tries can stop a NEW phone
+from pairing through that proxy for a minute at a time (pairing with a code is refused while the address is blocked; the phone already
+paired is not affected). To count each visitor on their own, add the proxy to
+`ASSISTANT_TRUSTED_PROXIES=cloudflared,kelo-tunnel,<the proxy's address>` (names, addresses or networks, comma-separated; empty = the header is
+never believed) **only when** the proxy sets the client's address itself and never passes on a `cf-connecting-ip` header the client sent
+(a proxy that merely "forwards headers" lets anyone choose their own address and walk around the limit). The address to list is the one Kelo
+sees the proxy connect from: when the proxy runs on the same machine and reaches Kelo through a published port, that is usually the Docker
+network's gateway address, not the machine's LAN address (look at `docker network inspect <network>`, "Gateway", or at the address in
+Kelo's own log of a refused request). This was not tested against every proxy.
+
 ## Kelo address (`name.kelo.chat`)
 
 The Kelo project offers these addresses for now. Availability and terms may change. Tailscale and your own domain are always available.

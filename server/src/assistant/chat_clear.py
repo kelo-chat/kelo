@@ -25,6 +25,7 @@ DELETES: tuple[tuple[str, str], ...] = (
     ("message_attachments", "DELETE FROM message_attachments"),   # the list of files sent with messages (the files stay)
     ("conversation_summary", "DELETE FROM conversation_summary"),
     ("tasks", "DELETE FROM tasks"),
+    ("message_trips", "DELETE FROM message_trips"),   # the trip cards under messages (trip_card.py)
     ("workers", "DELETE FROM workers"),
     ("worker_messages", "DELETE FROM worker_messages"),
     ("job_items", "DELETE FROM job_items"),   # the list each job kept (job_items.py)
@@ -44,7 +45,7 @@ DELETES: tuple[tuple[str, str], ...] = (
     ("proactive_held", "DELETE FROM proactive_held"),   # items kept for a later proactive message carry text made from the chats and mail
 )
 BLANKS: tuple[tuple[str, str], ...] = (
-    ("proactive_log", "UPDATE proactive_log SET message = '', reason = '', task_id = NULL WHERE message != '' OR reason != '' OR task_id IS NOT NULL"),
+    ("proactive_log", "UPDATE proactive_log SET message = '', reason = '', shown_title = '', task_id = NULL WHERE message != '' OR reason != '' OR shown_title != '' OR task_id IS NOT NULL"),
     ("goal_suggestions", "UPDATE goal_suggestions SET evidence = '', reason = '' WHERE status = 'dismissed' AND (evidence != '' OR reason != '')"),
     ("schedules", "UPDATE schedules SET last_task_id = NULL WHERE last_task_id IS NOT NULL"),
 )

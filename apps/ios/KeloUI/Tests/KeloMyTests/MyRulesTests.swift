@@ -79,6 +79,8 @@ private func decode<T: Decodable>(_ json: String, as: T.Type = T.self) throws ->
         #expect(SignInRules.pasteReady("abc123"))
         #expect(!SignInRules.pasteReady("abc 123"))
         #expect(!SignInRules.pasteReady("  "))
+        // whole: a long code is sent as it is, never refused by a count here
+        #expect(SignInRules.pasteReady(String(repeating: "x", count: 5_000)))
         #expect(SignInRules.problem(ApiError(status: 428, detail: "")) == .consent)
         #expect(SignInRules.problem(ApiError(status: 409, detail: "already_signed_in: as x")) == .already)
         #expect(SignInRules.problem(ApiError(status: 503, detail: "")) == .off)
@@ -205,6 +207,10 @@ private func decode<T: Decodable>(_ json: String, as: T.Type = T.self) throws ->
         #expect(NotifySettingsRules.added(["a"], "  b   c ") == ["a", "b c"])
         #expect(NotifySettingsRules.added(["a"], "a") == ["a"])
         #expect(NotifySettingsRules.added(["a"], "   ") == ["a"])
+        // round 4: no item count or length cut (the server keeps a checklist of any length)
+        let long = String(repeating: "가", count: 400)
+        let many = NotifySettingsRules.added((0..<40).map { "항목 \($0)" }, long)
+        #expect(many.count == 41 && many.last == long)
         #expect(FollowupDelayRules.delays(0, 0) == (1, 1))
         #expect(FollowupDelayRules.delays(30, 15) == (30, 30))
         #expect(FollowupDelayRules.choices([5, 15], current: 7) == [5, 7, 15])
@@ -227,6 +233,15 @@ private func decode<T: Decodable>(_ json: String, as: T.Type = T.self) throws ->
         if let schedule { o["schedule_id"] = .number(Double(schedule)) }
         if let message { o["message_id"] = .number(Double(message)) }
         return try JSON.decode(ServerNotification.self, from: .object(o))
+    }
+
+    /// A chat reply's card opens the chat; a task of another source, or an older server (no source), keeps the Work page (Android NotifyRulesTest).
+    @Test func aChatReplysCardOpensTheChat() throws {
+        var o: [String: JSON] = ["id": .number(21), "type": .string(NoteTypes.taskDone), "task_id": .number(3), "task_source": .string("chat")]
+        #expect(NotifyRules.target(try JSON.decode(ServerNotification.self, from: .object(o))) == .chat)
+        o["task_source"] = .string("schedule:9")
+        #expect(NotifyRules.target(try JSON.decode(ServerNotification.self, from: .object(o))) == .work(.task(3)))
+        #expect(NotifyRules.target(try note(22, NoteTypes.taskDone, task: 3)) == .work(.task(3)))
     }
 
     @Test func targetsMatchAndroid() throws {
@@ -257,8 +272,8 @@ private func decode<T: Decodable>(_ json: String, as: T.Type = T.self) throws ->
         #expect(NotifyRules.unknownTitle(ServerNotification(id: 9, type: "security", title: "New sign-in"), hint: "hint") == "New sign-in")
         #expect(NotifyRules.unknownTitle(try note(1, NoteTypes.taskDone), hint: "hint") == nil)
         #expect(NotifyRules.fresh(items, lastPosted: 5).map(\.id) == [6])
-        #expect(NotifyRules.nextCursor(10, serverLast: 3, items: items) == 10)
-        #expect(NotifyRules.nextCursor(1, serverLast: 3, items: items) == 6)
+        #expect(NotifyRules.nextCursor(10, items: items) == 10)
+        #expect(NotifyRules.nextCursor(1, items: items) == 6)
         #expect(NotifyRules.identifier(try note(1, NoteTypes.taskDone, task: 3)) == "task:3")
     }
 
@@ -280,14 +295,6 @@ private func decode<T: Decodable>(_ json: String, as: T.Type = T.self) throws ->
         #expect(PushRules.payload(["type": "task_done", "id": "3", "ids": "a"])?.ids == [])
         // a settled push is not a banner to take down or to open: it has no "open" text, and tapping would open the chat at most
         #expect(PushRules.payload(["type": "task_done", "id": "x"]) == nil)   // other kinds still need a numeric id
-    }
-
-    @Test func firstLine() {
-        #expect(NotifyRules.firstLine("```\ncode\n```\n## **Done** [here](http://x)") == "Done here")
-        #expect(NotifyRules.firstLine("- item one\nsecond") == "item one")
-        #expect(NotifyRules.firstLine("---\n\n") == "")
-        let long = String(repeating: "가", count: 200)
-        #expect(NotifyRules.firstLine(long, max: 10).count == 10)
     }
 }
 
@@ -491,7 +498,7 @@ private func decode<T: Decodable>(_ json: String, as: T.Type = T.self) throws ->
         let snap = PhoneCalendarRules.snapshot(clean, window: (a, b), zone: zone, deviceName: String(repeating: "x", count: 60))
         #expect(snap["can_write"]?.boolValue == false)
         #expect(snap["timezone"]?.stringValue == "Asia/Seoul")
-        #expect(snap["device_name"]?.stringValue?.count == 40)
+        #expect(snap["device_name"]?.stringValue?.count == 60)   // round 4: the device name is sent whole (server phone_calendar.py keeps it)
         #expect(snap["events"]?.arrayValue?.count == 2)
     }
 

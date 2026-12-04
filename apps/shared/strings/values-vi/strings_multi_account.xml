@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- vi text for strings_multi_account.xml (edit freely, keep the names) -->
+<!-- vi text for strings_multi_account.xml (generated from values/strings_multi_account.xml by tools/strings_sync.py; edit freely, keep the names) -->
 <resources>
     <string name="device_add_account">Thêm tài khoản %1$s khác</string>
     <string name="device_account_problem">Đăng nhập của tài khoản này không còn hoạt động. Vui lòng đăng nhập lại.</string>

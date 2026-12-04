@@ -319,7 +319,7 @@ import Testing
         #expect(ClipboardRules.pasteText("") == nil)
         #expect(ClipboardRules.pasteText("  hi \n") == "  hi \n")         // spaces and newlines are kept
         let long = String(repeating: "a", count: LiveMessages.maxText + 500)
-        #expect(ClipboardRules.pasteText(long) == String(repeating: "a", count: LiveMessages.maxText))
+        #expect(ClipboardRules.pasteText(long) == long)
     }
 }
 

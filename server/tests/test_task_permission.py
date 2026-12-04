@@ -194,7 +194,7 @@ def test_the_card_asks_a_whole_question_with_the_plan():
     finally:
         i18n.reset(tok)
     assert tool_labels.ask("request_task_permission", args) == "Until this reply ends, 체험단 신청 on musinsa.com. Go ahead?"
-    assert tool_labels.ask("request_task_permission") == ""
+    assert tool_labels.ask("request_task_permission") == tool_labels.ask("no_such_tool") != ""   # no plan to name: the common question, never ""
     assert tool_labels.ask("browser_click") == "Click this on the page?"
 
 

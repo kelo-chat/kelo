@@ -9,7 +9,6 @@ import re
 import unicodedata
 from typing import Any
 
-MAX_TERMS = 20
 _SPLIT = re.compile(r"[\s,;]+")
 
 
@@ -19,7 +18,7 @@ def norm(text: Any) -> str:
 
 def query_terms(query: Any) -> list[str]:
     """A list: each item is one term (an item may keep its spaces: a phrase). A string that is a JSON array of strings is read as
-    that list; any other string is split at spaces and commas into words. Distinct, normalized, at most MAX_TERMS of 100 chars."""
+    that list; any other string is split at spaces and commas into words. Distinct and normalized; no word is dropped."""
     if isinstance(query, str):
         s = query.strip()
         if s.startswith("["):
@@ -37,10 +36,10 @@ def query_terms(query: Any) -> list[str]:
     for q in query:
         if isinstance(q, (dict, list, tuple)):
             continue
-        w = norm(q).strip().strip("\"'")[:100]
+        w = norm(q).strip().strip("\"'")
         if w and w not in out:
             out.append(w)
-    return out[:MAX_TERMS]
+    return out
 
 
 def matches(terms: list[str], *fields: Any) -> bool:
@@ -55,8 +54,12 @@ def terms_text(terms: list[str]) -> str:
     return " or ".join(f'"{t}"' for t in terms)
 
 
-def no_match_line(terms: list[str], span: str, total: int) -> str:
-    """The result line of a search that kept nothing. `span`: 'between A and B (Zone)'; `total`: events in that span without the filter."""
+def no_match_line(terms: list[str], span: str, total: int | None) -> str:
+    """The result line of a search that kept nothing. `span`: 'between A and B (Zone)'; `total`: events in that span without the filter,
+    or None when the reader filtered as it read (then the span was read whole, and the count is not kept)."""
+    if total is None:
+        return (f"No events matching {terms_text(terms)} {span}. The search keeps an event whose title, place or notes contain any one of "
+                "these words; read the range without query before saying something is not there.")
     if total <= 0:
         return f"No events {span}, with or without the search words."
     return (f"No events matching {terms_text(terms)} {span}. The search keeps an event whose title, place or notes contain any one of "

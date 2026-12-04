@@ -46,6 +46,7 @@ MAX_FILE_LABELS = 8           # labels one file carries
 SELF_KINDS = ("mail", "file", "memory", "contacts", "calendar", "photos", "messages", "notes", "vault", "profile", "web", "channel",
               "device", "connector")   # the kinds a Tool.trail may start with ("connector:<id>" for a connected service)
 PRIVATE_KINDS = frozenset(SELF_KINDS) - {"web"}
+UNKNOWN_KIND = "outside_unknown"   # an outside row with no text: this run's outside labels could not be made (survives a restart)
 FOUND_KIND = "found"   # the label of a search's result addresses (label_found): neither outside text nor the owner's data
 OWNER_VALUE_KINDS = ("memory", "profile")   # where the owner's own values (address, phone) are saved: a form field made for them may take them
 
@@ -339,6 +340,26 @@ class TrailStore:
         self._cache[run_id] = out
         return list(out)
 
+    def copy(self, from_runs: Any, to_run: str) -> int:
+        """Copies the outside, given and found labels of `from_runs` into `to_run` (a tapped turn takes what the question's run had read,
+        asking_runs.py). Straight from SQL, not the cache; the same fields and the ORIGINAL time (the reading time: the hour the question's
+        window measures, and the pruning, stay with the reading). Idempotent (the copy's id is derived from the original). Returns how many
+        copied rows are outside text."""
+        runs = [str(r) for r in from_runs if str(r) and str(r) != to_run]
+        if not runs:
+            return 0
+        marks = ",".join("?" * len(runs))
+        rows = self.store._all(f"SELECT * FROM trail_labels WHERE run_id IN ({marks}) AND (outside = 1 OR kind IN ('given', ?))", (*runs, FOUND_KIND))
+        n = 0
+        for r in rows:
+            cid = hashlib.blake2b((to_run + "\0" + str(r["id"])).encode("utf-8", "replace"), digest_size=16).hexdigest()
+            self.store._run(
+                "INSERT OR IGNORE INTO trail_labels(id, run_id, kind, source_id, party, title, private, outside, at, runs, tokens) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (cid, to_run, r["kind"], r["source_id"], r["party"], r["title"], r["private"], r["outside"], r["at"], r["runs"], r["tokens"]))
+            n += 1 if r["outside"] else 0
+        self._cache.pop(to_run, None)
+        return n
+
     def delete_run(self, run_id: str) -> None:
         self._cache.pop(run_id, None)
         self.store._run("DELETE FROM trail_labels WHERE run_id = ?", (run_id,))
@@ -443,6 +464,24 @@ class DataTrail:
         self.broken: set[str] = set()
         self.outside_broken: set[str] = set()   # runs whose outside labels could not be made: every unnamed target counts as derived
 
+    def mark_outside_unknown(self, run: str) -> None:
+        """This run read outside text we have no label for (the labels could not be made, or the earlier part of the run is gone): every
+        unnamed target counts as derived. In memory AND as a row (UNKNOWN_KIND, outside) so a restart does not forget it."""
+        self.outside_broken.add(run)
+        try:
+            lid = hashlib.blake2b(("unknown\0" + run).encode("utf-8", "replace"), digest_size=16).hexdigest()
+            self.store.add(run, TrailLabel(lid, UNKNOWN_KIND, "", "", "", False, True, self.clock()), Fingerprint(frozenset(), frozenset()))
+        except Exception:  # noqa: BLE001 - the in-memory mark stays
+            log.exception("could not keep the outside-unknown mark")
+
+    def has_outside(self, run: str | None = None) -> bool:
+        """Whether outside text reached this run (a label made for it, or its labels could not be made). Unsure: True."""
+        try:
+            run = run if run is not None else self.run_id()
+            return run in self.outside_broken or any(lb.outside for lb, _ in self.store.labels(run))
+        except Exception:  # noqa: BLE001 - fail closed
+            return True
+
     # ------------------------------------------------------------------ labels
     def label_result(self, tool: Any, args: dict[str, Any], call_id: str, text: str, items: list[TrailItem], *, outside: bool = False) -> None:
         """Make the labels of one tool result. Never raises: a failure marks the run, and its outgoing calls then ask."""
@@ -488,7 +527,7 @@ class DataTrail:
             self.store.add(run, TrailLabel(lid, source or "web", call_id, "", "", False, True, self.clock()), fp)
         except Exception:  # noqa: BLE001 - fail closed
             log.exception("could not label outside text")
-            self.outside_broken.add(run)
+            self.mark_outside_unknown(run)
 
     def label_given(self, call_id: str, text: str) -> None:
         """The label of text the OWNER gave the run (a file they attached to their own message): not outside text, but its words are
@@ -503,7 +542,7 @@ class DataTrail:
             self.store.add(run, TrailLabel(lid, "given", call_id, "", "", False, False, self.clock()), fp)
         except Exception:  # noqa: BLE001 - fail closed
             log.exception("could not label given text")
-            self.outside_broken.add(run)
+            self.mark_outside_unknown(run)
 
     def label_found(self, call_id: str, urls: list[str]) -> None:
         """The result addresses a search call listed (note_found), as one label of the run: its tokens are their found_key forms. Never
@@ -554,9 +593,9 @@ class DataTrail:
         run = self.run_id()
         every = Derived(frozenset(x for x in targets if x), True)
         try:
-            if run in self.outside_broken:
-                return every
             labels = self.store.labels(run)
+            if run in self.outside_broken or any(lb.kind == UNKNOWN_KIND for lb, _ in labels):
+                return every
             outs = [(lb, fp) for lb, fp in labels if lb.outside]
             given = [(lb, fp) for lb, fp in labels if lb.kind == "given"]
             if not outs and not given:

@@ -5,7 +5,10 @@ from __future__ import annotations
 from zoneinfo import ZoneInfo
 import pytest
 
+from assistant.event_kinds import EventKinds, MailBookings
 from assistant.follow.items import ItemFinder, UpcomingItem, extract_flight_ref
+
+from care_judge import FactsJudge, mail_ask
 
 
 @pytest.mark.asyncio
@@ -29,10 +32,11 @@ async def test_item_finder_calendar_flight_with_flight_number():
             "start": now + 7200,
             "end": now + 14400,
             "where": "Incheon Terminal 2",
+            "own": True,   # the owner's own event keeps its title; one that does not say "own" is an invitation (test_follow_outside_titles.py)
         }
     ]
 
-    finder = ItemFinder(calendar=lambda: events, tz=tz)
+    finder = ItemFinder(calendar=lambda: events, tz=tz, kinds=EventKinds(FactsJudge(kinds={"Flight KE123 to Tokyo": "flight"}, always=True)))
     items = await finder.find(now)
 
     assert len(items) == 1
@@ -62,7 +66,7 @@ async def test_item_finder_booking_mail():
         }
     ]
 
-    finder = ItemFinder(calendar=lambda: [], mail=lambda: messages, tz=tz)
+    finder = ItemFinder(calendar=lambda: [], mail=lambda: messages, tz=tz, bookings=MailBookings(mail_ask("flight", flight="OZ202")))
     items = await finder.find(now)
 
     assert len(items) == 1
@@ -136,7 +140,8 @@ async def test_item_finder_merges_duplicates_across_sources():
         "where": "Incheon Terminal 2",
     }
 
-    finder = ItemFinder(calendar=lambda: [ev_phone, ev_gcal], tz=tz)
+    judge = FactsJudge(kinds={ev_phone["title"]: "flight", ev_gcal["title"]: "flight"}, always=True)
+    finder = ItemFinder(calendar=lambda: [ev_phone, ev_gcal], tz=tz, kinds=EventKinds(judge))
     items = await finder.find(now)
 
     assert len(items) == 1
@@ -158,7 +163,7 @@ async def test_item_finder_merges_across_calendar_and_mail():
 
     ev = {
         "id": "cal-trip-1",
-        "title": "Trip to Jeju",
+        "title": "KE1234 Trip to Jeju",
         "start": now + 3600,
         "end": now + 3 * 86400,
         "where": "Jeju Island",
@@ -171,7 +176,8 @@ async def test_item_finder_merges_across_calendar_and_mail():
         "place": "Jeju",
     }
 
-    finder = ItemFinder(calendar=lambda: [ev], mail=lambda: [mail_msg], tz=tz)
+    finder = ItemFinder(calendar=lambda: [ev], mail=lambda: [mail_msg], tz=tz, kinds=EventKinds(FactsJudge(kinds={ev["title"]: "flight"}, always=True)),
+                        bookings=MailBookings(mail_ask("flight", flight="KE1234")))
     items = await finder.find(now)
 
     assert len(items) == 1

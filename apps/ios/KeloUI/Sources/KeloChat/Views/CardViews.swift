@@ -24,7 +24,7 @@ struct ApprovalCard: View {
                 }, onAnswer: { ok in onAnswer(ok, false, false) })
             } else {
                 HStack(alignment: .top, spacing: 8) {
-                    Text(TurnEvent.ApprovalRequest.question(approval.ask) ?? L(R.string.chat_approval_ask,
+                    ApprovalValueText(TurnEvent.ApprovalRequest.question(approval.ask) ?? L(R.string.chat_approval_ask,
                            AskWords.askWord(approval.shown, language: appLanguageCode()),
                            AskWords.objectParticle(approval.shown)))
                         .font(KeloFont.titleMedium).foregroundStyle(c.ink)
@@ -44,6 +44,7 @@ struct ApprovalCard: View {
                     if approval.canRemember && !approval.site.isEmpty {
                         RememberSiteCheck(site: approval.site, checked: rememberSite, enabled: true) { rememberSite = $0 }
                     }
+                    if approval.signable { ApprovalKeyLine() }   // a paying click or tap: this phone's key could not be registered
                     if RecipientRules.canAlways(approval.offers) {
                         RecipientChoices(offers: approval.offers) { answer in onAnswer(answer.approve, false, answer == .always) }
                     } else {
@@ -72,19 +73,19 @@ struct ApprovalFacts: View {
                     // the whole thing, as it will be sent (e.g. a text message): the label above, every word below
                     if l.block {
                         VStack(alignment: .leading, spacing: 2) {
-                            if !l.label.isEmpty { Text(l.label).font(KeloFont.small).foregroundStyle(c.muted) }
-                            CappedScrollText(l.value)
+                            if !l.label.isEmpty { ApprovalValueText(l.label).font(KeloFont.small).foregroundStyle(c.muted) }
+                            ApprovalValueText(l.value).font(KeloFont.body).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)   // whole, in the card: Allow comes after all of it
                         }
                     } else {
                         ViewThatFits(in: .horizontal) {
                             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                if !l.label.isEmpty { Text(l.label).font(KeloFont.small).foregroundStyle(c.muted).frame(minWidth: 56, alignment: .leading) }
-                                Text(TokenText.fit(l.value, max: 28)).font(KeloFont.small).foregroundStyle(c.ink).lineLimit(2)
+                                if !l.label.isEmpty { ApprovalValueText(l.label).font(KeloFont.small).foregroundStyle(c.muted).frame(minWidth: 56, alignment: .leading) }
+                                ApprovalValueText(l.value).font(KeloFont.small).foregroundStyle(c.ink)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
                             VStack(alignment: .leading, spacing: 2) {
-                                if !l.label.isEmpty { Text(l.label).font(KeloFont.small).foregroundStyle(c.muted).fixedSize(horizontal: false, vertical: true) }
-                                Text(TokenText.fit(l.value, max: 28)).font(KeloFont.small).foregroundStyle(c.ink).lineLimit(2)
+                                if !l.label.isEmpty { ApprovalValueText(l.label).font(KeloFont.small).foregroundStyle(c.muted) }
+                                ApprovalValueText(l.value).font(KeloFont.small).foregroundStyle(c.ink)
                             }
                         }
                     }
@@ -94,7 +95,7 @@ struct ApprovalFacts: View {
             .padding(.horizontal, 12).padding(.vertical, 8)
             .background(RoundedRectangle(cornerRadius: 10).fill(c.bubble))
         } else if let detail, !detail.trimmingCharacters(in: .whitespaces).isEmpty {
-            Text(detail).font(KeloFont.body).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
+            ApprovalValueText(detail).font(KeloFont.body).foregroundStyle(c.ink)
         }
     }
 }
@@ -137,13 +138,14 @@ struct PurchaseApproval: View {
         OrderDetails(payment: payment, card: approval.card)
         if let card = approval.card {
             // why it asks (any card, also one saved to ask each time), as the server words it
-            if !card.reasonText.isEmpty { MutedText(L(R.string.chat_purchase_not_auto, card.reasonText), small: true) }
+            if !card.reasonText.isEmpty { ApprovalValueText(L(R.string.chat_purchase_not_auto, card.reasonText)).font(KeloFont.small).foregroundStyle(c.muted) }
             if card.needsCard { MutedText(L(R.string.chat_purchase_needs_card), small: true) }
         }
         if !approval.open {
             if case .failed(let e) = approval.send { ErrorText(ChatWords.cardSendError(e), small: true) }
         } else {
             CardSendLine(send: approval.send, canDeny: true)
+            if approval.signable { ApprovalKeyLine() }
             HStack(spacing: 10) {
                 SecondaryButton(L(R.string.chat_approval_deny), enabled: !working, fill: true) { onAnswer(false) }
                 PrimaryButton(L(working ? R.string.chat_card_sending : R.string.chat_approval_allow), enabled: !working) { onAnswer(true) }
@@ -184,7 +186,7 @@ struct CardNeededCard: View {
                 } else {
                     Text(L(R.string.chat_card_needed_title)).font(KeloFont.titleMedium).foregroundStyle(c.ink)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(L(R.string.chat_card_needed_body, item.card.label, item.site, item.amountText)).font(KeloFont.body)
+                    ApprovalValueText(L(R.string.chat_card_needed_body, item.card.label, item.site, item.amountText)).font(KeloFont.body)
                         .foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
                     MutedText(L(R.string.chat_card_needed_left, CardCountdown.text(left)), small: true)
                     CardSendLine(send: item.send, canDeny: false)
@@ -205,7 +207,7 @@ struct PaymentAutoRow: View {
         HStack(spacing: 8) {
             KeloIconView(.card, size: 18, tint: c.success)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.cardLabel.isEmpty ? L(R.string.chat_payment_auto_no_card, item.site, item.amountText)
+                ApprovalValueText(item.cardLabel.isEmpty ? L(R.string.chat_payment_auto_no_card, item.site, item.amountText)
                      : L(R.string.chat_payment_auto, item.site, item.amountText, item.cardLabel))
                     .font(KeloFont.small).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
                 // covered in advance (an order approved earlier, or the schedule's allow)
@@ -441,11 +443,11 @@ struct KeySavedCard: View {
                     .font(KeloFont.titleMedium)
                     .foregroundStyle(c.ink)
             }
-            Text(item.name)
+            ApprovalValueText(item.name)
                 .font(KeloFont.body)
                 .foregroundStyle(c.ink)
             if !item.hosts.isEmpty {
-                MutedText(L(R.string.keysaved_hosts, item.hosts.joined(separator: ", ")), small: true)
+                ApprovalValueText(L(R.string.keysaved_hosts, item.hosts.joined(separator: ", "))).font(KeloFont.small).foregroundStyle(c.muted)
             }
             SecondaryButton(L(R.string.keysaved_open), fill: true) {
                 app.router.openMyPage(.vault)

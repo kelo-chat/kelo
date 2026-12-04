@@ -29,7 +29,6 @@ AFTER_LINE = N_("Stopped after: {step}")
 WHY_LINE = N_("Why: {why}")
 
 MODEL_WAIT = 60.0   # seconds the model gets to write the report; past it the plain lines stay
-REPORT_MAX = 1500
 
 SYSTEM = (
     "You write the report of a task that Kelo stopped by itself, for its owner. Use only the record you are given: never add a step, "
@@ -131,7 +130,7 @@ class StopReports:
         record = {"title": facts.title, "done": list(facts.done), "at": facts.at, "cut_mid_step": facts.cut_mid_step, "why": why}
         self.deliveries.put(key, "chat", f"task:{task_id}", {
             "text": text, "task_id": task_id, "record": record,
-            "notify": {"type": "task_failed", "title": f"{t('It did not work out')}: {facts.title}"[:120], "body": why[:400]}})
+            "notify": {"type": "task_failed", "title": f"{t('It did not work out')}: {facts.title}", "body": why}})
         return key
 
     def send_soon(self, key: str) -> None:
@@ -164,7 +163,7 @@ class StopReports:
         report = str((got or {}).get("report") or "").strip() if isinstance(got, dict) else ""
         if not report:
             return False
-        payload["text"] = report[:REPORT_MAX]
+        payload["text"] = report
         self.store._run("UPDATE deliveries SET payload = ? WHERE once_key = ? AND state = 'waiting'",
                         (json.dumps(payload, ensure_ascii=False), key))
         return True

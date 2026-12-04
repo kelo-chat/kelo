@@ -59,7 +59,12 @@ struct KeloFilesPage: View {
             try? await Task.sleep(nanoseconds: 3_000_000_000)
             if !Task.isCancelled { model.clearNote() }
         }
-        .toast(model.note.map { L($0) }, clear: { model.clearNote() })
+        .task(id: model.noteWords) {
+            guard model.noteWords != nil else { return }
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if !Task.isCancelled { model.clearNote() }
+        }
+        .toast(model.noteWords ?? model.note.map { L($0) }, clear: { model.clearNote() })
         .alert(L(R.string.files_discard_q), isPresented: $leaveAsk) {
             Button(L(R.string.files_discard), role: .destructive) { model.cancelEdit(); pop() }
             Button(L(R.string.cancel), role: .cancel) {}

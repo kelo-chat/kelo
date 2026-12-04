@@ -5,5 +5,7 @@
     <string name="approval_sign_subtitle">Potwierdź odciskiem palca lub twarzą</string>
     <string name="approval_sign_failed">Nie udało się zatwierdzić tej płatności na tym telefonie. Spróbuj ponownie.</string>
     <string name="approval_sign_key_lost">Brakuje klucza zatwierdzeń tego telefonu. Sparuj ponownie ten telefon z serwerem.</string>
+    <string name="approval_key_pair_again">Na tym telefonie nie można zatwierdzać płatności: serwer ma dla niego inny klucz zatwierdzania. Usuń ten telefon w Urządzeniach i sparuj go ponownie.</string>
+    <string name="approval_key_not_registered">Nie udało się zarejestrować na serwerze klucza zatwierdzania płatności tego telefonu. Kelo spróbuje ponownie później.</string>
     <string name="approval_pay_on_phone">Zatwierdzaj płatności w aplikacji Kelo na telefonie.</string>
 </resources>

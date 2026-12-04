@@ -45,10 +45,8 @@ from .memory_types import (
 from .memory_upkeep import (
     size_of,
     BACKUPS,
-    CAPS,
     fit_text,
     MEMORY_BUDGET,
-    PERSON_CAP,
     scrub,
     _norm,
     _sha,
@@ -91,7 +89,7 @@ _PRESERVATION_SECOND_PROMPT = _load_prompt("preservation_second.md", """You perf
 
 
 # -------------------------------------------------------------------------------------------------- step 6: pin and choose_targets
-def pin(home: Any, rel: str, as_of: str, cap: int) -> Pinned:
+def pin(home: Any, rel: str, as_of: str, cap: int | None) -> Pinned:
     """Step 6: Takes a snapshot of a file to reconcile, recording its line-numbered content, sha256, and budget posture."""
     root = home.root if hasattr(home, "root") else Path(home)
     p = root / rel
@@ -102,7 +100,7 @@ def pin(home: Any, rel: str, as_of: str, cap: int) -> Pinned:
     lines = text.splitlines()
     sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
     size = size_of(rel, text)
-    over_budget = size > cap
+    over_budget = cap is not None and size > cap
     pinned = Pinned(
         rel=rel,
         lines=lines,
@@ -484,7 +482,7 @@ def stage(
 
     candidate_size = size_of(pinned.rel, candidate_text)
     # Check cap posture: over cap and not shrinking -> refused
-    if candidate_size > pinned.cap and candidate_size >= pinned.size:
+    if pinned.cap is not None and candidate_size > pinned.cap and candidate_size >= pinned.size:
         raise RefusedError(f"Candidate size ({candidate_size}) exceeds cap ({pinned.cap}) and did not shrink from original size ({pinned.size})")
 
     # Compute touched and kept bytes
@@ -510,8 +508,8 @@ def stage(
         before_path=str(before_file),
         candidate_path=str(candidate_file),
         as_of=pinned.as_of,
-        cap=pinned.cap,
-        over_budget=candidate_size > pinned.cap,
+        cap=pinned.cap or 0,
+        over_budget=pinned.cap is not None and candidate_size > pinned.cap,
         edits=edits,
         salvage=salvage or [],
         touched_bytes=touched_bytes,

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The trip card under a message (server trip_card.py; TripCardView, TripCardRules): one word, line or plural per key. -->
+<resources>
+    <plurals name="trip_card_next_day">
+        <item quantity="one">+%1$d gün</item>
+        <item quantity="other">+%1$d gün</item>
+    </plurals>
+    <string name="trip_card_duration">%1$d sa %2$d dk</string>
+    <string name="trip_card_reference">Rezervasyon %1$s</string>
+    <string name="trip_card_zone_unknown">saat dilimi bilinmiyor</string>
+    <string name="trip_card_status_scheduled">Planlandı</string>
+    <string name="trip_card_status_delayed">Gecikmeli</string>
+    <string name="trip_card_status_departed">Kalktı</string>
+    <string name="trip_card_status_landed">İndi</string>
+    <string name="trip_card_status_cancelled">İptal edildi</string>
+    <string name="trip_card_status_diverted">Yön değiştirdi</string>
+    <string name="trip_card_gate">Kapı %1$s</string>
+    <string name="trip_card_terminal">Terminal %1$s</string>
+    <string name="trip_card_expected">Tahmini %1$s</string>
+    <string name="trip_card_departed_at">Kalkış %1$s</string>
+    <string name="trip_card_checked_page">Durum sayfası %1$s, kontrol: %2$s</string>
+    <string name="trip_card_checked">Durum kontrol edildi: %1$s</string>
+    <string name="trip_card_from_mail">%1$s tarafından gönderilen e-posta, %2$s</string>
+    <string name="trip_card_unconfirmed">Bir e-posta bu seyahat hakkında farklı bir şey söylüyor; onaylanmadı</string>
+    <string name="trip_card_kind_flight">Uçuş</string>
+    <string name="trip_card_kind_trip">Seyahat</string>
+    <string name="trip_card_kind_stay">Konaklama</string>
+    <string name="trip_card_kind_train">Tren</string>
+    <string name="trip_card_kind_parcel">Kargo</string>
+    <string name="trip_card_kind_other">Rezervasyon</string>
+</resources>

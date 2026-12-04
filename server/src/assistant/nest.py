@@ -44,7 +44,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 from . import netguard
 from . import nest_manifest as nm
-from .agent import Ours, Tool
+from .agent import Ours, OursError, Tool
 from .agent.fence import data as fenced_data, fence
 from .i18n import N_, t
 from .nest_drafts import github_repo
@@ -682,7 +682,8 @@ class Nest:
             except NestError as e:
                 data[did] = []
                 errors.append({"data": did, "error": str(e)})
-        ctx = {"data": data, "now": datetime.now().astimezone().isoformat(timespec="minutes"), "today": datetime.now().astimezone().strftime("%Y-%m-%d")}
+        now = self._now()
+        ctx = {"data": data, "now": now.isoformat(timespec="minutes"), "today": now.strftime("%Y-%m-%d")}
         comps = [c for c in (self._render(p, comp, ctx, lang) for comp in sc["components"]) if c is not None]
         return {"schema": nm.UI_SCHEMA, "package": p.id, "surface": s["id"], "place": s["place"], "title": _fill(nm.pick_text(sc.get("title") or s["title"], lang), ctx),
                 "components": comps, "errors": errors, "fetched_at": self.clock()}
@@ -960,7 +961,7 @@ class Nest:
             return {"status": "open", "url": a["url"]}
         if a["type"] == "store_add":
             self._check(p, "store")
-            vals = {k: _template(v, values, row) for k, v in a["values"].items()}
+            vals = {k: _template(v, values, row, self._now()) for k, v in a["values"].items()}
             rec = self.packages_store.add(p, a["collection"], vals)
             self._log(p, "store", a["collection"], "allowed")
             return {"status": "done", "message": done or t(SAVED, lang=lang), "refresh": True, "id": rec["_id"]}
@@ -995,17 +996,21 @@ class Nest:
                 else t(RUNS_TOOL, lang=lang, tool=prepared["tool"], name=name),
                 "sends": prepared.get("body") if a["type"] == "connector" else prepared.get("arguments"), "expires_in": CONFIRM_SECONDS}
 
+    def _now(self) -> datetime:
+        """The time in the owner's zone (the profile zone), from the injectable clock: the server's own zone is not the owner's."""
+        return datetime.fromtimestamp(self.clock(), self.store.owner_zone())
+
     def _prepare(self, p: Package, a: Mapping[str, Any], values: Mapping[str, Any], row: Any) -> dict[str, Any]:
         if a["type"] == "connector":
-            path = BINDING_RE.sub(lambda m: quote(str(_ref(m.group(1), values, row) or ""), safe=""), a["path"])
+            path = BINDING_RE.sub(lambda m: quote(str(_ref(m.group(1), values, row, self._now()) or ""), safe=""), a["path"])
             url = p.connect["base_url"].rstrip("/") + path
             u = urlsplit(url)
             if (u.hostname or "").lower() not in self.granted(p)["hosts"]:
                 raise NestError(t(DENIED, name=p.text("name")), 403)
-            body = _template(a.get("body"), values, row) if a.get("body") is not None else None
+            body = _template(a.get("body"), values, row, self._now()) if a.get("body") is not None else None
             return {"type": "connector", "method": a["method"], "url": url, "where": f"{u.hostname}{u.path}", "body": body}
         self._check(p, "hosts", (urlsplit(p.connect.get("url") or "").hostname or "").lower())
-        return {"type": "mcp", "tool": a["tool"], "arguments": _template(dict(a["arguments"]), values, row)}
+        return {"type": "mcp", "tool": a["tool"], "arguments": _template(dict(a["arguments"]), values, row, self._now())}
 
     async def _confirmed(self, p: Package, aid: str, token: str, lang: str | None) -> dict[str, Any]:
         self._sweep(self.clock())
@@ -1111,7 +1116,7 @@ class Nest:
             try:
                 p, col = find(args)
             except NestError as e:
-                return Ours(f"error: {e}")
+                return OursError(f"error: {e}")
             limit = max(1, min(int(args.get("limit") or 50), 200)) if str(args.get("limit") or "50").isdigit() else 50
             rows = self.packages_store.rows(p.id, col, limit=limit)
             return f"{len(rows)} entries of {p.id}/{col}, newest first:\n" + fenced_data(json.dumps(rows, ensure_ascii=False))
@@ -1121,10 +1126,10 @@ class Nest:
                 p, col = find(args)
                 values = args.get("values")
                 if not isinstance(values, dict):
-                    return Ours("error: values must be an object of the collection's fields")
+                    return OursError("error: values must be an object of the collection's fields")
                 rec = self.packages_store.add(p, col, values)
             except NestError as e:
-                return Ours(f"error: {e}")
+                return OursError(f"error: {e}")
             self._forget_cache(p.id)
             return Ours(f"Saved entry {rec['_id']} in {p.id}/{col}.")
 
@@ -1132,7 +1137,7 @@ class Nest:
             try:
                 p, col = find(args)
             except NestError as e:
-                return Ours(f"error: {e}")
+                return OursError(f"error: {e}")
             ok = self.packages_store.delete(p, col, str(args.get("id", "")))
             self._forget_cache(p.id)
             return Ours(f"Removed entry {args.get('id')}." if ok else "error: no entry with that id")
@@ -1292,32 +1297,32 @@ def txt_item(v: Any, ctx: Mapping[str, Any], row: Any, lang: str | None) -> str:
     return _fill(nm.pick_text(v, lang), ctx, row)[:300] if v else ""
 
 
-def _ref(ref: str, form: Mapping[str, Any], row: Any) -> Any:
+def _ref(ref: str, form: Mapping[str, Any], row: Any, now: datetime) -> Any:
     head, _, rest = ref.partition(".")
     if head == "form":
         return form.get(rest)
     if head == "item":
         return _get(row, rest)
     if head == "now":
-        return datetime.now().astimezone().isoformat(timespec="seconds")
+        return now.isoformat(timespec="seconds")
     if head == "today":
-        return datetime.now().astimezone().strftime("%Y-%m-%d")
+        return now.strftime("%Y-%m-%d")
     return None
 
 
-def _template(v: Any, form: Mapping[str, Any], row: Any) -> Any:
+def _template(v: Any, form: Mapping[str, Any], row: Any, now: datetime) -> Any:
     """A body, tool arguments or entry values with {{form.x}} / {{item.x}} / {{now}} / {{today}} filled in. A string that is exactly
     one binding keeps the value's type (a number stays a number)."""
     if isinstance(v, Mapping):
-        return {k: _template(x, form, row) for k, x in v.items()}
+        return {k: _template(x, form, row, now) for k, x in v.items()}
     if isinstance(v, (list, tuple)):
-        return [_template(x, form, row) for x in v]
+        return [_template(x, form, row, now) for x in v]
     if isinstance(v, str):
         m = BINDING_RE.fullmatch(v.strip())
         if m:
-            got = _ref(m.group(1), form, row)
+            got = _ref(m.group(1), form, row, now)
             return got if isinstance(got, (str, int, float, bool)) or got is None else str(got)
-        return BINDING_RE.sub(lambda mm: _plain_value(_ref(mm.group(1), form, row)), v)
+        return BINDING_RE.sub(lambda mm: _plain_value(_ref(mm.group(1), form, row, now)), v)
     return v
 
 

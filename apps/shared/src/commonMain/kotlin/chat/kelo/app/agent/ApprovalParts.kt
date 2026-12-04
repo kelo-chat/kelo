@@ -108,7 +108,7 @@ fun PendingApprovalBody(
         // the chat's own purchase card: where, what, how much, which card
         val item = ChatItem.Approval(
             key = a.id, id = a.id, name = a.event.name, args = "", detail = a.event.detail, label = a.event.label,
-            payment = payment, card = a.event.card,
+            payment = payment, card = a.event.card, signable = a.event.signable,   // signed here too: the key line shows above Allow
             send = when {
                 working -> chat.kelo.app.chat.CardSend.Working
                 cardError != null -> chat.kelo.app.chat.CardSend.Failed(cardError)
@@ -122,10 +122,10 @@ fun PendingApprovalBody(
         var rememberSite by remember(a.id) { mutableStateOf(false) }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(KeloIcons.Shield, contentDescription = null, tint = c.accent)
-            Text(chat.kelo.app.chat.ChatAsks.question(a.event.ask) ?: a.event.label.ifBlank { a.event.name }.let { w -> string(Res.string.chat_approval_ask, chat.kelo.app.chat.ProviderConsentRules.askWord(w, textLocale().language), chat.kelo.app.chat.ProviderConsentRules.objectParticle(w)) }, style = MaterialTheme.typography.titleMedium,
+            chat.kelo.app.chat.ApprovalValueText(chat.kelo.app.chat.ChatAsks.question(a.event.ask) ?: a.event.label.ifBlank { a.event.name }.let { w -> string(Res.string.chat_approval_ask, chat.kelo.app.chat.ProviderConsentRules.askWord(w, textLocale().language), chat.kelo.app.chat.ProviderConsentRules.objectParticle(w)) }, style = MaterialTheme.typography.titleMedium,
                 color = c.ink, modifier = Modifier.weight(1f))
         }
-        if (a.site.isNotBlank() && a.event.lines.isEmpty()) MutedText(a.site, small = true)
+        if (a.site.isNotBlank() && a.event.lines.isEmpty()) chat.kelo.app.chat.ApprovalValueText(a.site, style = MaterialTheme.typography.bodySmall, color = c.muted)
         val editable = a.event.editable
         a.event.preapproval?.let { PreapprovalFacts(it) }
             ?: chat.kelo.app.chat.ApprovalFacts(if (editable != null) ApprovalEditRules.withoutMessage(a.event.lines, editable) else a.event.lines, a.event.detail.takeIf { editable == null })
@@ -137,6 +137,7 @@ fun PendingApprovalBody(
         if (a.canRemember && a.site.isNotBlank() && a.event.payment == null) {
             RememberSiteCheck(a.site, rememberSite, enabled = !working) { rememberSite = it }
         }
+        if (a.event.signable) chat.kelo.app.approval.ApprovalKeyLine()   // a paying click or tap signed here: this phone's key could not be registered
         if (RecipientRules.canAlways(a.event.offers)) {
             RecipientChoices(a.event.offers, enabled = !working) { answer ->
                 onAnswer(answer.approve, false, false, answer == RecipientRules.Answer.ALWAYS)
@@ -167,7 +168,7 @@ fun RememberSiteCheck(site: String, checked: Boolean, enabled: Boolean, onChange
             Checkbox(checked, null, enabled = enabled, colors = CheckboxDefaults.colors(checkedColor = c.accent))
             Text(string(Res.string.approval_remember_site), style = MaterialTheme.typography.bodyMedium, color = c.ink)
         }
-        Text(string(Res.string.approval_remember_scope, site), style = MaterialTheme.typography.bodySmall, color = c.muted,
+        chat.kelo.app.chat.ApprovalValueText(string(Res.string.approval_remember_scope, site), style = MaterialTheme.typography.bodySmall, color = c.muted,
             modifier = Modifier.padding(start = 48.dp))
     }
 }
@@ -185,9 +186,9 @@ fun HumanCheckBody(a: PendingApproval, working: Boolean, onSolve: () -> Unit, on
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(KeloIcons.User, contentDescription = null, tint = c.accent)
-                Text(a.event.ask.ifBlank { string(Res.string.handover_device_open) }, style = MaterialTheme.typography.titleMedium, color = c.ink, modifier = Modifier.weight(1f))
+                chat.kelo.app.chat.ApprovalValueText(a.event.ask.ifBlank { string(Res.string.handover_device_open) }, style = MaterialTheme.typography.titleMedium, color = c.ink, modifier = Modifier.weight(1f))
             }
-            a.event.detail?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = c.muted) }
+            a.event.detail?.takeIf { it.isNotBlank() }?.let { chat.kelo.app.chat.ApprovalValueText(it, style = MaterialTheme.typography.bodyMedium, color = c.muted) }
             if (a.askedAt > 0) Text(string(Res.string.agent_perm_asked, relText(a.askedAt)), style = MaterialTheme.typography.labelSmall, color = c.muted)
             PrimaryButton(string(Res.string.handover_device_open), enabled = !working, modifier = Modifier.fillMaxWidth(), onClick = onSolve)
             SecondaryButton(string(Res.string.live_done), enabled = !working, modifier = Modifier.fillMaxWidth(), onClick = onDone)
@@ -205,7 +206,7 @@ fun HumanCheckBody(a: PendingApproval, working: Boolean, onSolve: () -> Unit, on
                 style = MaterialTheme.typography.titleMedium, color = c.ink, modifier = Modifier.weight(1f))
         }
         val step = a.event.check?.name.orEmpty()
-        if (verify && step.isNotBlank()) Text(step, style = MaterialTheme.typography.bodyMedium, color = c.ink)
+        if (verify && step.isNotBlank()) chat.kelo.app.chat.ApprovalValueText(step, style = MaterialTheme.typography.bodyMedium, color = c.ink)
         Text(string(when { approveStep -> Res.string.handover_verify_approve_body; verify -> Res.string.handover_verify_body; else -> Res.string.handover_body }), style = MaterialTheme.typography.bodyMedium, color = c.muted)
         if (a.askedAt > 0) Text(string(Res.string.agent_perm_asked, relText(a.askedAt)), style = MaterialTheme.typography.labelSmall, color = c.muted)
         if (approveStep) {
@@ -224,7 +225,7 @@ fun RuleRow(r: ApprovalRule, onRevoke: () -> Unit) {
     var confirm by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(r.site, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            chat.kelo.app.chat.ApprovalValueText(r.site, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = c.ink)
             Text(ruleKind(r), style = MaterialTheme.typography.bodySmall, color = c.muted)
             Text(plural(Res.plurals.agent_rule_uses, r.uses, r.uses), style = MaterialTheme.typography.labelSmall, color = c.muted)
         }

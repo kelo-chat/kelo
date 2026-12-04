@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
+from collections.abc import Iterable
+from datetime import date
 from typing import Any
 
-from .items import UpcomingItem, from_row, same_thing
+from .items import UpcomingItem, from_row, own_when, same_thing
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS follow_items (
@@ -24,7 +27,9 @@ CREATE TABLE IF NOT EXISTS follow_items (
     prep TEXT NOT NULL DEFAULT '[]',
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
-    aliases TEXT NOT NULL DEFAULT '[]'
+    aliases TEXT NOT NULL DEFAULT '[]',
+    outside_title TEXT NOT NULL DEFAULT '',
+    outside_place TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS follow_checks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -42,6 +47,7 @@ CREATE TABLE IF NOT EXISTS follow_checks (
     state TEXT NOT NULL DEFAULT 'active',
     consecutive_errors INTEGER NOT NULL DEFAULT 0,
     last_error TEXT NOT NULL DEFAULT '',
+    told TEXT NOT NULL DEFAULT '{}',
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_follow_checks_item ON follow_checks(item_key);
@@ -52,14 +58,20 @@ CREATE TABLE IF NOT EXISTS follow_readings (
     at REAL NOT NULL,
     ok INTEGER NOT NULL DEFAULT 1,
     fields TEXT NOT NULL DEFAULT '{}',
-    detail TEXT NOT NULL DEFAULT ''
+    detail TEXT NOT NULL DEFAULT '',
+    page TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_follow_readings_check ON follow_readings(check_id, at);
 CREATE TABLE IF NOT EXISTS follow_removed (
     key TEXT NOT NULL,
     starts_at REAL NOT NULL,
     removed_at REAL NOT NULL,
+    own_when TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (key, starts_at)
+);
+CREATE TABLE IF NOT EXISTS follow_series_off (
+    series TEXT PRIMARY KEY,
+    removed_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS follow_usage (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -72,9 +84,9 @@ CREATE TABLE IF NOT EXISTS follow_usage (
 """
 
 
-ITEM_COLS = ("key", "kind", "title", "starts_at", "ends_at", "place", "refs", "source", "state", "plan", "prep", "created_at", "updated_at", "aliases")
-CHECK_COLS = ("id", "item_key", "kind", "refs", "fields", "from_offset", "until_offset", "window_start", "window_end", "every_minutes", "next_at", "last_at", "state", "consecutive_errors", "last_error", "created_at")
-READING_COLS = ("id", "check_id", "at", "ok", "fields", "detail")
+ITEM_COLS = ("key", "kind", "title", "starts_at", "ends_at", "place", "refs", "source", "state", "plan", "prep", "created_at", "updated_at", "aliases", "status_page", "outside_title", "outside_place", "series", "judged")
+CHECK_COLS = ("id", "item_key", "kind", "refs", "fields", "from_offset", "until_offset", "window_start", "window_end", "every_minutes", "next_at", "last_at", "state", "consecutive_errors", "last_error", "told", "created_at")
+READING_COLS = ("id", "check_id", "at", "ok", "fields", "detail", "page")
 
 
 def _to_dict(row: Any, cols: tuple[str, ...]) -> dict[str, Any]:
@@ -85,6 +97,18 @@ def _to_dict(row: Any, cols: tuple[str, ...]) -> dict[str, Any]:
     if isinstance(row, (tuple, list)):
         return {cols[i]: row[i] for i in range(min(len(cols), len(row)))}
     return {}
+
+
+def _day_of_key(key: str) -> str:
+    """The own day in the two all-day ids Kelo builds from the event's day (phone, CalDAV), else "". Only ids Kelo builds from an all-day
+    event's own day: a Nest id or a provider id is never read as a day."""
+    m = re.fullmatch(r"cal:phone:(\d{4}-\d{2}-\d{2}):[0-9a-f]{10}", key) or re.fullmatch(r"cal:caldav:[0-9a-f]{10}:(\d{4}-\d{2}-\d{2})", key)
+    if not m:
+        return ""
+    try:
+        return date.fromisoformat(m.group(1)).isoformat()
+    except ValueError:
+        return ""
 
 
 class FollowStore:
@@ -103,10 +127,34 @@ class FollowStore:
         with self._lock:
             self._db.row_factory = sqlite3.Row
             self._db.executescript(SCHEMA)
+            self._db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
             cols = [r[1] for r in self._db.execute("PRAGMA table_info(follow_items)").fetchall()]
             if "aliases" not in cols:   # a database from before the aliases column
                 self._db.execute("ALTER TABLE follow_items ADD COLUMN aliases TEXT NOT NULL DEFAULT '[]'")
+            for col in ("outside_title", "outside_place"):   # a database from before the words someone else wrote were kept apart
+                if col not in cols:
+                    self._db.execute(f"ALTER TABLE follow_items ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+            if "status_page" not in cols:   # a database from before the status page column: the flight's found status page address
+                self._db.execute("ALTER TABLE follow_items ADD COLUMN status_page TEXT NOT NULL DEFAULT ''")
+            for col, default in (("series", "'[]'"), ("judged", "''")):   # series: the calendar series ids; judged: "" before the judge's care call, "care" or "kept"
+                if col not in cols:
+                    self._db.execute(f"ALTER TABLE follow_items ADD COLUMN {col} TEXT NOT NULL DEFAULT {default}")
+            check_cols = [r[1] for r in self._db.execute("PRAGMA table_info(follow_checks)").fetchall()]
+            if "told" not in check_cols:   # a database from before the told column: the last value told of each watched field
+                self._db.execute("ALTER TABLE follow_checks ADD COLUMN told TEXT NOT NULL DEFAULT '{}'")
+            reading_cols = [r[1] for r in self._db.execute("PRAGMA table_info(follow_readings)").fetchall()]
+            if "page" not in reading_cols:   # a database from before the trip card: which page a reading came from
+                self._db.execute("ALTER TABLE follow_readings ADD COLUMN page TEXT NOT NULL DEFAULT ''")
+            removed_cols = [r[1] for r in self._db.execute("PRAGMA table_info(follow_removed)").fetchall()]
+            if "own_when" not in removed_cols:   # a database from before tombstones kept the event's own day
+                self._db.execute("ALTER TABLE follow_removed ADD COLUMN own_when TEXT NOT NULL DEFAULT ''")
+                for key, starts_at in self._db.execute("SELECT key, starts_at FROM follow_removed").fetchall():
+                    day = _day_of_key(key)
+                    if day:
+                        self._db.execute("UPDATE follow_removed SET own_when = ? WHERE key = ? AND starts_at = ?", (day, key, starts_at))
             self._db.commit()
+            from .event_keys import migrate as migrate_event_keys   # local: the migration reads items.py (which imports this package)
+            migrate_event_keys(self._db)   # once per database: event keys without title words (p-follow-outside-titles)
         self.merge_duplicates()
 
     def _run(self, sql: str, params: tuple[Any, ...] = ()) -> sqlite3.Cursor:
@@ -128,6 +176,13 @@ class FollowStore:
             row = cur.fetchone()
             return dict(zip(cols, row, strict=False)) if row else None
 
+    # ---- one-time flags (the same meta table the server keeps its settings in) ----
+    def has_flag(self, key: str) -> bool:
+        return self._one("SELECT 1 AS x FROM meta WHERE key = ?", (key,)) is not None
+
+    def set_flag(self, key: str) -> None:
+        self._run("INSERT INTO meta(key, value) VALUES(?, '1') ON CONFLICT(key) DO UPDATE SET value = '1'", (key,))
+
     # ---- items -----------------------------------------------------------------
     def save_item(self, item: UpcomingItem, plan: dict[str, Any] | None = None, state: str = "planned",
                   prep: list[dict[str, Any]] | None = None) -> None:
@@ -136,19 +191,37 @@ class FollowStore:
         plan_json = json.dumps(plan or {})
         prep_json = json.dumps(prep or [])
         refs_json = json.dumps(item.refs or {})
+        before = self._one("SELECT refs, status_page, series FROM follow_items WHERE key = ?", (item.key,))
+        series_json = json.dumps(sorted({*json.loads((before or {}).get("series") or "[]"), *item.series}))   # the union: a series id is never forgotten
         self._run(
-            "INSERT INTO follow_items(key, kind, title, starts_at, ends_at, place, refs, source, state, plan, prep, created_at, updated_at) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "INSERT INTO follow_items(key, kind, title, starts_at, ends_at, place, refs, source, state, plan, prep, created_at, updated_at, "
+            "outside_title, outside_place, series) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(key) DO UPDATE SET kind=excluded.kind, title=excluded.title, starts_at=excluded.starts_at, "
             "ends_at=excluded.ends_at, place=excluded.place, refs=excluded.refs, source=excluded.source, state=excluded.state, "
-            "plan=excluded.plan, prep=excluded.prep, updated_at=excluded.updated_at",
+            "plan=excluded.plan, prep=excluded.prep, updated_at=excluded.updated_at, outside_title=excluded.outside_title, "
+            "outside_place=excluded.outside_place, series=excluded.series",
             (item.key, item.kind, item.title, item.starts_at, item.ends_at, item.place, refs_json, item.source,
-             state, plan_json, prep_json, now, now),
+             state, plan_json, prep_json, now, now, item.outside_title, item.outside_place, series_json),
         )
+        if before is not None and before["status_page"] and self._flight_of(before["refs"]) != self._flight_of(refs_json):
+            self.clear_status_page(item.key)   # another flight or date: the kept status page is the old flight's
         if item.aliases:
             self.add_aliases(item.key, list(item.aliases))
         if is_new and self.on_saved is not None:
             self.on_saved(item.key)
+
+    @staticmethod
+    def _flight_of(refs: Any) -> tuple[str, str]:
+        """(flight, date) of a stored refs JSON or dict: what a status page belongs to."""
+        d = json.loads(refs) if isinstance(refs, str) else (refs or {})
+        return str(d.get("flight") or ""), str(d.get("date") or "")
+
+    def set_status_page(self, key: str, url: str) -> None:
+        """Keeps the https address of the flight's status page with the item (found by search, or the operator's template)."""
+        self._run("UPDATE follow_items SET status_page = ? WHERE key = ?", (url, key))
+
+    def clear_status_page(self, key: str) -> None:
+        self._run("UPDATE follow_items SET status_page = '' WHERE key = ?", (key,))
 
     def get_item(self, key: str) -> dict[str, Any] | None:
         row = self._one("SELECT * FROM follow_items WHERE key = ?", (key,))
@@ -198,16 +271,30 @@ class FollowStore:
         if it is None:
             return False
         now = self.clock()
+        own = own_when(it.get("refs") or {})
         for k in [key, *it.get("aliases", [])]:
-            self._run("INSERT OR REPLACE INTO follow_removed(key, starts_at, removed_at) VALUES(?, ?, ?)",
-                      (k, float(it["starts_at"]), now))
+            self._run("INSERT OR REPLACE INTO follow_removed(key, starts_at, removed_at, own_when) VALUES(?, ?, ?, ?)",
+                      (k, float(it["starts_at"]), now, own))
         self.delete_item(key)
         return True
 
-    def is_removed(self, key: str, starts_at: float) -> bool:
-        """True when the owner removed this key for this start time. A calendar event that moved (another start time) is new again;
-        a start within ten minutes is the same thing (the same tolerance as items.same_thing)."""
-        row = self._one("SELECT 1 AS hit FROM follow_removed WHERE key = ? AND ABS(starts_at - ?) <= 600", (key, float(starts_at)))
+    def series_off(self, series: str | Iterable[str] | None) -> bool:
+        """True when the owner took any of these calendar series off the list (taking one date off takes all its dates off)."""
+        ids = [series] if isinstance(series, str) else [x for x in (series or ()) if x]
+        return bool(ids) and any(self._one("SELECT 1 AS hit FROM follow_series_off WHERE series = ?", (x,)) for x in ids if x)
+
+    def set_series_off(self, ids: Iterable[str]) -> None:
+        for x in ids:
+            if x:
+                self._run("INSERT OR IGNORE INTO follow_series_off(series, removed_at) VALUES(?, ?)", (x, self.clock()))
+
+    def is_removed(self, key: str, starts_at: float, own: str = "") -> bool:
+        """True when the owner removed this key for this event. An item whose time is written without a zone (an all-day day, a time
+        said in chat) is the same event on the same own day (and time), wherever its midnight was put. Anything else is the same event
+        when it starts within ten minutes (the same tolerance as items.same_thing). An event that moved to another day or start is new again."""
+        row = self._one("SELECT 1 AS hit FROM follow_removed WHERE key = ? AND "
+                        "CASE WHEN own_when != '' AND ? != '' THEN own_when = ? ELSE ABS(starts_at - ?) <= 600 END",
+                        (key, own, own, float(starts_at)))
         return row is not None
 
     def _history(self, key: str) -> int:
@@ -278,6 +365,7 @@ class FollowStore:
         d["plan"] = json.loads(d["plan"] or "{}") if isinstance(d.get("plan"), str) else (d.get("plan") or {})
         d["prep"] = json.loads(d["prep"] or "[]") if isinstance(d.get("prep"), str) else (d.get("prep") or [])
         d["aliases"] = json.loads(d.get("aliases") or "[]") if isinstance(d.get("aliases"), str) else (d.get("aliases") or [])
+        d["series"] = json.loads(d.get("series") or "[]") if isinstance(d.get("series"), str) else (d.get("series") or [])
         return d
 
     # ---- checks ----------------------------------------------------------------
@@ -328,7 +416,7 @@ class FollowStore:
         params = []
         for k, v in fields.items():
             sets.append(f"{k} = ?")
-            if k in ("refs", "fields"):
+            if k in ("refs", "fields", "told"):
                 params.append(json.dumps(v))
             else:
                 params.append(v)
@@ -343,6 +431,7 @@ class FollowStore:
         d = _to_dict(row, CHECK_COLS)
         d["refs"] = json.loads(d["refs"] or "{}") if isinstance(d.get("refs"), str) else (d.get("refs") or {})
         d["fields"] = json.loads(d["fields"] or "[]") if isinstance(d.get("fields"), str) else (d.get("fields") or [])
+        d["told"] = json.loads(d["told"] or "{}") if isinstance(d.get("told"), str) else (d.get("told") or {})
         return d
 
     def stop_item(self, key: str) -> bool:
@@ -353,10 +442,11 @@ class FollowStore:
         return False
 
     # ---- readings --------------------------------------------------------------
-    def save_reading(self, check_id: int, at: float, ok: bool, fields: dict[str, Any], detail: str = "") -> int:
+    def save_reading(self, check_id: int, at: float, ok: bool, fields: dict[str, Any], detail: str = "", page: str = "") -> int:
+        """`page`: the status page the reading came from (a reading from another flight source has none): the trip card names a host only from it."""
         cur = self._run(
-            "INSERT INTO follow_readings(check_id, at, ok, fields, detail) VALUES(?, ?, ?, ?, ?)",
-            (check_id, at, 1 if ok else 0, json.dumps(fields or {}), detail),
+            "INSERT INTO follow_readings(check_id, at, ok, fields, detail, page) VALUES(?, ?, ?, ?, ?, ?)",
+            (check_id, at, 1 if ok else 0, json.dumps(fields or {}), detail, page),
         )
         return int(cur.lastrowid or 0)
 

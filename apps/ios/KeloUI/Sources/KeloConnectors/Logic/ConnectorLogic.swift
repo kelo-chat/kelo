@@ -131,6 +131,9 @@ public enum ConnectorLogic {
     /// The largest key file read from the document picker (a Google service account JSON is a few KB).
     public static let maxKeyFile = 64 * 1024
 
+    /// The size in whole kilobytes (rounded up) of a key file too large to read, nil when it is not too large.
+    public static func keyFileTooLargeKB(_ size: Int) -> Int? { size > maxKeyFile ? (size + 1023) / 1024 : nil }
+
     /// A picked key file's text, nil when too large or not UTF-8.
     public static func keyFileText(_ data: Data) -> String? {
         guard data.count <= maxKeyFile else { return nil }

@@ -20,10 +20,10 @@ public enum BriefingSettingsRules {
 
     public static func sectionOn(_ b: BriefingSettings, _ id: String) -> Bool { b.sections[id] ?? true }
 
-    /// A key the owner pastes: one line, no spaces, 8...512 characters (the server checks it with a real request).
+    /// A key the owner pastes: one line, no spaces, at least 8 characters (the server checks it with a real request).
     public static func keyOK(_ key: String) -> Bool {
         let t = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (8...512).contains(t.count) && !t.contains(where: \.isWhitespace)
+        return t.count >= 8 && !t.contains(where: \.isWhitespace)
     }
 
     /// The quiet "weather shows once location is allowed" line: the weather is in the briefing, and there is no location to use.
@@ -240,7 +240,7 @@ private struct BriefingKeySheet: View {
         VStack(alignment: .leading, spacing: 10) {
             SheetHeader(name, onClose: onClose)
             MutedText(L(id == "kma" ? R.string.briefing_key_help_kma : R.string.briefing_key_help_weatherapi), small: true)
-            KeloTextField(L(R.string.briefing_key_placeholder), text: $key, secure: true, keyboard: .ascii, maxLength: 512)
+            KeloTextField(L(R.string.briefing_key_placeholder), text: $key, secure: true, keyboard: .ascii)
             if !model.keyError.isEmpty { ErrorText(model.keyError, small: true) }
             PrimaryButton(L(R.string.briefing_key_save), enabled: !model.keyBusy && BriefingSettingsRules.keyOK(key), busy: model.keyBusy) {
                 model.saveKey(id, key: key)

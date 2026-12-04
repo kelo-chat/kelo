@@ -181,7 +181,7 @@ class AgentViewModel(
     /** Back on after a pause (422: a one-time job whose time has passed; the server says so). */
     fun resumeSchedule(id: Long) = schedulePart.resumeSchedule(id)
 
-    suspend fun scheduleRuns(id: Long): List<ScheduleRun> = schedulePart.scheduleRuns(id)
+    suspend fun scheduleRuns(id: Long, limit: Int = RUN_PAGE): List<ScheduleRun> = schedulePart.scheduleRuns(id, limit)
 
     /** What a schedule may do without asking (allowed once at setup), and taking one back. */
     suspend fun scheduleGrants(id: Long): List<ScheduleGrant> = schedulePart.scheduleGrants(id)

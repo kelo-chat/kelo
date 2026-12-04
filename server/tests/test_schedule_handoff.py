@@ -159,7 +159,7 @@ async def test_the_delegate_text_asks_for_every_instruction_the_job_needs(tmp_pa
     app = create_app(settings(tmp_path), tools=[], stream_fn=Brain(), with_worker_tools=True)
     tool = next(t for t in app.state.tools if t.name == "delegate")
     assert "every instruction of the request that belongs to the job's part" in tool.description
-    assert "what to record and where" in tool.description
+    assert "as the user gave it" in tool.description and "Add no steps or checks of your own" in tool.description   # the owner-directed wording (2026-11-30): their instruction as given, nothing added
     assert "its report reaches the user by itself" in server.SCHEDULE_NOTE
 
 

@@ -67,15 +67,15 @@ internal fun CalDavConnect(c: Connector, onChanged: () -> Unit, onNotify: ((Stri
             MutedText(string(Res.string.caldav_help), small = true)
             FieldLabel(string(Res.string.caldav_url))
             KeloTextField(
-                url, { url = it }, string(Res.string.caldav_url_hint), maxLength = 300,
+                url, { url = it }, string(Res.string.caldav_url_hint),
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
             )
             KeloTextField(
-                user, { user = it }, string(Res.string.caldav_user), maxLength = 200,
+                user, { user = it }, string(Res.string.caldav_user),
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Email),
             )
             KeloTextField(
-                password, { password = it }, string(Res.string.mail_password), password = true, maxLength = 200,
+                password, { password = it }, string(Res.string.mail_password), password = true,
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
             )
             PrimaryButton(

@@ -88,7 +88,7 @@ import KeloShared
         let name = name.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return }
         jobs.run { [self] in
-            do { host.setProfile(try await api.updateProfile(["agent_name": String(name.prefix(60))])) }
+            do { host.setProfile(try await api.updateProfile(["agent_name": name])) }
             catch { notice = ApiMessage.text(error) }
         }
     }

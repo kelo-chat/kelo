@@ -25,7 +25,6 @@
     <string name="follow_summary_lead_flight">出發前一天提醒</string>
     <string name="follow_summary_lead_general">前一天提醒</string>
     <string name="follow_summary_lead_hours">提前 %1$d 小時提醒</string>
-    <string name="follow_summary_prep_checkin">報到開放後準備</string>
     <string name="follow_summary_prep_general">準備 %1$s</string>
     <string name="follow_summary_watch_changes">確認變更事項</string>
     <string name="follow_summary_default">關注行程</string>

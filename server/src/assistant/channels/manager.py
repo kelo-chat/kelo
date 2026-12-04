@@ -26,25 +26,29 @@ import hmac
 import inspect
 import json
 import logging
+import math
 import random
 import re
 import secrets
 import time
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, AsyncIterator, Callable
 
 from fastapi import HTTPException
 
 from .. import effects
 from .. import i18n
 from ..home import HomeError
-from ..i18n import NAMES, t
+from ..i18n import N_, NAMES, t
 from ..privacy_guard import CATEGORY_LABELS
 from ..reply_text import ReplyText
+from ..room_parts import NoRoom, room_budget, tokens_of
 from ..repeats import collapse_repeat
-from .base import (Button, Callback, Channel, ChannelAuthError, ChannelConflict, ChannelRetry, Incoming, Membership)
+from ..windows import Window, lookup
+from .base import (Button, Callback, Channel, ChannelAuthError, ChannelConflict, ChannelPartFailed, ChannelRetry, Incoming, Membership)
 from .discord import Discord
-from .rooms import UNCLEAR, RoomJudge, Rooms
+from .rooms import UNCLEAR, RoomJudge, Rooms, judge_size
 from .slack import Slack
 from .telegram import Telegram
 
@@ -56,12 +60,21 @@ TYPING_EVERY = 4.0
 FOLLOW_WAIT = 25
 JOB_TURN_POLL = 0.5                # a handed-over job's next turn is looked for this often ...
 JOB_TURN_WAIT = 6                  # ... this many times in a row before the job is let go
-MAX_BACKOFF = 300
+MAX_BACKOFF = 300   # OPEN p-caps-owner-texts (no source): the longest Retry-After waited in place; a longer one ends the sending and tells the owner
 TAP_SECONDS = 3600
 MAX_TAP_OPTIONS = 6
-GROUP_LOG = 20                          # lines of a group's talk the bot is given as context
-GROUP_LINE = 500                        # characters kept of one such line
+# the owner's notices when a group message or a reply does not fit the model's room (told by how much)
+GROUP_TOO_LARGE = N_("A message in \"{group}\" is too large for the model's room: it is {over} tokens more than fits, so I did not answer it. "
+                   "Ask again with a shorter message, or in the app.")
+GROUP_REPLY_TOO_LARGE = N_("I could not check my reply against this group's rules: it is too large for the model's room, so I did not post it.")
+JUDGE_TOO_LARGE = N_("I held back a reply in \"{group}\": to check it against the rules of that group it is {over} tokens too large for the "
+                   "model's room, so it was not posted. If it is fine, tell me to post it.")
+# the model's note when the group's last lines do not fit its room: the oldest are left out and it is said
+GROUP_TRIM_NOTE = ("{n} earlier lines of this group are not in this turn: they did not fit the model's room, so only the newest lines are "
+                   "shown. The owner can read the whole group in the group chat.")
+GROUP_LOG = 20                          # OPEN p-caps-memory-reads: Q-C8 (owner 11-29 recommendation was to drop the last-20 limit; not confirmed)
 GROUP_TOOLS = ("web_search", "web_fetch", "weather")    # the only tools a group turn has
+# source: owner 2026-11-30 item 36 (kept at this value; asked again after his 2026-11-29 drop decision because nothing else bounds a run that makes a new call each step)
 GROUP_STEPS = 6
 GROUP_SYSTEM = (
     "You are {name}, an assistant that someone added to the {platform} group \"{group}\". Your reply is posted in this group and "
@@ -117,6 +130,7 @@ class ChannelManager:
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._chats: dict[str, set[asyncio.Task[None]]] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+        self._holder: dict[str, asyncio.Task[Any]] = {}              # the task that holds a channel's chat lock now (see _wait_unlocked)
         self._turn: dict[str, Any] = {}
         self._cards: dict[str, Card] = {}
         self._taps: dict[str, tuple[str, str, float, str]] = {}     # token -> (channel, option text, expires, group)
@@ -354,30 +368,119 @@ class ChannelManager:
         self._update(cid, groups=groups, group_log=logs)
 
     # ------------------------------------------------------------------------------------------------------------ sending
-    async def _send(self, ch: Channel, chat_id: str, text: str, buttons: list[list[Button]] | None = None, reply_to: str = "") -> str:
-        """Sends, waiting out a rate limit a few times. "" when it could not be sent (never raises for a platform problem)."""
-        for _ in range(SENDING_TRIES):
+    async def _send(self, ch: Channel, chat_id: str, text: str, buttons: list[list[Button]] | None = None, reply_to: str = "", *,
+                    final: bool = False) -> str:
+        """Sends, waiting out a rate limit. A long text goes out as several messages: a retry resumes at the part that failed (no part
+        is sent twice) after the provider's own Retry-After; it gives up after SENDING_TRIES waits that moved nothing. When the sending
+        ends before the last part, the owner is told (the app's notification, and one line in the messenger). "" when it could not
+        be sent (never raises for a platform problem)."""
+        done, tries = 0, 0
+        while True:
+            args: tuple[Any, ...] = (chat_id, text, buttons, reply_to) if reply_to else (chat_id, text, buttons)
             try:
-                return await ch.send(chat_id, text, buttons, reply_to) if reply_to else await ch.send(chat_id, text, buttons)
+                return await ch.send(*args, start=done) if done else await ch.send(*args)
             except ChannelRetry as e:
-                await self._sleep(min(e.after, MAX_BACKOFF))
+                tries = 0 if e.done > done else tries + 1
+                done = max(done, e.done)
+                if tries >= SENDING_TRIES:
+                    await self._sending_ended(ch, chat_id)
+                    return ""
+                if e.after > MAX_BACKOFF:               # asked to wait longer than the bound: nothing is slept, nothing is retried sooner
+                    await self._sending_ended(ch, chat_id, wait=e.after)
+                    return ""
+                await self._wait_unlocked(ch.id, e.after, release=final)   # the provider's own Retry-After, as it asks
             except ChannelAuthError as e:
                 self._auth_failed(ch.id, getattr(e, "notice", ""))
                 return ""
+            except ChannelPartFailed as e:
+                log.info("%s: a part of a message was refused (%s) after %d parts went out", ch.id, type(e).__name__, e.done)
+                await self._sending_ended(ch, chat_id)
+                return ""
             except (ChannelConflict, ValueError) as e:
                 log.info("%s: a message was not sent (%s)", ch.id, type(e).__name__)
+                await self._sending_ended(ch, chat_id)
                 return ""
-        return ""
+            except Exception as e:  # noqa: BLE001 - an unexpected channel failure is told too, never silent (CancelledError is not one)
+                log.warning("%s: a message was not sent (%s)", ch.id, type(e).__name__)
+                await self._sending_ended(ch, chat_id)
+                return ""
 
-    async def _edit(self, ch: Channel, chat_id: str, message_id: str, text: str) -> None:
+    async def _sending_ended(self, ch: Channel, chat_id: str, *, wait: float = 0.0) -> None:
+        """A message did not reach its messenger in full: the owner is told in the app (a notification), and the messenger gets one
+        line that the rest is there. `wait`: the messenger asked for a longer wait than is waited (the words say it in minutes,
+        hours or days, whichever fits).
+        Code-written text in the app's language; nothing here can raise."""
+        name = self.names.get(ch.id, ch.id)
+        if wait:                              # the asked wait as it is, in the largest unit that fits, rounded up (unit sizes only)
+            minute, hour, day = 60, 3600, 86400
+            if wait <= hour:
+                body = t("{platform} asked Kelo to wait about {minutes} minutes; the rest is in the Kelo app.", platform=name,
+                         minutes=math.ceil(wait / minute))
+            elif wait <= day:
+                body = t("{platform} asked Kelo to wait about {n} hours; the rest is in the Kelo app.", platform=name,
+                         n=math.ceil(wait / hour))
+            else:
+                body = t("{platform} asked Kelo to wait about {n} days; the rest is in the Kelo app.", platform=name,
+                         n=math.ceil(wait / day))
+        else:
+            body = t("The rest of the message is in the Kelo app.")
+        try:   # mirror=False: this row is never sent back through the messenger that just failed (that loop had no end)
+            self.activity.notify("task_failed", t("A message did not reach {platform} in full", platform=name), body, mirror=False)
+        except Exception:  # noqa: BLE001 - telling the owner never breaks the sending
+            log.warning("%s: could not tell the owner that a message ended early", ch.id)
+        try:
+            await ch.send(chat_id, t("The rest of the message is in the Kelo app."))
+        except Exception:  # noqa: BLE001 - the line is a courtesy; the notification in the app already told the owner
+            log.info("%s: the line about the rest could not be sent", ch.id)
+
+    async def _edit(self, ch: Channel, chat_id: str, message_id: str, text: str, *, final: bool = False) -> None:
+        """An edit (a card's status) waits like a send, off the chat lock. A longer asked wait than MAX_BACKOFF is not slept: the edit
+        ends and the message keeps the text it has (an edit is a status line, not content: not told)."""
         for _ in range(SENDING_TRIES):
             try:
                 await ch.edit(chat_id, message_id, text)
                 return
             except ChannelRetry as e:
-                await self._sleep(min(e.after, MAX_BACKOFF))
+                if e.after > MAX_BACKOFF:
+                    return
+                await self._wait_unlocked(ch.id, e.after, release=final)
             except (ChannelAuthError, ChannelConflict, ValueError):
                 return
+
+    async def _wait_unlocked(self, cid: str, seconds: float, *, release: bool = False) -> None:
+        """A platform's wait. `release` is set only for the final parts of a reply, sent after its turn has finished: then the task
+        that holds the channel's chat line gives it up for the wait (the next message is read and answered meanwhile) and takes it
+        back before the sending goes on. Any other send (an approval or fill-in card, a status or question line, an edit while a turn
+        runs) waits in place and keeps the line, as on main: its turn is still running and may be waiting for that card to reach the
+        owner, so the line must not go to another turn. A task that does not hold the line never releases it. If this task is
+        cancelled while it takes the line back, it does not hold the line: the holder is not set to it, and _chat_lock releases
+        nothing for it."""
+        lock = self._locks.get(cid)
+        if not release or lock is None or self._holder.get(cid) is not asyncio.current_task():
+            await self._sleep(seconds)
+            return
+        self._holder.pop(cid, None)
+        lock.release()
+        try:
+            await self._sleep(seconds)
+        finally:
+            await lock.acquire()                        # raises when cancelled here: then this task never held the line
+            self._holder[cid] = asyncio.current_task()  # type: ignore[assignment]
+
+    @asynccontextmanager
+    async def _chat_lock(self, cid: str) -> AsyncIterator[None]:
+        """The per-channel line: one chat (or group) message at a time, in the order they came. Records the holder for _wait_unlocked.
+        The line is released only by the task that holds it (a cancelled re-take left it to the next turn, so nothing is released)."""
+        lock = self._locks.setdefault(cid, asyncio.Lock())
+        await lock.acquire()                            # cancelled while it waits: the line was not taken, nothing to release
+        me = asyncio.current_task()
+        self._holder[cid] = me                          # type: ignore[assignment]
+        try:
+            yield
+        finally:
+            if self._holder.get(cid) is me:
+                self._holder.pop(cid, None)
+                lock.release()
 
     # ------------------------------------------------------------------------------------------------------------ incoming
     async def _on_message(self, cid: str, ch: Channel, msg: Incoming) -> None:
@@ -436,8 +539,7 @@ class ChannelManager:
         log.info("%s: ignored a message from an unpaired account (%d so far)", cid, self._ignored[cid])
 
     async def _chat(self, cid: str, ch: Channel, msg: Incoming) -> None:
-        lock = self._locks.setdefault(cid, asyncio.Lock())
-        async with lock:                       # messages are taken one after the other, in the order they came
+        async with self._chat_lock(cid):       # messages are taken one after the other, in the order they came
             try:
                 await self._chat_locked(cid, ch, msg)
             except asyncio.CancelledError:
@@ -475,7 +577,7 @@ class ChannelManager:
                 pass
         try:
             got = self.prepare_talk(self._talk_in(text, attachments), owner="owner", via=cid, note=self.note.format(name=self.names[cid]),
-                                    forwarded=msg.forwarded)
+                                    forwarded=msg.forwarded, button=msg.button)
             provider, model, ctx, observe, started = await got if inspect.isawaitable(got) else got
         except HTTPException as e:
             if e.status_code == 409:
@@ -484,6 +586,8 @@ class ChannelManager:
                 line = t("Open the Kelo app once to agree to sending chats to the AI service.")
             elif e.status_code == 422:
                 line = str(e.detail)
+            elif e.status_code == 413 and isinstance(e.detail, dict) and e.detail.get("code") == "message_too_long":
+                line = str(e.detail.get("message"))   # the sentence the window check gives (server.py prepare_talk): told, never cut
             else:
                 log.info("%s: a message could not start a reply (HTTP %s)", cid, e.status_code)
                 line = t("Something went wrong on the server, so I stopped. Please try again in a moment.")
@@ -539,14 +643,13 @@ class ChannelManager:
     def _log_line(self, cid: str, gid: str, chat_id: str, name: str, text: str, *, bot: bool, mid: str = "") -> None:
         st = self.state(cid)
         lines = list(st["group_log"].get(chat_id, []))
-        lines.append({"name": name, "text": text[:GROUP_LINE], "bot": bot, "at": self.clock(), "id": mid, "group": gid})
+        lines.append({"name": name, "text": text, "bot": bot, "at": self.clock(), "id": mid, "group": gid})
         logs = dict(st["group_log"])
         logs[chat_id] = lines[-GROUP_LOG:]
         self._update(cid, group_log=logs)
 
     async def _group(self, cid: str, ch: Channel, msg: Incoming, gid: str) -> None:
-        lock = self._locks.setdefault(cid, asyncio.Lock())
-        async with lock:                       # the same line as the owner's chat: one reply at a time per channel
+        async with self._chat_lock(cid):       # the same line as the owner's chat: one reply at a time per channel
             try:
                 await self._group_turn(cid, ch, msg, gid)
             except asyncio.CancelledError:
@@ -578,16 +681,42 @@ class ChannelManager:
         lines = self.state(cid)["group_log"].get(msg.chat_id, [])
         cut = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].get("id") == msg.message_id and not lines[i].get("bot")), None)
         history = lines if cut is None else lines[:cut]           # lines that came in after this one are not for this answer
-        thread: list[dict[str, Any]] = [{"role": "system", "content": system}]
-        for ln in history[-GROUP_LOG:]:
-            thread.append({"role": "assistant", "content": ln["text"]} if ln.get("bot") else {"role": "user", "content": f"{ln['name']}: {ln['text']}"})
-        thread.append({"role": "user", "content": f"{msg.name or msg.user_id}: {msg.text.strip()[:2000]}"})
+        older = [{"role": "assistant", "content": ln["text"]} if ln.get("bot") else {"role": "user", "content": f"{ln['name']}: {ln['text']}"}
+                 for ln in history[-GROUP_LOG:]]
+        win = lookup(provider, model)
+        win = win if isinstance(win, Window) else Window(int(win), None, "override")
+        try:
+            thread, _left = self._fit_group_thread({"role": "system", "content": system}, older,
+                                                   {"role": "user", "content": f"{msg.name or msg.user_id}: {msg.text.strip()}"}, win)
+        except NoRoom as e:   # the system prompt and this message alone do not fit: no model call, the owner is told how much over
+            if paired := self.state(cid)["paired"]:
+                await self._send(ch, paired["chat_id"], t(GROUP_TOO_LARGE, group=title, over=e.missing))
+            return
         turn = self.start_turn(provider, model, thread, None, source=f"group:{cid}", title=t("{platform} group", platform=self.names[cid]),
                                unattended=False, tools_=tools, max_steps=GROUP_STEPS, tool_scope=f"group:{cid}")
         turn.handing += 1
-        await self._follow_group(cid, ch, msg, gid, title, turn)
+        await self._follow_group(cid, ch, msg, gid, title, turn, win)
 
-    async def _follow_group(self, cid: str, ch: Channel, msg: Incoming, gid: str, title: str, turn: Any) -> None:
+    @staticmethod
+    def _fit_group_thread(head: dict[str, Any], older: list[dict[str, Any]], new: dict[str, Any], win: Window) -> tuple[list[dict[str, Any]], int]:
+        """The group turn's messages within the model's room: the newest earlier lines that fit, the oldest left out. When any are left
+        out, the model is told how many (GROUP_TRIM_NOTE). Raises NoRoom when the system prompt and the new message alone do not fit."""
+        budget = room_budget(win, fixed_tokens=tokens_of([head, {"role": "system", "content": GROUP_TRIM_NOTE.format(n=len(older))}, new]))
+        kept: list[dict[str, Any]] = []
+        used = 0
+        for m in reversed(older):
+            size = tokens_of([m])
+            if used + size > budget:
+                break
+            kept.append(m)
+            used += size
+        kept.reverse()
+        left = len(older) - len(kept)
+        if left:
+            return [head, {"role": "system", "content": GROUP_TRIM_NOTE.format(n=left)}, *kept, new], left
+        return [head, *kept, new], 0
+
+    async def _follow_group(self, cid: str, ch: Channel, msg: Incoming, gid: str, title: str, turn: Any, win: Window | None = None) -> None:
         """Like _follow, for a group: no cards, buttons or reactions ever. A question for the owner is denied on the spot (the tools
         of a group turn have none; this is the safety net) and the owner is told in the 1:1 chat. The final text is checked by the
         privacy guard before it is said."""
@@ -622,11 +751,11 @@ class ChannelManager:
             else:
                 return
         else:
-            final = await self._vet(ch, cid, gid, msg, title, paired, final)
-        if await self._send(ch, msg.chat_id, final, reply_to=msg.message_id):
+            final = await self._vet(ch, cid, gid, msg, title, paired, final, win)
+        if await self._send(ch, msg.chat_id, final, reply_to=msg.message_id, final=True):
             self._log_line(cid, gid, msg.chat_id, "", final, bot=True)
 
-    async def _vet(self, ch: Channel, cid: str, gid: str, msg: Incoming, title: str, paired: Any, final: str) -> str:
+    async def _vet(self, ch: Channel, cid: str, gid: str, msg: Incoming, title: str, paired: Any, final: str, win: Window | None = None) -> str:
         """The reply to say in a group: itself when it holds nothing private and goes against none of the room's `never` rules; else a
         neutral line and the owner told in the 1:1 chat. A reply that went against the rules (or could not be checked) is kept for the
         owner to release (rooms.py); a private one is never kept. A check that could not be made holds the reply."""
@@ -638,7 +767,21 @@ class ChannelManager:
         rules = self.rooms.never(cid, gid)
         broke: list[str] | None = []
         if rules:
-            broke = await self.judge.breaks(rules, final) if self.judge is not None else None
+            room = 0   # no room known: nothing is sent, the reply is held and the owner told
+            if win is not None:
+                try:
+                    room = room_budget(win)
+                except NoRoom:
+                    room = 0
+            size = judge_size(rules, final)
+            if win is not None and size > room:   # the reply itself does not fit the judge's room: held, and the owner is told by how much
+                self.rooms.hold(cid, gid, msg.chat_id, final, UNCLEAR, [])
+                if paired:
+                    await self._send(ch, paired["chat_id"], t(JUDGE_TOO_LARGE, group=title, over=size - room))
+                else:
+                    log.warning("%s: a group reply too large for the room was held, and no owner is paired to be told", cid)
+                return t(GROUP_REPLY_TOO_LARGE)
+            broke = await self.judge.breaks(rules, final, room=room) if self.judge is not None else None
         if not cats and broke == []:
             return final
         if cats:   # something private: nothing of it is kept anywhere; the owner is told what kind it was, as before
@@ -722,13 +865,13 @@ class ChannelManager:
             typing.cancel()
         final = collapse_repeat(said.text()).strip()
         if final:
-            await self._send(ch, chat_id, final, self._tap_buttons(cid, questions))
+            await self._send(ch, chat_id, final, self._tap_buttons(cid, questions), final=True)
         await asyncio.sleep(0)
         await asyncio.sleep(0)
         for aid in list(turn.approvals):       # a card nobody answered in time
             card = self._cards.pop(aid, None)
             if card is not None:
-                await self._edit(ch, card.chat_id, card.message_id, card.text + "\n\n" + t("This question expired."))
+                await self._edit(ch, card.chat_id, card.message_id, card.text + "\n\n" + t("This question expired."), final=True)
 
     async def _follow_job(self, cid: str, ch: Channel, chat_id: str, wid: str) -> None:
         """A background job handed over by a reply in this chat outlives that reply (the reply ends with "it is underway"), so its
@@ -851,12 +994,12 @@ class ChannelManager:
         for k in [k for k, v in self._taps.items() if v[3] == got[3]]:
             del self._taps[k]
         await ch.clear_buttons(cb.chat_id, cb.message_id)
-        self._spawn(cid, self._chat(cid, ch, Incoming(chat_id=cb.chat_id, user_id=cb.user_id, message_id="", text=got[1])))
+        self._spawn(cid, self._chat(cid, ch, Incoming(chat_id=cb.chat_id, user_id=cb.user_id, message_id="", text=got[1], button=True)))
 
     # ------------------------------------------------------------------------------------------------------------ notifications
     def notify(self, n: dict[str, Any]) -> None:
         """Every notification that would push the phones, to the owner's messenger too when they asked for that. Must not block."""
-        if n.get("type") in OWN_NOTES:
+        if n.get("type") in OWN_NOTES or not n.get("mirror", True):
             return
         for cid, ch in list(self._ch.items()):
             st = self.state(cid)

@@ -23,7 +23,7 @@ guard, hours). This file adds three things to it.
 
 ## 1. Prepare first (prompt, same single request)
 The classifier request (`PROMPT`) already writes each item's message. It now also (a) says "prepare first": when the facts shown let it
-work something out (when to leave, a one-line reply draft, what to bring, the date a form closes) it states that as ready and ends with
+work out something the owner would otherwise have to work out themselves, it states that as ready and ends with
 exactly one concrete offer the owner can accept; it never states what it could not check and never promises a result; (b) gives
 `useful_until` for each kept item: the last local moment telling it still helps (`YYYY-MM-DD` or `YYYY-MM-DD HH:MM`, null when
 unknown). No extra model call, no tools: preparing from the supplied facts only (tool-using research is the hourly look, situation.py).
@@ -56,6 +56,10 @@ the next save drops it); held rows with why `slots` become `over_cap` when the s
 `daily_deliveries` in PUT gets 200 and the value is ignored.
 
 ## 4. Send times, the hourly watch and how sends are counted (owner decisions 2026-11-19, research on)
+With research on, the candidate pass's two jobs stay: the lead-time notices of big events ("ahead_days", default 7 and 1) are in the
+send pass's pack as "Coming up at the owner's lead times" (a lead time wakes the pass once), with the model's kinds of events refreshed
+each look; and the spam/promotions skim ("spam_skim") is read once a day and shown as "found in spam" / "found in promotions".
+
 The hourly look (situation.py) runs in two kinds of pass. Every hour on the hour inside the contact hours, the watch looks ONLY at new
 mail, at calendar changes (added, changed, or gone by time) and at what changed in the connected services (declared reads;
 SituationSources marked outside). Nothing new -> no model call. Every proposal gets a level: regular, today or now (judged on the facts,
@@ -132,3 +136,10 @@ Fake model and clock: hold over cap then release next day inside deadline; expir
 hold; no daily message count
 (every item under the caps goes out); a stored daily_deliveries is ignored; held slots rows become over_cap; PUT daily_deliveries
 accepted and ignored; nothing-new pass with held; ledger dedupe; API; forget/clear.
+
+## 5. When the hourly look stops working (outages.py, owner decision 2026-12-01)
+The owner hears three things, each once: at the first failed look of an outage ("the look could not reach the AI model / the internet
+services / stopped with an error"), and when the looks work again ("went through; looks missed since then: N"). Between them nothing is
+sent. An outage ends only at a look whose model call got through; a look with no model call proves nothing. A look stopped by the used-up
+usage limit is recorded "skipped" and is no outage: it is told once per limit period, in the limit's own words. A restart or a stop is no
+outage. The state is the `looks_outage` meta (since, kind, missed, told); the notices use once keys from `since`, so a crash never tells twice.

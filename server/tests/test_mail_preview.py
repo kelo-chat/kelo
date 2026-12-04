@@ -101,9 +101,10 @@ def test_the_document_has_one_csp_that_is_ours_and_the_fixed_head():
     assert p.html.startswith(head_start())
 
 
-def test_nothing_that_is_sent_gives_no_preview_and_the_size_is_known():
+def test_nothing_that_is_sent_gives_no_preview_and_a_long_mail_is_previewed_whole():
     assert mail_html.preview("<script>only()</script>") is None
-    assert len(mail_html.preview("<p>" + "가" * 50_000 + "</p>").html.encode()) <= mail_html.PREVIEW_MAX_BYTES
+    big = mail_html.preview("<p>" + "가" * 200_000 + "END</p>")
+    assert big is not None and "END" in big.html                    # no size limit of ours: the whole mail is what is sent and shown
 
 
 def test_the_blocks_keep_headings_items_rows_and_alignment():
@@ -260,5 +261,5 @@ async def test_an_unattended_designed_mail_notifies_with_its_words_and_the_app_l
 
 def test_the_new_texts_are_in_every_locale_file():
     for lang in ("ko", "de", "ja", "pt-BR", "zh-Hant"):
-        for text in ("Also to", "You can see the design in the Kelo app.", "The preview is too large to show."):
+        for text in ("Also to", "You can see the design in the Kelo app."):
             assert text in i18n.catalog(lang), (lang, text)

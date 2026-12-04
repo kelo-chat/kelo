@@ -13,20 +13,21 @@ from ..agent import Tool
 from ..netguard import NetGuardError
 from ..secret_requests import ask
 from .vault_tools import site_host
+from ..tool_error import ToolError
 
 
 def card_request_tools() -> list[Tool]:
     async def request_card(args: dict[str, Any]) -> str:
         reason = str(args.get("reason") or "").strip()[:200]
         if not reason:
-            return "error: reason is required: one short line on what the card is for (e.g. the order it will pay for)"
+            return ToolError("error: reason is required: one short line on what the card is for (e.g. the order it will pay for)")
         site = str(args.get("site") or "").strip()
         hosts: list[str] = []
         if site:
             try:
                 hosts = [site_host(site)]
             except NetGuardError as e:
-                return f"error: {e}"
+                return ToolError(f"error: {e}")
         req, state = await ask("card", label=reason, hosts=hosts, reason=reason)
         if state == "saved":
             card = ((req or {}).get("result") or {}).get("card") or {}

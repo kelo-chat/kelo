@@ -5,6 +5,7 @@
     <string name="pay_step_title_otp">एक-बार वाला कोड डालें</string>
     <string name="pay_step_title_passkey">अपनी पासकी से पुष्टि करें</string>
     <string name="pay_step_title_pin">अपना भुगतान PIN डालें</string>
+    <string name="pay_steps_earlier">पहले के समाप्त भुगतान चरण: %1$d</string>
     <string name="pay_step_copy">कोड कॉपी करें</string>
     <string name="pay_step_tap_copy">कॉपी करने के लिए कोड पर टैप करें</string>
     <string name="pay_step_copied">कॉपी हो गया</string>

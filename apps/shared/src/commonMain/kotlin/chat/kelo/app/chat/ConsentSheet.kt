@@ -47,7 +47,7 @@ fun ConsentSheet(ask: ConsentAsk, busy: Boolean, error: String?, onAgree: () -> 
             Text(string(Res.string.ai_consent_title), style = MaterialTheme.typography.titleMedium, color = c.ink,
                 modifier = Modifier.semantics { heading() })
             Text(string(Res.string.ai_consent_body), style = MaterialTheme.typography.bodyMedium, color = c.ink)
-            if (ask.need.company.isNotBlank()) MutedText(string(Res.string.ai_consent_now, ask.need.company), small = true)
+            if (ask.need.company.isNotBlank()) ApprovalValueText(string(Res.string.ai_consent_now, ask.need.company), style = MaterialTheme.typography.bodySmall, color = Kelo.colors.muted)
             MutedText(string(Res.string.ai_consent_not_now_note), small = true)
             LinkButton(string(Res.string.ai_consent_privacy), onClick = { runCatching { uri.openUri(ask.need.privacyUrl) } })
             error?.let { ErrorText(it) }

@@ -119,8 +119,6 @@ public struct PinAsk: Equatable, Sendable {
 }
 
 public enum PaymentStepRules {
-    static let max = 12
-
     /// The list after an event or a fresh load: the same step is replaced in place, a new one is added; ended ones stay folded.
     public static func upsert(_ steps: [PaymentStep], _ step: PaymentStep) -> [PaymentStep] {
         guard let i = steps.firstIndex(where: { $0.stepId == step.stepId }) else { return steps + [step] }
@@ -135,14 +133,18 @@ public enum PaymentStepRules {
     public static func refresh(_ steps: [PaymentStep], _ fresh: [PaymentStep]) -> [PaymentStep] {
         var out = steps.filter { s in fresh.contains { $0.stepId == s.stepId } || !s.open }
         for f in fresh { out = upsert(out, f) }
-        return Array(out.suffix(max))
+        return out   // every step the server lists: an open one is never dropped (owner 2026-11-29)
     }
 
-    /// Steps the chat shows: the open ones, then the last one that ended (folded), newest last.
-    public static func visible(_ steps: [PaymentStep]) -> [PaymentStep] {
+    /// How many ended steps the chat folds away (only the last ended one is shown): told in one line, never dropped without a word.
+    public static func hiddenEnded(_ steps: [PaymentStep]) -> Int { max(0, steps.filter { !$0.open }.count - 1) }
+
+    /// Steps the chat shows: the open ones, then the last one that ended (folded), newest last; `showEnded`: every ended one too.
+    public static func visible(_ steps: [PaymentStep], showEnded: Bool = false) -> [PaymentStep] {
         let open = steps.filter(\.open)
-        let ended = steps.filter { !$0.open }.suffix(1)
-        return (Array(ended) + open).sorted { $0.openedAt < $1.openedAt }
+        let endedAll = steps.filter { !$0.open }
+        let ended = showEnded ? endedAll : Array(endedAll.suffix(1))   // `showEnded`: the fold was tapped, every ended step
+        return (ended + open).sorted { $0.openedAt < $1.openedAt }
     }
 
     /// "482 913" as shown on the page, else the code in groups of three.

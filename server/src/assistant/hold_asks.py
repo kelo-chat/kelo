@@ -87,6 +87,7 @@ class HoldAsker:
         self.sources, self.store, self.activity, self.goals = sources, store, activity, goal_book
         self.agent_name, self.clock, self.book = agent_name, clock, book
         self.open: dict[str, tuple[int, Any]] = {}      # key -> (question message id, the source holding it)
+        self.stamp: Callable[[str], dict[str, Any]] | None = None   # asking_runs.AskingRuns.stamp (set by the server): what the owner's chat had read
         self.last_what = ""                              # the screen the last answer was about, for the model's note ("the phone" / "the browser tab")
 
     def _sources(self) -> list[Any]:
@@ -105,12 +106,13 @@ class HoldAsker:
         line = t(ASK_GONE_LINE if hold.gone else ASK_LINE, where=where, agent=agent)
         mid = self.store.add_message("assistant", line)
         back, keep = t(BACK_LABEL, agent=agent), t(KEEP_LABEL)
-        self.goals.attach_replies(mid, [{"question": "", "options": [back, keep]}], None)
+        asker = self.stamp("") if self.stamp is not None else None   # the server asked: the owner's chat of the last hour is all that counts
+        self.goals.attach_replies(mid, [{"question": "", "options": [back, keep], **({"asker": asker} if asker else {})}], None)
         self.open[key] = (mid, source)
         source.holds.asked(key)
         if self.book is not None:
             self.book.ask(key, mid)
-        self.activity.notify("hold_idle", t(ASK_TITLE), line[:400])
+        self.activity.notify("hold_idle", t(ASK_TITLE), line)
 
     def close(self, key: str) -> None:
         """The hold was touched or handed back: its open question goes (the buttons are removed, the message stays)."""
@@ -130,9 +132,9 @@ class HoldAsker:
                 if entry.get("ask_mid") is not None and key in source.holds.items():
                     self.open[key] = (int(entry["ask_mid"]), source)
 
-    async def answer(self, after_user: int, text: str) -> str | None:
-        """"back" (the owner handed the screen back, done now), "keep" (nothing changes), or None: the text is not the label of an open
-        question that came after the owner's last message."""
+    def match(self, after_user: int, text: str) -> tuple[str, Any, bool] | None:
+        """Read only: (hold key, its source, True for "hand back" / False for "keep") when the text is the label of an open question that
+        came after the owner's last message, else None. Nothing changes until `settle`, which runs once the owner's message is stored."""
         text = (text or "").strip()
         if not text:
             return None
@@ -143,14 +145,24 @@ class HoldAsker:
             if len(options) != 2 or text not in options:
                 continue
             self.last_what = "the phone" if getattr(source, "kind", "") == "device" else "the browser tab"
-            if text == options[0]:
-                await source.release(key)
-                self.close(key)
-                return "back"
-            source.holds.keep(key)
-            self.close(key)
-            return "keep"
+            return key, source, text == options[0]
         return None
+
+    async def settle(self, found: tuple[str, Any, bool]) -> str:
+        """"back" (the owner handed the screen back, done now) or "keep" (nothing changes)."""
+        key, source, back = found
+        if back:
+            await source.release(key)
+            self.close(key)
+            return "back"
+        source.holds.keep(key)
+        self.close(key)
+        return "keep"
+
+    async def answer(self, after_user: int, text: str) -> str | None:
+        """match + settle in one: "back", "keep", or None: the text is not the label of an open question."""
+        found = self.match(after_user, text)
+        return await self.settle(found) if found is not None else None
 
     def _options(self, mid: int) -> list[str]:
         for q in self.goals.questions_of(mid) or []:

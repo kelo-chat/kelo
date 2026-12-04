@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The trip card under a message (server trip_card.py; TripCardView, TripCardRules): one word, line or plural per key. -->
+<resources>
+    <plurals name="trip_card_next_day">
+        <item quantity="one">+%1$d jour</item>
+        <item quantity="many">+%1$d jours</item>
+        <item quantity="other">+%1$d jours</item>
+    </plurals>
+    <string name="trip_card_duration">%1$d h %2$d min</string>
+    <string name="trip_card_reference">Réservation %1$s</string>
+    <string name="trip_card_zone_unknown">fuseau horaire inconnu</string>
+    <string name="trip_card_status_scheduled">Prévu</string>
+    <string name="trip_card_status_delayed">Retardé</string>
+    <string name="trip_card_status_departed">Décollé</string>
+    <string name="trip_card_status_landed">Atterri</string>
+    <string name="trip_card_status_cancelled">Annulé</string>
+    <string name="trip_card_status_diverted">Dérouté</string>
+    <string name="trip_card_gate">Porte %1$s</string>
+    <string name="trip_card_terminal">Terminal %1$s</string>
+    <string name="trip_card_expected">Estimé %1$s</string>
+    <string name="trip_card_departed_at">Parti à %1$s</string>
+    <string name="trip_card_checked_page">Page d’état %1$s, vérifiée %2$s</string>
+    <string name="trip_card_checked">État vérifié %1$s</string>
+    <string name="trip_card_from_mail">D’un mail de %1$s, %2$s</string>
+    <string name="trip_card_unconfirmed">Un mail indique autre chose pour ce voyage ; ce n’est pas confirmé</string>
+    <string name="trip_card_kind_flight">Vol</string>
+    <string name="trip_card_kind_trip">Voyage</string>
+    <string name="trip_card_kind_stay">Séjour</string>
+    <string name="trip_card_kind_train">Train</string>
+    <string name="trip_card_kind_parcel">Colis</string>
+    <string name="trip_card_kind_other">Réservation</string>
+</resources>

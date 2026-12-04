@@ -54,6 +54,7 @@ from .i18n import t
 from .phone_calendar import _parse, _zone, ago
 from .tools.connect_tools import owner_request
 from .store import Store
+from .tool_error import ToolError
 
 SNAPSHOT_KINDS = ("contacts", "messages", "call_log", "health", "dialer")
 KINDS = (*SNAPSHOT_KINDS, "notifications")
@@ -72,13 +73,10 @@ SITUATION: dict[str, dict[str, Any]] = {
 }
 PATHS = {"contacts": "contacts", "messages": "messages", "call-log": "call_log", "health": "health", "dialer": "dialer",
          "notifications": "notifications"}
-LIMITS = {"health": 400}
-# Request size per kind; contacts, messages and call_log have none (owner 2026-11-22: the phone sends all of it). Their body is read
-# only after the token is checked (api/mail_calendar.py put_phone).
-MAX_BYTES = {"health": 1_000_000, "dialer": 10_000, "notifications": 1_000_000}
-KEEP_NOTIFICATION_DAYS = 7
-MAX_NOTIFICATIONS = 3000            # per phone; the oldest go first
-MAX_BATCH = 300
+# Request size per kind; contacts, messages, call_log, health and notifications have none (owner 2026-11-22: the phone sends all of
+# it). Their body is read only after the token is checked (api/mail_calendar.py put_phone / post_phone_notifications).
+MAX_BYTES = {"dialer": 10_000}      # OPEN: no provable source yet; the tiny dialer status body
+KEEP_NOTIFICATION_DAYS = 7         # OPEN: not in the owner 30~400 day retention decision; Kelo Bot to decide
 SMS_TTL = 3600                      # a text the phone has not picked up within an hour is not sent any more
 DIAL_TTL = 600
 WAIT_SECONDS = 40.0                 # how long the tool waits for the phone to say how it went
@@ -101,9 +99,10 @@ CREATE TABLE IF NOT EXISTS phone_tasks (
 """
 
 
-# ---- cleaning what the phone sends (anything odd is left out, long text clipped)
-def _s(v: Any, n: int) -> str:
-    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", str(v or "")).strip()[:n]
+# ---- cleaning what the phone sends (anything odd is left out; text is kept whole)
+def _s(v: Any, n: int | None) -> str:
+    s = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", str(v or "")).strip()
+    return s if n is None else s[:n]   # n None: kept whole (the phone's text fields)
 
 
 def _ts(v: Any) -> float | None:
@@ -145,30 +144,30 @@ def same_number(a: str, b: str) -> bool:
 def clean_contact(c: Any) -> dict[str, Any] | None:
     if not isinstance(c, dict):
         return None
-    name = _s(c.get("name"), 120)
+    name = _s(c.get("name"), None)
     phones = []
-    for p in (c.get("phones") or [])[:10] if isinstance(c.get("phones"), list) else []:
+    for p in c.get("phones") or [] if isinstance(c.get("phones"), list) else []:
         p = p if isinstance(p, dict) else {"number": p}
-        num = _s(p.get("number"), 40)
+        num = _s(p.get("number"), None)
         if digits(num):
-            phones.append({"number": num, "label": _s(p.get("label"), 30)})
-    emails = [e for e in (_s(x, 120) for x in (c.get("emails") or [])[:10] if isinstance(c.get("emails"), list)) if "@" in e]
+            phones.append({"number": num, "label": _s(p.get("label"), None)})
+    emails = [e for e in (_s(x, None) for x in (c.get("emails") or []) if isinstance(c.get("emails"), list)) if "@" in e]
     if not name and not phones and not emails:
         return None
-    bday = _s(c.get("birthday"), 10)
+    bday = _s(c.get("birthday"), None)
     if not re.fullmatch(r"(\d{4}|-)-\d{2}-\d{2}", bday):
         bday = ""
-    return {"name": name, "phones": phones, "emails": emails, "org": _s(c.get("org"), 120), "title": _s(c.get("title"), 120), "birthday": bday}
+    return {"name": name, "phones": phones, "emails": emails, "org": _s(c.get("org"), None), "title": _s(c.get("title"), None), "birthday": bday}
 
 
 def clean_message(m: Any) -> dict[str, Any] | None:
     if not isinstance(m, dict):
         return None
     at = _ts(m.get("at"))
-    address = _s(m.get("address"), 60)
+    address = _s(m.get("address"), None)
     if at is None or not address:
         return None
-    return {"address": address, "name": _s(m.get("name"), 120), "body": _s(m.get("body"), 2000), "at": at,
+    return {"address": address, "name": _s(m.get("name"), None), "body": _s(m.get("body"), None), "at": at,
             "box": "sent" if m.get("box") == "sent" else "inbox", "kind": "mms" if m.get("kind") == "mms" else "sms",
             "thread": _int(m.get("thread"), 0, 10**12) or 0}
 
@@ -180,7 +179,7 @@ def clean_call(c: Any) -> dict[str, Any] | None:
     if at is None:
         return None
     kind = c.get("type") if c.get("type") in CALL_TYPES else "incoming"
-    return {"number": _s(c.get("number"), 40), "name": _s(c.get("name"), 120), "type": kind, "at": at,
+    return {"number": _s(c.get("number"), None), "name": _s(c.get("name"), None), "type": kind, "at": at,
             "duration": _int(c.get("duration"), 0, 86_400 * 2) or 0}
 
 
@@ -204,11 +203,11 @@ def clean_day(d: Any) -> dict[str, Any] | None:
     if (w := _num(d.get("weight_kg"), 1, 500)) is not None:
         out["weight_kg"] = w
     ex = []
-    for e in (d.get("exercise") or [])[:30] if isinstance(d.get("exercise"), list) else []:
+    for e in (d.get("exercise") or []) if isinstance(d.get("exercise"), list) else []:
         if not isinstance(e, dict) or (s := _ts(e.get("start"))) is None:
             continue
         end = _ts(e.get("end")) or s
-        ex.append({"type": _s(e.get("type"), 40) or "exercise", "title": _s(e.get("title"), 80), "start": s, "end": max(s, end),
+        ex.append({"type": _s(e.get("type"), None) or "exercise", "title": _s(e.get("title"), None), "start": s, "end": max(s, end),
                    "minutes": _int(e.get("minutes"), 0, 24 * 60) or round(max(0.0, end - s) / 60)})
     if ex:
         out["exercise"] = ex
@@ -219,10 +218,10 @@ def clean_note(n: Any) -> dict[str, Any] | None:
     if not isinstance(n, dict):
         return None
     at = _ts(n.get("at"))
-    title, text = _s(n.get("title"), 200), _s(n.get("text"), 1000)
+    title, text = _s(n.get("title"), None), _s(n.get("text"), None)
     if at is None or not (title or text):
         return None
-    return {"app": _s(n.get("app"), 60), "package": _s(n.get("package"), 120), "title": title, "text": text, "at": at}
+    return {"app": _s(n.get("app"), None), "package": _s(n.get("package"), None), "title": title, "text": text, "at": at}
 
 
 class PhoneData:
@@ -263,7 +262,7 @@ class PhoneData:
             raw = body.get("days")
             if not isinstance(raw, list):
                 raise ValueError("days must be a list")
-            days = sorted((d for d in (clean_day(x) for x in raw[:LIMITS["health"]]) if d), key=lambda d: d["day"])
+            days = sorted((d for d in (clean_day(x) for x in raw) if d), key=lambda d: d["day"])
             types = [x for x in (body.get("types") or []) if x in HEALTH_TYPES] if isinstance(body.get("types"), list) else []
             data, count = {"timezone": _s(body.get("timezone"), 64), "types": types, "days": days}, len(days)
         else:
@@ -282,7 +281,7 @@ class PhoneData:
         self.store._run("INSERT INTO phone_data(owner, kind, device_name, data, uploaded_at, count) VALUES(?,?,?,?,?,?) "
                         "ON CONFLICT(owner, kind) DO UPDATE SET device_name = excluded.device_name, data = excluded.data, "
                         "uploaded_at = excluded.uploaded_at, count = excluded.count",
-                        (owner, kind, _s(body.get("device_name"), 40), self._seal(kind, owner, data), now, count))
+                        (owner, kind, _s(body.get("device_name"), None), self._seal(kind, owner, data), now, count))
         return {"ok": True, "count": count, "uploaded_at": now}
 
     def snapshots(self, kind: str) -> list[dict[str, Any]]:
@@ -309,7 +308,7 @@ class PhoneData:
             raise ValueError("items must be a list")
         now = self.clock()
         added = 0
-        for n in (clean_note(x) for x in raw[:MAX_BATCH]):
+        for n in (clean_note(x) for x in raw):
             if n is None or n["at"] < now - KEEP_NOTIFICATION_DAYS * 86400:
                 continue
             digest = self._digest(f"{owner}|{n['package']}|{n['title']}|{n['text']}|{int(n['at'])}")
@@ -319,7 +318,7 @@ class PhoneData:
         # the device name is kept in the snapshot table (no data) so the status lists this phone like the others
         self.store._run("INSERT INTO phone_data(owner, kind, device_name, data, uploaded_at, count) VALUES(?,?,?,?,?,0) "
                         "ON CONFLICT(owner, kind) DO UPDATE SET device_name = excluded.device_name, uploaded_at = excluded.uploaded_at",
-                        (owner, "notifications", _s(body.get("device_name"), 40), self._seal("notifications", owner, {}), now))
+                        (owner, "notifications", _s(body.get("device_name"), None), self._seal("notifications", owner, {}), now))
         self.prune(owner)
         count = self.store._all("SELECT COUNT(*) AS n FROM phone_notes WHERE owner = ?", (owner,))[0]["n"]
         self.store._run("UPDATE phone_data SET count = ? WHERE owner = ? AND kind = 'notifications'", (count, owner))
@@ -328,10 +327,6 @@ class PhoneData:
     def prune(self, owner: str | None = None) -> None:
         cutoff = self.clock() - KEEP_NOTIFICATION_DAYS * 86400
         self.store._run("DELETE FROM phone_notes WHERE posted_at < ?", (cutoff,))
-        for r in self.store._all("SELECT owner, COUNT(*) AS n FROM phone_notes GROUP BY owner HAVING n > ?", (MAX_NOTIFICATIONS,)):
-            if owner is None or r["owner"] == owner:
-                self.store._run("DELETE FROM phone_notes WHERE id IN (SELECT id FROM phone_notes WHERE owner = ? ORDER BY posted_at ASC LIMIT ?)",
-                                (r["owner"], r["n"] - MAX_NOTIFICATIONS))
 
     def notes(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """(every kept notification, newest first, with its phone's name; the phones that forward them)."""
@@ -613,10 +608,10 @@ def phone_tools(data: PhoneData, timezone_name: Callable[[], str | None]) -> lis
     async def phone_send_text(args: dict[str, Any]) -> str:
         sender = data.sender()
         if sender is None:
-            return "error: no phone can send texts for Kelo right now"
+            return ToolError("error: no phone can send texts for Kelo right now")
         number, name, problem = resolve(str(args.get("to") or ""))
         if problem:
-            return f"error: {problem}"
+            return ToolError(f"error: {problem}")
         text = str(args.get("text") or "").strip()
         task_id = data.queue(sender["owner"], "sms", {"number": number, "name": name, "text": text})
         done = await data.wait(task_id)
@@ -654,10 +649,10 @@ def phone_tools(data: PhoneData, timezone_name: Callable[[], str | None]) -> lis
     async def phone_call(args: dict[str, Any]) -> str:
         d = data.dialer()
         if d is None:
-            return "error: no phone has the dialer turned on for Kelo"
+            return ToolError("error: no phone has the dialer turned on for Kelo")
         number, name, problem = resolve(str(args.get("to") or args.get("number") or ""))
         if problem:
-            return f"error: {problem}"
+            return ToolError(f"error: {problem}")
         task_id = data.queue(d["owner"], "dial", {"number": number, "name": name})
         done = await data.wait(task_id, timeout=25)
         who = _who(name, number)
@@ -734,9 +729,9 @@ def phone_tools(data: PhoneData, timezone_name: Callable[[], str | None]) -> lis
             start = _parse(args["start"], zone).date() if args.get("start") else (datetime.now(zone) - timedelta(days=6)).date()
             end = _parse(args["end"], zone).date() if args.get("end") else datetime.now(zone).date()
         except (ValueError, TypeError):
-            return "error: give start and end as dates (2026-11-08)"
+            return ToolError("error: give start and end as dates (2026-11-08)")
         if end < start:
-            return "error: end is before start"
+            return ToolError("error: end is before start")
         want = [m for m in (args.get("metrics") or []) if m in HEALTH_TYPES] if isinstance(args.get("metrics"), list) else []
         s = snaps[0]   # the newest phone's summaries (one person's health)
         shared = s.get("types", [])
@@ -814,7 +809,7 @@ def phone_tools(data: PhoneData, timezone_name: Callable[[], str | None]) -> lis
 # ---- writing to the phone's calendar (only when the user allowed it in the app; every change is approved on a card)
 def phone_calendar_write_tools(data: PhoneData, cals: Any, timezone_name: Callable[[], str | None]) -> list[Tool]:
     """cals: the PhoneCalendars (phone_calendar.py) whose snapshots say which phone may be written to and which calendar."""
-    from .phone_calendar import _when
+    from .phone_calendar import _when, fingerprint
 
     def tz() -> Any:
         return _zone(timezone_name())
@@ -894,12 +889,21 @@ def phone_calendar_write_tools(data: PhoneData, cals: Any, timezone_name: Callab
             lines.append({"label": t("Calendar"), "value": f"{w['write_calendar'].get('name') or t('Phone calendar')} · {w['device_name'] or t('this phone')}"})
         return {"lines": lines}
 
-    async def run(owner: str, kind: str, payload: dict[str, Any], what: str) -> str:
+    async def run(owner: str, kind: str, payload: dict[str, Any], what: str, mark: tuple[str, str, str, float] | None = None) -> str:
+        """mark: (event id, version, op, end) of the event as Kelo expects the phone to leave it (calendar_marks.py). Written before the
+        wait, since an offline phone does the task later and its next snapshot must still match; put back when the phone refuses."""
+        marks = getattr(cals, "marks", None)
+        previous = None
+        if marks is not None and mark is not None:
+            previous = marks.get("phone", owner, mark[0])
+            marks.wrote("phone", owner, mark[0], mark[1], mark[2], mark[3])
         task_id = data.queue(owner, kind, payload)
         done = await data.wait(task_id, timeout=30)
         if done and done["state"] == "done":
             return f"Done on the phone: {what}. The phone sends a fresh copy of its calendar now."
         if done and done["state"] == "failed":
+            if marks is not None and mark is not None:
+                marks.put_back("phone", owner, mark[0], previous)
             return f"The phone could not do it ({what}): {done['error'] or 'unknown reason'}. Tell the user; do not retry on your own."
         run_blocks.note("device_away", run_blocks.device_on(owner))
         return f"Not done yet: the phone seems offline. It does it ({what}) if it comes online within an hour. Tell the user."
@@ -907,14 +911,16 @@ def phone_calendar_write_tools(data: PhoneData, cals: Any, timezone_name: Callab
     async def phone_calendar_add(args: dict[str, Any]) -> str:
         w = writer()
         if w is None:
-            return "error: no phone allows changing its calendar"
+            return ToolError("error: no phone allows changing its calendar")
         ev, problem = times(args)
         if problem:
-            return f"error: {problem}"
+            return ToolError(f"error: {problem}")
         title = str(args.get("title") or "").strip()[:300]
         payload = {"calendar_id": w["write_calendar"]["id"], "title": title, "location": str(args.get("location") or "").strip()[:300],
                    "description": str(args.get("notes") or "").strip()[:2000], "timezone": getattr(tz(), "key", "UTC"), **ev}
-        return await run(w["owner"], "cal_add", payload, f"added {title!r} ({when_text(ev)}) to {w['write_calendar'].get('name') or 'the calendar'}")
+        expected = {"title": title, "location": payload["location"], **ev}
+        return await run(w["owner"], "cal_add", payload, f"added {title!r} ({when_text(ev)}) to {w['write_calendar'].get('name') or 'the calendar'}",
+                         mark=(f"add:{fingerprint(expected)}", fingerprint(expected), "add", float(ev["end"])))
 
     # ---- change
     def check_change(args: dict[str, Any]) -> str | None:
@@ -950,19 +956,22 @@ def phone_calendar_write_tools(data: PhoneData, cals: Any, timezone_name: Callab
     async def phone_calendar_update(args: dict[str, Any]) -> str:
         s, e = find(args.get("event_id"))
         if s is None or e is None:
-            return "error: no such event"
+            return ToolError("error: no such event")
         ev, problem = times(args, e)
         if problem:
-            return f"error: {problem}"
+            return ToolError(f"error: {problem}")
         payload: dict[str, Any] = {"event_id": e["id"], "title_was": e["title"]}
         if "title" in args:
             payload["title"] = str(args.get("title") or "").strip()[:300]
         if "location" in args:
             payload["location"] = str(args.get("location") or "").strip()[:300]
-        if any(k in args for k in ("start", "end", "all_day")):
+        timed = any(k in args for k in ("start", "end", "all_day"))
+        if timed:
             payload.update(ev)
             payload["timezone"] = getattr(tz(), "key", "UTC")
-        return await run(s["owner"], "cal_update", payload, f"changed {e['title']!r}")
+        expected = {**e, **{k: payload[k] for k in ("title", "location") if k in payload}, **(ev if timed else {})}
+        return await run(s["owner"], "cal_update", payload, f"changed {e['title']!r}",
+                         mark=(str(e["id"]), fingerprint(expected), "change", float(expected["end"])))
 
     # ---- delete
     def check_delete(args: dict[str, Any]) -> str | None:
@@ -983,8 +992,9 @@ def phone_calendar_write_tools(data: PhoneData, cals: Any, timezone_name: Callab
     async def phone_calendar_delete(args: dict[str, Any]) -> str:
         s, e = find(args.get("event_id"))
         if s is None or e is None:
-            return "error: no such event"
-        return await run(s["owner"], "cal_delete", {"event_id": e["id"], "title": e["title"]}, f"deleted {e['title']!r}")
+            return ToolError("error: no such event")
+        return await run(s["owner"], "cal_delete", {"event_id": e["id"], "title": e["title"]}, f"deleted {e['title']!r}",
+                         mark=(str(e["id"]), "", "delete", float(e["end"])))
 
     when = "YYYY-MM-DD (all day) or YYYY-MM-DDTHH:MM, the user's time zone"
     fields = {"title": {"type": "string"}, "start": {"type": "string", "description": when}, "end": {"type": "string", "description": when},

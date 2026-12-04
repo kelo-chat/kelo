@@ -16,6 +16,11 @@ import KeloCore
         #expect(ReplyFields.kind(q("colour")) == ReplyFields.text)
     }
 
+    @Test func aLongTypedAnswerIsKeptWhole() {
+        let text = Array(repeating: "word", count: 400).joined(separator: " ")   // 1999 characters: the old app cut it at 300
+        #expect(ReplyFields.check(q("text"), text) == text)
+    }
+
     @Test func answersAreCheckedLikeTheServerDoes() {
         #expect(ReplyFields.check(q("date"), "2026-11-10") == "2026-11-10")
         #expect(ReplyFields.check(q("date"), "2026-02-30") == nil)

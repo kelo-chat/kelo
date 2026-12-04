@@ -132,7 +132,7 @@ fun PaymentStepCard(
             )
         }
         OrderBox(step)
-        if (step.instruction.isNotBlank()) Text(step.instruction, style = MaterialTheme.typography.bodyMedium, color = c.ink)
+        if (step.instruction.isNotBlank()) ApprovalValueText(step.instruction, style = MaterialTheme.typography.bodyMedium, color = c.ink)
         when {
             step.state == "finishing" -> FinishingLine()
             step.isPad -> PinPadPart(step, actions, preview)
@@ -151,15 +151,17 @@ private fun OrderBox(step: PaymentStep) {
         if (step.site.isNotEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(KeloIcons.Globe, contentDescription = null, tint = c.muted, modifier = Modifier.size(14.dp))
-                Text(step.site, style = MaterialTheme.typography.bodySmall, color = c.muted)
+                ApprovalValueText(step.site, style = MaterialTheme.typography.bodySmall, color = c.muted)
             }
         }
         val what = step.items.joinToString(", ").ifEmpty { step.summary }
-        if (what.isNotEmpty()) Text(what, style = MaterialTheme.typography.bodyMedium, color = c.ink)
-        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (step.payWith.isNotEmpty()) Text(step.payWith, style = MaterialTheme.typography.bodySmall, color = c.muted, modifier = Modifier.weight(1f))
+        if (what.isNotEmpty()) ApprovalValueText(what, style = MaterialTheme.typography.bodyMedium, color = c.ink)
+        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.SpaceBetween) {
+            if (step.payWith.isNotEmpty()) ApprovalValueText(step.payWith, style = MaterialTheme.typography.bodySmall, color = c.muted, modifier = Modifier.weight(1f, fill = false))
             else Box(Modifier.weight(1f))
-            if (step.amountText.isNotEmpty()) Text(step.amountText, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = c.ink, textAlign = TextAlign.End)
+            if (step.amountText.isNotEmpty()) chat.kelo.app.chat.ApprovalValueText(step.amountText, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = c.ink, textAlign = TextAlign.End,
+                // both texts may be long: each takes at most its share of the row and wraps (an unweighted long amount used to squeeze the pay-with text to no width)
+                modifier = Modifier.weight(1f, fill = false))
         }
     }
 }
@@ -175,7 +177,7 @@ private fun ApprovePart(step: PaymentStep, actions: PaymentStepActions, now: Lon
     if (code.isNotEmpty()) {
         val copyLabel = string(Res.string.pay_step_copy)
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
+            chat.kelo.app.chat.ApprovalValueText(
                 code, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 34.sp, lineHeight = 40.sp,
                 color = if (expired) c.muted else c.ink, textAlign = TextAlign.Center,
                 modifier = Modifier.clip(RoundedCornerShape(8.dp)).pointerHoverIcon(PointerIcon.Hand).clickable(onClickLabel = copyLabel) {
@@ -317,7 +319,7 @@ private fun EndedLine(step: PaymentStep) {
     }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Icon(icon, contentDescription = null, tint = if (muted) c.muted else c.success, modifier = Modifier.size(16.dp))
-        Text(string(words, step.site.ifEmpty { "-" }), style = MaterialTheme.typography.bodySmall, color = if (muted) c.muted else c.ink)
+        chat.kelo.app.chat.ApprovalValueText(string(words, step.site.ifEmpty { "-" }), style = MaterialTheme.typography.bodySmall, color = if (muted) c.muted else c.ink)
     }
 }
 
@@ -331,15 +333,15 @@ fun PinNeedCard(need: PinNeed, onSend: () -> Unit) {
         when {
             need.send == CardSend.Sent -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(KeloIcons.Check, contentDescription = null, tint = c.success, modifier = Modifier.size(16.dp))
-                Text(string(Res.string.pin_need_sent, need.site), style = MaterialTheme.typography.bodySmall, color = c.ink)
+                chat.kelo.app.chat.ApprovalValueText(string(Res.string.pin_need_sent, need.site), style = MaterialTheme.typography.bodySmall, color = c.ink)
             }
             left <= 0L -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(KeloIcons.Clock, contentDescription = null, tint = c.muted, modifier = Modifier.size(16.dp))
-                Text(string(Res.string.pin_need_over, need.site), style = MaterialTheme.typography.bodySmall, color = c.muted)
+                chat.kelo.app.chat.ApprovalValueText(string(Res.string.pin_need_over, need.site), style = MaterialTheme.typography.bodySmall, color = c.muted)
             }
             else -> {
                 Text(string(Res.string.pin_need_title), style = MaterialTheme.typography.titleMedium, color = c.ink)
-                Text(string(Res.string.pin_need_body, need.pinLabel.ifEmpty { need.site }, need.site, need.amountText),
+                chat.kelo.app.chat.ApprovalValueText(string(Res.string.pin_need_body, need.pinLabel.ifEmpty { need.site }, need.site, need.amountText),
                     style = MaterialTheme.typography.bodyMedium, color = c.ink)
                 MutedText(string(Res.string.chat_card_needed_left, CardCountdown.text(left)), small = true)
                 (need.send as? CardSend.Failed)?.let { ErrorText(cardSendErrorText(it.error), small = true) }

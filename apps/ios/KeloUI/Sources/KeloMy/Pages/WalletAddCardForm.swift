@@ -45,12 +45,12 @@ struct AddCardForm: View {
             }
         case .owner:
             // the owner's name for the card: its title in the wallet, the approval cards and what Kelo calls it
-            WalletField(label: L(R.string.wallet_nickname_field), placeholder: L(R.string.wallet_rename_hint), text: field(\.nickname, max: 60),
-                        maxLength: 60, error: WalletFormRules.nameHasDigits(draft.nickname) ? L(R.string.wallet_rename_no_digits) : nil)
+            WalletField(label: L(R.string.wallet_nickname_field), placeholder: L(R.string.wallet_rename_hint), text: field(\.nickname),
+                        error: WalletFormRules.nameHasDigits(draft.nickname) ? L(R.string.wallet_rename_no_digits) : nil)
                 .accessibilityIdentifier("kelo.wallet.nickname")
-            WalletField(label: L(R.string.wallet_field_holder), placeholder: L(R.string.wallet_field_holder_hint), text: field(\.holder, max: 80))
-            WalletField(label: L(R.string.wallet_field_postal), placeholder: L(R.string.wallet_field_postal_hint), text: field(\.postal, max: 16),
-                        keyboard: .ascii, maxLength: 16)
+            WalletField(label: L(R.string.wallet_field_holder), placeholder: L(R.string.wallet_field_holder_hint), text: field(\.holder))
+            WalletField(label: L(R.string.wallet_field_postal), placeholder: L(R.string.wallet_field_postal_hint), text: field(\.postal),
+                        keyboard: .ascii)
         case .confirm:
             Text(L(R.string.wallet_card_notice)).font(KeloFont.small).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
             WalletAgreeRow(agreed: Binding(get: { draft.agreed }, set: { draft.agreed = $0 }))
@@ -102,8 +102,8 @@ struct AddCardForm: View {
         Binding(get: { Expiry.format(draft.expiry) }, set: { draft.expiry = Expiry.clean($0) })
     }
 
-    private func field(_ k: WritableKeyPath<AddCardDraft, String>, max: Int) -> Binding<String> {
-        Binding(get: { draft[keyPath: k] }, set: { draft[keyPath: k] = String($0.prefix(max)) })
+    private func field(_ k: WritableKeyPath<AddCardDraft, String>) -> Binding<String> {
+        Binding(get: { draft[keyPath: k] }, set: { draft[keyPath: k] = $0 })
     }
 
     private func save() {

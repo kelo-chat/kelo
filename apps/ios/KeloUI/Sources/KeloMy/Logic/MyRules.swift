@@ -123,7 +123,7 @@ public enum OperatorRules {
 
 /// The notification settings' small rules (Android NotifySettingsRules).
 public enum NotifySettingsRules {
-    public static let maxItems = 30, maxItem = 300, maxRegular = 10, maxTotal = 20, maxNow = 10
+    public static let maxRegular = 10, maxTotal = 20, maxNow = 10   // the checklist itself has no item count or length cut (round 4)
 
     public static func parseTime(_ text: String) -> (hour: Int, minute: Int)? { ContactHoursRules.minutes(text).map { ($0 / 60, $0 % 60) } }
 
@@ -148,8 +148,8 @@ public enum NotifySettingsRules {
 
     /// The list after adding `item` (trimmed, one line; nothing when blank, already there or the list is full).
     public static func added(_ list: [String], _ item: String) -> [String] {
-        let clean = String(item.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(maxItem))
-        if clean.isEmpty || list.contains(clean) || list.count >= maxItems { return list }
+        let clean = item.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if clean.isEmpty || list.contains(clean) { return list }
         return list + [clean]
     }
 

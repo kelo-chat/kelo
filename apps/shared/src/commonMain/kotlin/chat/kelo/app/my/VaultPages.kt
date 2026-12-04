@@ -523,7 +523,7 @@ private fun AddLogin(vm: VaultViewModel, onDone: (String) -> Unit, onBack: () ->
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
             )
             FieldLabel(string(Res.string.vault_login_name))
-            KeloTextField(label, { label = it }, string(Res.string.vault_login_name_placeholder), maxLength = 80)
+            KeloTextField(label, { label = it }, string(Res.string.vault_login_name_placeholder))
             MutedText(string(Res.string.vault_login_site_help), small = true)
             if (ui.addLoginError.isNotEmpty()) ErrorText(ui.addLoginError, small = true)
             PrimaryButton(string(Res.string.onboarding_next), onClick = { vm.addLogin(site, label, onDone) }, enabled = site.isNotBlank())
@@ -550,7 +550,7 @@ private fun AiKeyPage(p: ProviderDetail, vm: VaultViewModel, onBack: () -> Unit,
         MyCard {
             FieldLabel(string(Res.string.model_key_replace))
             KeloTextField(
-                key, { key = it }, string(Res.string.model_key_paste), password = true, maxLength = 512,
+                key, { key = it }, string(Res.string.model_key_paste), password = true,
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
             )
             PrimaryButton(string(Res.string.save), onClick = { vm.saveAiKey(p.name, key) { key = "" } }, enabled = key.trim().length >= 8)
@@ -600,6 +600,9 @@ private fun LogPage(vm: VaultViewModel, onBack: () -> Unit) {
                     }
                 }
             }
+        }
+        if (ui.logMore != null && !list.isNullOrEmpty()) {
+            SecondaryButton(string(Res.string.goal_log_more), onClick = vm::loadMoreLog, modifier = Modifier.fillMaxWidth())
         }
     }
 }

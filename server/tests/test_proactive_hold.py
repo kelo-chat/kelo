@@ -27,7 +27,7 @@ async def test_an_item_over_the_cap_is_held_then_told_next_day_after_being_judge
     r = await p.run()
     again = judge.requests[-1].messages
     assert HELD_NOTE.split("\n")[0] in again[-1]["content"] and "m3 는 이미 처리했어" in again[-1]["content"]
-    assert r["sent"] == 1 and p.held() == [] and sent[-1]["title"] == "m3"        # a pass with nothing new still tells the held one
+    assert r["sent"] == 1 and p.held() == [] and sent[-1]["title"] == "mail" and "m3" in sent[-1]["notice"]        # a pass with nothing new still tells the held one
     assert store._all("SELECT COUNT(*) AS n FROM proactive_held")[0]["n"] == 0
 
 

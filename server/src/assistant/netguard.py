@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from . import reach
 from .tools.sites import in_public_dns
 
 VPN_DOWN = "the VPN is not connected right now"   # what a refused read or connection says while the VPN connector is on (vpn.py)
@@ -33,6 +34,26 @@ _HOST = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{
 
 class NetGuardError(Exception):
     """A request we refuse to make. The message is safe to show the agent and the user."""
+
+
+class NotReached(NetGuardError):
+    """The service could not be reached (its name did not resolve, or no connection or answer came): worth trying again later.
+    Never a refusal: a refused request is a plain NetGuardError."""
+
+
+class NameUnresolved(NotReached):
+    """The host name did not resolve (DNS failed or gave no address)."""
+
+
+def not_reached(e: BaseException | None) -> bool:
+    """Whether `e`, or anything in its cause/context chain, is a NotReached."""
+    seen: set[int] = set()
+    while e is not None and id(e) not in seen:
+        if isinstance(e, NotReached):
+            return True
+        seen.add(id(e))
+        e = e.__cause__ or e.__context__
+    return False
 
 
 def valid_host(name: str) -> str:
@@ -63,10 +84,10 @@ async def resolve_public(host: str, resolver: Callable[..., list] | None = None)
     try:
         infos = await asyncio.to_thread(resolver, host, 443, 0, socket.SOCK_STREAM)
     except OSError:
-        raise NetGuardError(f"could not resolve {host!r}") from None
+        raise NameUnresolved(f"could not resolve {host!r}") from None
     ips = sorted({i[4][0] for i in infos}, key=lambda x: (":" in x, x))
     if not ips:
-        raise NetGuardError(f"{host!r} has no address")
+        raise NameUnresolved(f"{host!r} has no address")
     bad = [ip for ip in ips if not is_public(ip)]
     if bad:
         raise NetGuardError(f"{host!r} resolves to a non-public address ({bad[0]}); refused")
@@ -120,11 +141,13 @@ async def fetch(method: str, url: str, *, allowed_hosts: list[str], headers: dic
                     chunks.append(chunk)
                 reply = Reply(r.status_code, {k.lower(): v for k, v in r.headers.items()}, b"".join(chunks), truncated)
                 _observe(reply)
+                if 200 <= reply.status < 300:   # an outside service answered: Kelo reaches the internet (reach.py)
+                    reach.reached()
                 return reply
         except httpx.TimeoutException:
-            raise NetGuardError("the request timed out; if it was a write, check the state before retrying") from None
+            raise NotReached("the request timed out; if it was a write, check the state before retrying") from None
         except httpx.HTTPError as e:
-            raise NetGuardError(f"the request did not complete ({type(e).__name__}); if it was a write, check the state before retrying") from None
+            raise NotReached(f"the request did not complete ({type(e).__name__}); if it was a write, check the state before retrying") from None
 
 
 # ---- the owner's own apps on their network (see the module note above)
@@ -199,10 +222,10 @@ async def resolve_local(host: str, port: int, resolver: Callable[..., list] | No
         try:
             infos = await asyncio.to_thread(resolver, host, port, 0, socket.SOCK_STREAM)
         except OSError:
-            raise NetGuardError(f"could not find {host!r} on the network") from None
+            raise NameUnresolved(f"could not find {host!r} on the network") from None
         ips = sorted({i[4][0] for i in infos}, key=lambda x: (":" in x, x))
     if not ips:
-        raise NetGuardError(f"{host!r} has no address")
+        raise NameUnresolved(f"{host!r} has no address")
     bad = [ip for ip in ips if not _ip_ok_local(ip)]
     if bad:
         raise NetGuardError(f"{host!r} resolves to {bad[0]}, which is refused (loopback, link-local, multicast or unspecified)")
@@ -243,9 +266,9 @@ async def fetch_local(method: str, url: str, *, origin: str, headers: dict[str, 
                 _observe(reply)
                 return reply
         except httpx.TimeoutException:
-            raise NetGuardError("the request timed out; if it was a write, check the state before retrying") from None
+            raise NotReached("the request timed out; if it was a write, check the state before retrying") from None
         except httpx.HTTPError as e:
-            raise NetGuardError(f"the request did not complete ({type(e).__name__}); if it was a write, check the state before retrying") from None
+            raise NotReached(f"the request did not complete ({type(e).__name__}); if it was a write, check the state before retrying") from None
 
 
 def _is_ip(host: str) -> bool:

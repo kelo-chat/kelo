@@ -88,7 +88,7 @@ class ShippingEditViewModel(
         places.saveShipping(d)
     }
 
-    fun setLabel(v: String) = set(_state.value.edit.copy(label = v.take(40), touched = true))
+    fun setLabel(v: String) = set(_state.value.edit.copy(label = v, touched = true))
     fun setAddress(d: AddressDraft) = set(_state.value.edit.copy(address = d, touched = true))
     fun setMakeDefault(on: Boolean) = set(_state.value.edit.copy(makeDefault = on, touched = true))
 

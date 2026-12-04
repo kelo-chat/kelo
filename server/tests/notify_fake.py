@@ -14,7 +14,10 @@ class FakeRules:
         self.block = NotifyBlock(self.ask)
 
     async def ask(self, system, user):
-        self.calls.append(json.loads(user))
+        from assistant.agent.fence import inside
+        from assistant.notify_block import RULES_LEAD
+        rules = json.loads(user.split("\n", 1)[0][len(RULES_LEAD):])
+        self.calls.append({"rules": rules, **json.loads(inside(user))})
         if self.down:
             return None
         items = self.calls[-1]["items"]

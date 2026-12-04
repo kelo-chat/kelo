@@ -75,6 +75,7 @@ from .agent import Tool
 from .i18n import t
 from .netguard import NetGuardError, Reply, fetch
 from .version import current as server_release
+from .tool_error import ToolError
 
 Fetcher = Callable[..., Awaitable[Reply]]
 log = logging.getLogger("uvicorn.error")
@@ -1191,7 +1192,7 @@ class Weather:
                 try:
                     datetime.fromisoformat(date)
                 except ValueError:
-                    return "Error: date must look like 2026-11-29"
+                    return ToolError("Error: date must look like 2026-11-29")
             name = str(a.get("place") or "").strip()
             try:
                 if name:
@@ -1208,7 +1209,7 @@ class Weather:
                     return await self._for_date(place, date, days)
                 fc = await self.forecast(place, days)
             except WeatherError as e:
-                return f"Error: {e}"
+                return ToolError(f"Error: {e}")
             return describe(fc, self.clock(), days)
         return Tool("weather", "Weather for a place (default: where the user is): highs, lows, rain or snow, wind, air quality, "
                     f"up to {MAX_DAYS[OPEN_METEO]} days. With date: that day's forecast, or outside the forecast the values around that "

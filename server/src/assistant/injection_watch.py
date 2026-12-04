@@ -44,7 +44,6 @@ log = logging.getLogger(__name__)
 
 HIGH = 0.7               # a score at or above this is a "high" hit
 JUDGED = 0.9             # the score of a hit the judge confirmed
-MAX_SCAN = 60_000        # characters of one result that the structural scan reads
 JUDGE_CHARS = 12_000     # characters of one document the judge reads: the start and the end of a longer one
 TINY = 200               # a document shorter than this (simplified) is not sent to the judge
 EXCERPT_MAX = 160
@@ -89,7 +88,7 @@ class InjectionDetector:
     """Looks at the shape of outside text. Pure: the same text gives the same hits."""
 
     def scan(self, text: str) -> list[Hit]:
-        body = (text or "")[:MAX_SCAN]
+        body = text or ""   # the whole text: the structural scan is local and pure
         if not body.strip():
             return []
         marks = self._markers(body)
@@ -171,6 +170,18 @@ class InjectionLog:
             store._db.commit()
         self._pruned = 0.0
         self.prune()
+
+    def judged(self, runs: Any) -> bool:
+        """Whether the judge recorded a hit for one of these runs (only the judge writes JUDGE_KINDS; each flags its run). Unsure: True."""
+        runs = [str(r) for r in runs if str(r)]
+        if not runs:
+            return False
+        try:
+            marks = ",".join("?" * len(runs))
+            kinds = ",".join("?" * len(JUDGE_KINDS))
+            return bool(self.store._all(f"SELECT 1 FROM injection_events WHERE run IN ({marks}) AND kind IN ({kinds}) LIMIT 1", (*runs, *JUDGE_KINDS)))
+        except Exception:  # noqa: BLE001 - strict
+            return True
 
     def record(self, *, run: str, source: str, origin: str, kind: str, score: float, excerpt: str, acted: bool = False) -> int:
         clean = " ".join(self.redact(found_secrets.scrub(excerpt or "")).split())[:EXCERPT_MAX]
@@ -278,6 +289,8 @@ class InjectionWatch:
         self._pending: dict[str, list[_Pending]] = {}
         self._asked: set[tuple[str, str]] = set()
         self._tasks: set[asyncio.Future[Any]] = set()
+        self._by_run: dict[str, set[asyncio.Future[Any]]] = {}   # the judge requests still running, per run (verdicts waits for them)
+        self._unjudged: set[tuple[str, str]] = set()             # (run, origin) of a document that got no verdict (judge down, no answer)
         self._flagged: set[str] = set()
         self._note_due: set[str] = set()
 
@@ -289,10 +302,13 @@ class InjectionWatch:
     def judge_later(self, source: str, origin: str, text: str) -> None:
         """Hands the document to the judge in the background; the step's result does not wait for it. One request per origin per run (a
         page read again with small changes uses the first verdict), and none for a document already judged (judge cache by origin + hash)."""
-        if self.judge is None or not text.strip():
+        if not text.strip():
             return
         run = self.run_id()
         key = (run, origin or source)
+        if self.judge is None:   # no judge: this document will never have a verdict
+            self._unjudged.add(key)
+            return
         if key in self._asked:
             return
         if len(self._asked) > self.MAX_RUNS * 5:
@@ -300,18 +316,47 @@ class InjectionWatch:
         self._asked.add(key)
         task = asyncio.ensure_future(self._judged(run, source, origin, text))
         self._tasks.add(task)
+        self._by_run.setdefault(run, set()).add(task)
         task.add_done_callback(self._tasks.discard)
+        task.add_done_callback(lambda t, run=run: self._by_run.get(run, set()).discard(t))
+
+    async def verdicts(self, run: str | None = None) -> bool:
+        """True when the judge has answered for every outside document of this run and none steers the assistant. Waits for the judge
+        requests of the run that are still running (each is bounded by the judge's own timeout); a document with no answer, or a flagged
+        run, is False: whoever asks then keeps the card (fail closed)."""
+        run = self.run_id() if run is None else run
+        while pending := [t for t in self._by_run.get(run, ()) if not t.done()]:
+            await asyncio.gather(*pending, return_exceptions=True)
+        return run not in self._flagged and not any(r == run for r, _ in self._unjudged)
+
+    def end_run(self, run: str) -> None:
+        """The run is over (its turn finished): what the watch kept for it alone goes: the documents with no verdict and the list of its
+        judge requests. A request still running drops its own entry again when it ends, so a late "no answer" does not bring it back.
+        The run's flag, its asked set and its pending hits stay (a tap that answers its question carries the flag). Never raises."""
+        try:
+            self._drop_unjudged(run)
+            for task in self._by_run.pop(run, set()):
+                if not task.done():
+                    task.add_done_callback(lambda _t, run=run: self._drop_unjudged(run))
+        except Exception:  # noqa: BLE001 - cleanup only
+            log.exception("injection watch: could not end run %s", run)
+
+    def _drop_unjudged(self, run: str) -> None:
+        self._unjudged = {k for k in self._unjudged if k[0] != run}
 
     async def _judged(self, run: str, source: str, origin: str, text: str) -> None:
         try:
             hits = await self.judge.hits(text, origin or source)   # type: ignore[union-attr]
             if hits is None:
                 self._asked.discard((run, origin or source))   # no answer: the next read asks again
+                self._unjudged.add((run, origin or source))
                 log.info("injection watch: no judge answer for a document from %s; it stays fenced data", origin or source)
                 return
+            self._unjudged.discard((run, origin or source))
             if self._raise(source, origin, hits, run):
                 self._flag(run)
         except Exception:  # noqa: BLE001 - a broken watch must not break a run
+            self._unjudged.add((run, origin or source))
             log.warning("injection watch: the judge round failed", exc_info=True)
 
     async def settle(self) -> None:
@@ -325,6 +370,17 @@ class InjectionWatch:
             self._flagged.clear()
         self._flagged.add(run)
         self._note_due.add(run)
+
+    def flagged_any(self, runs: Any) -> bool:
+        """Whether any of these runs was flagged (a tapped turn asks about the run its question came from)."""
+        runs = [str(r) for r in runs]
+        return any(r in self._flagged for r in runs) or self.log.judged(runs)   # in memory, or a judged hit kept for one of them
+
+    def carry_flag(self, run: str) -> None:
+        """A tapped turn inherits the flag of the run that asked; the model is not told twice (no note is due)."""
+        if len(self._flagged) > self.MAX_RUNS:
+            self._flagged.clear()
+        self._flagged.add(run)
 
     def flagged(self) -> bool:
         """The judge found instructions aimed at the assistant in outside text of this run: a step that would act (send, change, delete)

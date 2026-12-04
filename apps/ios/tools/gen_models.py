@@ -40,7 +40,7 @@ MODELS = {
     "SeenAnswer": ("POST /api/tasks/seen, /api/notifications/seen.", ["ok:B", "marked:I", "unseen:I"]),
     # ---- chat ------------------------------------------------------------------------------------------------------------------
     "StoredMessage": ("GET /api/messages items. images: the screenshots Kelo showed with an agent reply (server chat_images.py).", [
-        "id:L!", "role:S", "content:S", "createdAt:D", "images:[ChatImage]", "via:S"]),
+        "id:L!", "role:S", "content:S", "createdAt:D", "images:[ChatImage]", "via:S", "clientMessageId:S?@client_message_id"]),
     "ChatImage": ("A screenshot Kelo showed in the chat: the turn event {\"type\": \"image\", \"image_id\", ...} and GET /api/messages \"images\". url is the server's own (/api/chat-images/{id}), read with the signed-in API; width and height in pixels (0 when unknown).", [
         "id:S", "url:S", "width:I", "height:I", "caption:S"]),
     "MessageFile": ("A file the user sent with a message (server chat_attachments.py): the turn event user_message \"attachments\" and GET /api/messages \"attachments\". kind image | video | audio | document; url and thumb are the server's own (/api/uploads/{name}/file, .../thumb; thumb null until the server has one), read with the signed-in API.", [
@@ -226,8 +226,9 @@ MODELS = {
     "AvatarSaved": ("PUT/DELETE /api/agent/avatar.", ["avatarVersion:L", "mime:S", "bytes:I", "width:I", "height:I"]),
     "ServerNotification": ("GET /api/notifications items. type: task_done | task_failed | approval_waiting | payment_auto | schedule_disabled | schedule_paused | watch_fired | watch_disabled | proactive | browser_check | followup.", [
         "id:L!", "type:S", "title:S", "body:S", "taskId:L?", "approvalId:S?", "scheduleId:L?", "paymentId:L?", "followupId:L?",
-        "messageId:L?", "createdAt:D", "seen:B", "provider:S", "urgent:B"]),
-    "NotificationPage": ("GET /api/notifications?after=<id>&limit=50.", ["items:[ServerNotification]", "unseen:I", "lastId:L"]),
+        "messageId:L?", "createdAt:D", "seen:B", "provider:S", "urgent:B",
+        ("taskSource:S", "The source of the task the card is about (\"chat\" for a chat reply; \"\" from an older server): a chat reply's card opens the chat")]),
+    "NotificationPage": ("GET /api/notifications?after=<id>&limit=50[&order=asc] (newest first; order=asc oldest first).", ["items:[ServerNotification]", "unseen:I", "lastId:L"]),
     # ---- follow-ups ------------------------------------------------------------------------------------------------------------
     "FollowupSettings": ("GET/PUT /api/followups/settings (the waking hours are the proactive settings).", [
         "enabled:B=true", "firstMinutes:I=30@first_delay_min", "secondMinutes:I=180@second_delay_min", "wakeStart:S", "wakeEnd:S",
@@ -360,8 +361,8 @@ MODELS = {
     # ---- follow-through (server follow/api.py): "What Kelo looks after" on the work page ----------------------------------------------
     "FollowCheck": ("One thing Kelo checks for an upcoming item (kind, the fields, a window, the next time).", [
         "kind:S", "fields:[S]", "from:S", "until:S", "state:S=\"active\"", "nextAt:D?"]),
-    "FollowPrep": ("One preparation Kelo runs ahead of time. state: later | running | done | failed. kind: check_in | other (the plan's own mark; empty from an older server).", [
-        "what:S", "when:S", "state:S=\"later\"", "kind:S"]),
+    "FollowPrep": ("One preparation shown for a followed item. state: later | running | done | failed.", [
+        "what:S", "when:S", "state:S=\"later\""]),
     "FollowPlanTell": ("What Kelo tells: lead offsets (\"-1d\", \"-3h\") and whether a change is told.", ["lead:[S]", "onChange:B=true"]),
     "FollowPlanData": ("The plan of a followed item (only prep and tell are read).", ["prep:[FollowPrep]", "tell:FollowPlanTell?"]),
     "FollowItem": ("GET /api/follow items. state: planned | watching | done | stopped; startsAt: epoch seconds.", [

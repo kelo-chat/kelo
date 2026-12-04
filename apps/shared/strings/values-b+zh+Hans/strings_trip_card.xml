@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The trip card under a message (server trip_card.py; TripCardView, TripCardRules): one word, line or plural per key. -->
+<resources>
+    <plurals name="trip_card_next_day">
+        <item quantity="other">+%1$d天</item>
+    </plurals>
+    <string name="trip_card_duration">%1$d 小时 %2$d 分钟</string>
+    <string name="trip_card_reference">预订号 %1$s</string>
+    <string name="trip_card_zone_unknown">时区未知</string>
+    <string name="trip_card_status_scheduled">正常</string>
+    <string name="trip_card_status_delayed">延误</string>
+    <string name="trip_card_status_departed">已起飞</string>
+    <string name="trip_card_status_landed">已落地</string>
+    <string name="trip_card_status_cancelled">已取消</string>
+    <string name="trip_card_status_diverted">已改航</string>
+    <string name="trip_card_gate">登机口 %1$s</string>
+    <string name="trip_card_terminal">航站楼 %1$s</string>
+    <string name="trip_card_expected">预计 %1$s</string>
+    <string name="trip_card_departed_at">%1$s 起飞</string>
+    <string name="trip_card_checked_page">状态页 %1$s，%2$s 查询</string>
+    <string name="trip_card_checked">%1$s 查询状态</string>
+    <string name="trip_card_from_mail">来自 %1$s 的邮件，%2$s</string>
+    <string name="trip_card_unconfirmed">一封邮件对此行程的说明不同，尚未确认</string>
+    <string name="trip_card_kind_flight">航班</string>
+    <string name="trip_card_kind_trip">行程</string>
+    <string name="trip_card_kind_stay">住宿</string>
+    <string name="trip_card_kind_train">火车</string>
+    <string name="trip_card_kind_parcel">包裹</string>
+    <string name="trip_card_kind_other">预订</string>
+</resources>

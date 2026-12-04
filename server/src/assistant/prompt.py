@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from . import i18n
 from .home import Home, Skills
+from .mail_plans import item_label
 
 # The app's languages, named in English for the model (the code is what the app sends in Accept-Language, see i18n.pick).
 LANGUAGE_NAMES = {
@@ -77,7 +78,7 @@ def calendar(tz_name: str | None, now: datetime | None = None, days: int = 21) -
     return ", ".join(f"{(start + timedelta(days=i)).strftime('%a %m-%d')}" + (" (today)" if i == 0 else "") for i in range(days))
 
 
-SCHEDULE_LINES = 5
+SCHEDULE_LINES = 5   # OPEN: no source shown; the rest is told with schedule_list (card p-caps-compaction)
 
 
 def when_text(ts: float, tz_name: str | None, now: datetime | None = None) -> str:
@@ -107,7 +108,7 @@ def schedules_line(rows: list[dict[str, Any]] | None, tz_name: str | None, now: 
     shown = "; ".join(f"#{r['id']} {str(r.get('name') or '')[:60]} — {when_text(r['next_run_ts'], r.get('timezone') or tz_name, now)}"
                       for r in upcoming[:SCHEDULE_LINES])
     more = len(rows) - min(len(upcoming), SCHEDULE_LINES)
-    return (f"Next scheduled jobs (user's local time): {shown}" + (f" (+{more} more)" if more else "") + f". {tools}.")
+    return (f"Next scheduled jobs (user's local time): {shown}" + (f" (+{more} more: call schedule_list for all)" if more else "") + f". {tools}.")
 
 
 def watchers_line(rows: list[dict[str, Any]] | None) -> str:
@@ -125,7 +126,7 @@ def watchers_line(rows: list[dict[str, Any]] | None) -> str:
     return f"Watchers: {shown}" + (f" (+{more} more on)" if more else "") + (f" (+{off} off)" if off else "") + f"; {tools}"
 
 
-JOB_LINES = 5
+JOB_LINES = 5   # OPEN: no source shown; the rest is told with workers_list (card p-caps-compaction)
 
 
 def jobs_line(rows: list[dict[str, Any]] | None) -> str:
@@ -137,7 +138,7 @@ def jobs_line(rows: list[dict[str, Any]] | None) -> str:
     shown = "; ".join(f"{r['id']} \"{str(r.get('title') or '')[:60]}\" ({r['status']}"
                       + (f", question {r['question_id']}" if r.get("question_id") else "") + ")" for r in rows[:JOB_LINES])
     more = len(rows) - min(len(rows), JOB_LINES)
-    return ("Jobs waiting for the owner: " + shown + (f" (+{more} more)" if more else "") + ". When the owner's message is about one of "
+    return ("Jobs waiting for the owner: " + shown + (f" (+{more} more: call workers_list for all)" if more else "") + ". When the owner's message is about one of "
             "them, settle it before you reply: worker_message with their words (answer_to = its question id) to let it go on or change "
             "it, or worker_stop when they let it go. A reply or a reaction alone leaves it waiting.")
 
@@ -177,7 +178,7 @@ def turn_lines(*, tz_name: str | None, now: datetime | None = None, agent_name: 
 
 
 GOAL_LINES, GOAL_CHARS = 8, 2_200
-FOLLOW_LINES = 5
+FOLLOW_LINES = 5   # OPEN: no source shown; the rest is told with follow_list (card p-caps-compaction)
 
 
 def follow_line(rows: list[dict[str, Any]] | None, tz_name: str | None, now: datetime | None = None, skip: Any = ()) -> str:
@@ -190,10 +191,11 @@ def follow_line(rows: list[dict[str, Any]] | None, tz_name: str | None, now: dat
     shown = []
     for r in rows[:FOLLOW_LINES]:
         local = datetime.fromtimestamp(float(r.get("starts_at") or 0), tz)
-        day = local.strftime("%Y-%m-%d") if r.get("all_day") else local.strftime("%Y-%m-%d %H:%M")
-        shown.append(f"{day} {str(r.get('title') or '')[:80]} ({r.get('source') or 'unknown'})")
+        day = (str(r["day"]) if r.get("all_day") and r.get("day") else   # an all-day event's own day (follow_for_prompt)
+               local.strftime("%Y-%m-%d") if r.get("all_day") else local.strftime("%Y-%m-%d %H:%M"))
+        shown.append(f"{day} {item_label(r)[:80]} ({r.get('source') or 'unknown'})")
     more = len(rows) - min(len(rows), FOLLOW_LINES)
-    return ("Kept for the owner (next items, user's local time): " + "; ".join(shown) + (f" (+{more} more)" if more else "")
+    return ("Kept for the owner (next items, user's local time): " + "; ".join(shown) + (f" (+{more} more: call follow_list for all)" if more else "")
             + ". follow_list shows each one in full, with what Kelo does for it.")
 
 

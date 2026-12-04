@@ -51,7 +51,7 @@ INTERNAL_TOOLS: frozenset[str] = frozenset({"confirm_purchase"})
 SCHEDULE_RUN_TOOLS: tuple[str, ...] = ()
 ACTIVE_MAX = 30            # at most this many activated tools per scope; the oldest go first
 ACTIVE_TTL = 45 * 86_400   # a saved activation not used for this long is dropped when the scope is loaded again
-FIND_LIMIT = 8             # tools one search loads
+FIND_LIMIT = 8             # tools one search loads (a page: the search says how many more matched and the offset of the next page)
 
 
 class ToolBox:
@@ -191,13 +191,23 @@ def find_tools_tool(loadable: Callable[[], list[str]] | None = None) -> Tool:
         query = str(args.get("query") or "").strip()
         known = {t.name: t for t in tools}
         picked = [known[n] for n in wanted if n in known]
+        more = 0
         if query:
-            picked += [t for t in search(hidden, query) if t not in picked]
+            try:
+                offset = max(0, int(args.get("offset") or 0))
+            except (TypeError, ValueError):
+                offset = 0
+            ranked = search(hidden, query, limit=offset + FIND_LIMIT + 1)      # one more than a page: says whether there are more
+            page = ranked[offset:offset + FIND_LIMIT]
+            more = max(0, len(ranked) - offset - FIND_LIMIT)
+            picked += [t for t in page if t not in picked]
         if not picked:
             return (f"No tool matches {query or wanted!r}. Tools you can load: {', '.join(t.name for t in hidden)}. "
                     "Call find_tools again with names from this list, or answer with the tools you have.")
         added = set(box.activate([t.name for t in picked], known))
         lines = [f"- {t.name}: {summary(t)}" + ("" if t.name in added else " (already loaded)") for t in picked]
+        if more:
+            lines.append(f"[{more} more tools matched; call find_tools again with query and offset={offset + FIND_LIMIT} for them]")
         return "Loaded for the rest of this conversation; call them now:\n" + "\n".join(lines)
 
     return Tool(
@@ -205,7 +215,8 @@ def find_tools_tool(loadable: Callable[[], list[str]] | None = None) -> Tool:
         "Load more tools by keywords (what you need to do) or exact names; call it before a tool you have not got." + where,
         {"type": "object", "properties": {
             "query": {"type": "string", "description": "keywords in English"},
-            "names": {"type": "array", "items": {"type": "string"}, "description": "exact tool names"}}},
+            "names": {"type": "array", "items": {"type": "string"}, "description": "exact tool names"},
+            "offset": {"type": "integer", "description": "matches to skip"}}},
         find_tools, read_only=True)
 
 

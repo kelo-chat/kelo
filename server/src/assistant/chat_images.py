@@ -29,6 +29,7 @@ from .agent import Tool, ToolOutput, emit_ui
 from .netguard import NetGuardError, fetch as netguard_fetch
 from .photos import view_bytes
 from .tools.image_tools import process
+from .tool_error import ToolError
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS chat_images (
@@ -38,7 +39,6 @@ CREATE INDEX IF NOT EXISTS chat_images_message ON chat_images(message_id);
 """
 MAX_WIDTH = 1280
 MAX_BYTES = 900_000
-MAX_CARD_PICTURES = 6              # card pictures of one question
 MAX_URL_BYTES = 10 * 1024 * 1024   # a picture from a web address (show_picture url=)
 CARD_SIDE = 480                    # a choice card's thumbnail: the longest side, JPEG 80
 CARD_DEADLINE = 10.0               # seconds for all the pictures of one question together
@@ -179,17 +179,17 @@ async def fetch_picture(url: str, fetch: Any) -> bytes | str:
     """The bytes at a public https picture address, or the words for the agent why not (only the picture's own host, no redirects)."""
     parts = urlsplit(url)
     if parts.scheme != "https":
-        return "Error: only https:// picture addresses can be shown."
+        return ToolError("Error: only https:// picture addresses can be shown.")
     host = (parts.hostname or "").lower()
     try:
         reply = await fetch("GET", url, allowed_hosts=[host], headers={"Accept": "image/png,image/jpeg,image/webp", "User-Agent": "Mozilla/5.0"},
                             timeout=15.0, max_body=MAX_URL_BYTES)
     except NetGuardError as e:
-        return f"Error: {e}"
+        return ToolError(f"Error: {e}")
     if reply.status != 200:
-        return f"Error: the picture server answered HTTP {reply.status}."
+        return ToolError(f"Error: the picture server answered HTTP {reply.status}.")
     if reply.truncated:
-        return "Error: the picture is larger than 10 MB."
+        return ToolError("Error: the picture is larger than 10 MB.")
     return reply.body
 
 
@@ -248,7 +248,7 @@ class ChatImages:
                 return None
             return self.add(turn_id + CARD_SUFFIX, jpeg, w, h)
 
-        tasks = [asyncio.ensure_future(one(u)) for u in urls[:MAX_CARD_PICTURES]]
+        tasks = [asyncio.ensure_future(one(u)) for u in urls]   # every picture of the card (owner 2026-11-29 Q-C17: no count of ours)
         done, pending = await asyncio.wait(tasks, timeout=CARD_DEADLINE) if tasks else (set(), set())
         for t in pending:
             t.cancel()
@@ -287,10 +287,10 @@ class ChatImages:
             turn = current_turn() or {}
             tid = str(turn.get("turn_id") or "")
             if not tid:
-                return "Error: a picture can only go into a chat reply."
+                return ToolError("Error: a picture can only go into a chat reply.")
             name, url = str(a.get("name") or "").strip(), str(a.get("url") or "").strip()
             if bool(name) == bool(url):
-                return "Error: give name or url (exactly one of them)."
+                return ToolError("Error: give name or url (exactly one of them).")
             if url:
                 raw = await fetch_picture(url, fetcher or netguard_fetch)
                 if isinstance(raw, str):
@@ -299,16 +299,16 @@ class ChatImages:
                     process(raw, 0)   # JPG, PNG or WebP only, decoded
                     jpeg, w, h = picture_jpeg(raw)
                 except Exception:  # noqa: BLE001 - a page or a script at the address is not a picture
-                    return "Error: that address does not hold a JPG, PNG or WebP picture."
+                    return ToolError("Error: that address does not hold a JPG, PNG or WebP picture.")
             else:
                 raw = saved_bytes(name, library, images)
                 if raw is None:
                     saved = images.names()[:20] if images is not None else []
-                    return f"Error: no picture named {name} in the library or the saved photos. Saved photos: {saved}"
+                    return ToolError(f"Error: no picture named {name} in the library or the saved photos. Saved photos: {saved}")
                 try:
                     jpeg, w, h = picture_jpeg(raw)
                 except Exception as e:  # noqa: BLE001 - a file that is not a picture
-                    return f"Error: that is not a picture ({type(e).__name__})."
+                    return ToolError(f"Error: that is not a picture ({type(e).__name__}).")
             shown = self.add(tid, jpeg, w, h, str(a.get("caption") or ""))
             await emit_ui({"type": "image", "image_id": shown["id"], **{k: shown[k] for k in ("url", "width", "height", "caption")}})
             view, *_ = view_bytes(jpeg)
@@ -329,10 +329,10 @@ class ChatImages:
             turn = current_turn() or {}
             tid = str(turn.get("turn_id") or "")
             if not tid:
-                return "Error: a screenshot can only go into a chat reply."
+                return ToolError("Error: a screenshot can only go into a chat reply.")
             jpeg, w, h, problem = await grab(str(a.get("selector") or "").strip())
             if jpeg is None:
-                return f"Error: {problem}"
+                return ToolError(f"Error: {problem}")
             shown = self.add(tid, jpeg, w, h, str(a.get("caption") or ""))
             await emit_ui({"type": "image", "image_id": shown["id"], **{k: shown[k] for k in ("url", "width", "height", "caption")}})
             return (f"The screenshot ({w}x{h}) is in the chat now, under your reply; secure fields on it are covered. Say in a few words "

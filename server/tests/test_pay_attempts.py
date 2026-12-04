@@ -90,6 +90,23 @@ async def test_the_journal_row_is_reserved_before_the_press_and_pressed_after(ct
     assert row["state"] == "pressed" and row["pressed_at"] and row["approval_id"] == rid and row["id"].startswith("pt_")
 
 
+async def test_two_approvals_in_one_task_an_open_attempt_blocks_the_other_ones_submit(ctx):
+    """Review A is pressed (its attempt is open); review B of the same tab and task, approved before A's press, is refused at validate with
+    the order-may-exist text and its own approval is not used (R2-5: the BLOCK_SUBMIT check)."""
+    from assistant.tools.checkout import Reviews, read_page
+    from assistant.tools.purchase import purchase_tools
+    session, page, ledger, rid = await pressed(ctx)
+    assert only_attempt(ledger)["state"] in ("pressed", "unknown")
+    store = Reviews()
+    probe = await read_page(session)
+    rv = store.add("owner", "shop.example.com", probe, "button", "Zahlen", 24000, "KRW")
+    rv.approved = True
+    tool = {t.name: t for t in purchase_tools(session, reviews=store, pay_ledger=ledger)}["checkout_submit"]
+    why = tool.validate({"review_id": rv.id})
+    assert why is not None and "may already have gone through" in why and "waits for not_placed" in why, why
+    assert await page.evaluate("window.bought || 0") == 1
+
+
 async def test_a_second_submit_a_ready_review_and_a_reload_are_refused_while_the_order_may_exist(ctx):
     session, page, ledger, rid = await pressed(ctx)
     agen, asked = run(session, [call("checkout_review", {**ORDER, "status": "ready"}), END], [True])
@@ -240,7 +257,7 @@ class FakeJudge:
     def __init__(self, verdict):
         self.verdict, self.calls = verdict, 0
 
-    async def web(self, info):
+    async def web(self, info, **kw):
         self.calls += 1
         return self.verdict
 
@@ -366,3 +383,86 @@ async def test_every_recorded_outcome_ends_the_purchase_window(ctx):
         assert session.purchase_active()
         await result_of(session, args)
         assert not session.purchase_active(), args
+
+
+async def test_t7_after_a_restart_a_pressed_order_is_never_pressed_again_and_its_receipt_can_be_recorded(ctx, job_tab):
+    """p-pay-crash-after-press T7. The press went through, then the Kelo server stopped (the memory payments are gone). The start step turns
+    the job's pressed row unknown (and tells it); then: the same review_id is refused (no click), a new ready review is refused by the open
+    attempt, a plain click on the pay control is not pressed without a card; the shop's charge count stays one. purchase_result placed with
+    the shop's order number is recorded (the record-lost branch), and no later check remains."""
+    session, page, ledger, rid = await pressed(ctx)
+    PAYMENTS[session]._paid.clear()                                  # the memory-only payment records are gone (a restart)
+    PAYMENTS[session]._paying.clear()
+    told = []
+    boot = ledger.clock() + 5
+    ledger.clock.now = boot
+    ledger.attempts.cut_pressed(boot, [JOB_TAB], told.append)        # the journal's start step
+    assert len(told) == 1 and only_attempt(ledger)["state"] == "unknown", told
+    out = await submit(session, rid)
+    assert "may already have gone through" in out or "already submitted" in out or "refused" in out.lower(), out
+    agen, asked = run(session, [call("checkout_review", {**ORDER, "status": "ready"}), END], [True])
+    out = (await results(agen))[0].output
+    assert "may already have gone through" in out and asked == [], out
+    await results(run(session, [call("browser_click", {"selector": "#buy"}), END], [False])[0])   # a plain click: the card is denied
+    assert await page.evaluate("window.bought || 0") == 1
+    out = await result_of(session, {"order_no": "4711", "charged_total": "24,000 KRW", "items": [{"name": "Blue mug", "quantity": 2}],
+                                    "evidence": "Thank you. Order 4711 confirmed"})
+    assert "was not compared" in out and only_attempt(ledger)["state"] == "placed", out
+    ledger.clock.now += FIRST_CHECK_SECONDS + 1
+    assert await OrderChecks(ledger, handing([])).tick() == 0
+
+
+async def test_a_row_left_pressed_with_an_empty_memory_ledger_records_placed(ctx, job_tab):
+    """p-pay-crash-after-press (b). The press went through and the Kelo server restarted before anything else (the memory payment records are
+    gone): the journal row is still `pressed`, not unknown. purchase_result placed with the shop's order number is recorded (no approved
+    payment is needed: its record is gone). If that exception is narrowed back to unknown rows, this is refused with "no approved payment here"."""
+    session, page, ledger, rid = await pressed(ctx)
+    assert only_attempt(ledger)["state"] == "pressed"
+    PAYMENTS[session]._paid.clear()
+    PAYMENTS[session]._paying.clear()
+    tok = next_run()
+    try:
+        out = await result_of(session, {"order_no": "4711", "charged_total": "24,000 KRW", "items": [{"name": "Blue mug", "quantity": 2}],
+                                        "evidence": "Thank you. Order 4711 confirmed"})
+    finally:
+        current_turn.reset(tok)
+    assert "was not compared" in out and only_attempt(ledger)["state"] == "placed", out
+
+
+async def test_submit_and_a_ready_review_are_refused_while_an_earlier_attempt_of_the_occurrence_has_no_recorded_outcome(ctx):
+    """p-pay-crash-after-press P1 (b). An older job of this scheduled occurrence pressed pay and no purchase_result looked at it: checkout_submit
+    (validate) and checkout_review ready refuse with the words that send the job to settle it (read the shop's own page, purchase_result),
+    nothing is pressed, no approval is asked."""
+    from assistant.tools.checkout import Reviews, read_page
+    from assistant.tools.purchase import purchase_tools
+    from assistant.pay_terms import PayLedger
+    from assistant.store import Store
+
+    class Occurrence:   # what schedule_grants.ConditionalGrants says about the running occurrence
+        def occurrence_unlooked(self, owner):
+            return {"state": "pressed", "owner": "task:wold", "site": "shop.example.com", "amount_text": "24,000 KRW", "when": "2026-12-03 12:00"}
+
+        def occurrence_open(self, owner):
+            return self.occurrence_unlooked(owner)
+
+        def purchase_check(self, *a, **k):
+            raise AssertionError("no card question before an outcome is recorded")
+
+        def grant_card(self, g):
+            return None
+
+    session, page = await on(ctx, "https://shop.example.com/co")
+    ledger = PayLedger(Store(":memory:"), tc.Clock())
+    store = Reviews()
+    probe = await read_page(session)
+    rv = store.add("owner", "shop.example.com", probe, "button", "Zahlen", 24000, "KRW")
+    rv.approved = True
+    tools = {t.name: t for t in purchase_tools(session, reviews=store, pay_ledger=ledger, grants=Occurrence())}
+    why = tools["checkout_submit"].validate({"review_id": rv.id})
+    assert why is not None and why.startswith("An earlier attempt of this same scheduled run") and "purchase_result" in why, why
+    assert "shop.example.com" in why and "24,000 KRW" in why
+    agen, asked = run(session, [call("checkout_review", {**ORDER, "status": "draft"}), call("checkout_review", {**ORDER, "status": "ready"}), END], [True],
+                      grants=Occurrence(), pay_ledger=ledger)
+    out = [r.output for r in await results(agen)]
+    assert asked == [] and any("An earlier attempt of this same scheduled run" in o for o in out), out
+    assert await page.evaluate("window.bought || 0") == 0

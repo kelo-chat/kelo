@@ -5,5 +5,7 @@
     <string name="approval_sign_subtitle">Confirma con tu huella dactilar o tu rostro</string>
     <string name="approval_sign_failed">No se pudo aprobar este pago en este teléfono. Inténtalo de nuevo.</string>
     <string name="approval_sign_key_lost">Falta la clave de aprobación de este teléfono. Vincula este teléfono con el servidor otra vez.</string>
+    <string name="approval_key_pair_again">No se pueden aprobar pagos en este teléfono: el servidor tiene otra clave de aprobación para él. Quítalo en Dispositivos y vuelve a emparejarlo.</string>
+    <string name="approval_key_not_registered">No se pudo registrar en el servidor la clave de aprobación de pagos de este teléfono. Kelo lo intentará de nuevo más tarde.</string>
     <string name="approval_pay_on_phone">Aprueba los pagos en la app de Kelo del teléfono.</string>
 </resources>

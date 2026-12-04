@@ -9,6 +9,7 @@ import json
 
 import pytest
 
+from assistant.agent.fence import plain
 from assistant.agent import AgentDone, AssistantText, Tool, ToolResult, ToolStarted, run_agent
 from assistant.agent.loop import ToolStopped
 from assistant.connect_ways import ways
@@ -120,12 +121,12 @@ async def test_a_mailbox_with_mail_lists_as_before_and_asks_no_count(tmp_path):
     (tmp_path / "a").mkdir()
     mail = await gmail_with(tmp_path / "a", {"1": message("1", "kim@example.com", "회의", "x", "<m1@example.com>")})
     out = await tools_by_name(mail_tools(mail))["email_list"].handler({})
-    assert out.startswith("- uid 1") and "No messages matched" not in out
+    assert plain(out).startswith("- uid 1") and "No messages matched" not in out   # the rows are marked as outside data; plain() takes the marks off
 
     (tmp_path / "b").mkdir()
     st, g, gm = outlook(tmp_path / "b")
     out = await tools_by_name(mail_tools(Mailboxes(Mail(st), gm)))["email_list"].handler({})
-    assert out.startswith("- uid")
+    assert plain(out).startswith("- uid")
     assert not any(c[1].split("?")[0].endswith("/me/mailFolders/inbox") for c in g.calls)
 
 

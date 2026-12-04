@@ -89,6 +89,8 @@
     <string name="chat_error_step_limit">Adım sınırına ulaşıldığı için durdu.</string>
     <string name="chat_error_pick_model">Henüz bir yapay zekâ modeli seçilmedi. Mesaj kutusunun altındaki model düğmesine dokunup birini seçin ve yeniden gönderin.</string>
     <string name="chat_error_network">Bağlantı koptu (ağ hatası). Ekran kapanmış ya da sinyal bir anlığına gitmiş olabilir. Lütfen tekrar gönder.</string>
+    <string name="chat_error_maybe_sent">Mesajın Kelo sunucusuna ulaşıp ulaşmadığı doğrulanamadı. Zaten orada olabilir, bu yüzden yeniden gönderilmedi.</string>
+    <string name="chat_error_stored_no_reply">Kelo mesajını aldı, ancak yanıt başlatılamadı. Yanıtı başlatmak için “Tekrar dene” düğmesine dokunun.</string>
     <string name="chat_approval_deny">Reddet</string>
     <string name="chat_approval_allow">İzin ver</string>
     <string name="chat_model_none">Model seç</string>
@@ -229,6 +231,7 @@
     <string name="key_note_checked">Kelo önce bir kez dener ve yalnızca çalışırsa kaydeder. Değer şifreli olarak saklanır ve ajandan gizlenir.</string>
     <string name="key_note_unchecked">Bu hizmet deneme isteklerinden bile ücret aldığı için doğru olup olmadığını ilk kullanımda öğrenirsin. Değer şifreli olarak saklanır ve ajandan gizlenir.</string>
     <string name="key_file_failed">Dosya okunamadı.</string>
+    <string name="key_file_too_large">Dosya %1$d KB, anahtar dosyası için çok büyük.</string>
     <string name="browser_saved">Oturum açma bilgileri Anahtar Zinciri\'ne kaydedildi · %1$s</string>
     <string name="browser_saved_default">Kaydedildi</string>
     <string name="browser_ask">Oturum açma bilgilerini Kelo\'ya bırak (isteğe bağlı)</string>

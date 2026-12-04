@@ -89,6 +89,8 @@
     <string name="chat_error_step_limit">Se detuvo al llegar al límite de pasos.</string>
     <string name="chat_error_pick_model">Aún no hay ningún modelo de IA elegido. Toca el botón del modelo bajo el cuadro de mensaje, elige uno y vuelve a enviar.</string>
     <string name="chat_error_network">Se cortó la conexión (error de red). Puede que la pantalla se haya apagado o que la señal fallara un momento. Envíalo de nuevo.</string>
+    <string name="chat_error_maybe_sent">No se pudo confirmar que el mensaje llegara al servidor de Kelo. Puede que ya esté allí, así que no se volvió a enviar.</string>
+    <string name="chat_error_stored_no_reply">Kelo recibió tu mensaje, pero no se pudo iniciar la respuesta. Toca Reintentar para iniciarla.</string>
     <string name="chat_approval_deny">Rechazar</string>
     <string name="chat_approval_allow">Permitir</string>
     <string name="chat_model_none">Elige un modelo</string>
@@ -228,6 +230,7 @@
     <string name="key_note_checked">Kelo la prueba una vez primero y solo la guarda si funciona. El valor se guarda cifrado y oculto para el agente.</string>
     <string name="key_note_unchecked">Este servicio cobra incluso las solicitudes de prueba, así que sabrás si es correcta la primera vez que se use. El valor se guarda cifrado y oculto para el agente.</string>
     <string name="key_file_failed">No se pudo leer el archivo.</string>
+    <string name="key_file_too_large">El archivo tiene %1$d KB, demasiado grande para ser un archivo de clave.</string>
     <string name="browser_saved">Inicio de sesión guardado en el Llavero · %1$s</string>
     <string name="browser_saved_default">Guardado</string>
     <string name="browser_ask">Deja tus datos de acceso a Kelo (opcional)</string>

@@ -34,12 +34,10 @@ import Testing
         await #expect(throws: ApiError.self) { try await api(t).allowForgottenAgain("x") }
     }
 
-    @Test func thePlanListIsCutToSixtyCharactersOnOneLine() async throws {
-        let long = String(repeating: "word ", count: 30)
+    @Test func thePlanListKeepsEachTopicWholeOnOneLine() async throws {
+        let long = String(repeating: "word ", count: 80)   // round 4: no preview cut
         #expect(ForgottenRules.preview("  two\n lines\there ") == "two lines here")
-        let cut = ForgottenRules.preview(long)
-        #expect(cut.count <= ForgottenRules.previewChars)
-        #expect(cut.hasSuffix("…"))
+        #expect(ForgottenRules.preview(long) == String(repeating: "word ", count: 79) + "word")
         let t = FakeTransport(.ok(200, #"{"id":"p","label":"x","items":[{"category":"notes","show":"Buy milk"},{"category":"memory","show":"  "}]}"#),
                               .ok(404, #"{"detail":"no such plan"}"#))
         let plan = try #require(await api(t).forgetPlan("p"))

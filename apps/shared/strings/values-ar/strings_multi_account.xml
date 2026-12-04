@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- ar text for strings_multi_account.xml (edit freely, keep the names) -->
+<!-- ar text for strings_multi_account.xml (generated from values/strings_multi_account.xml by tools/strings_sync.py; edit freely, keep the names) -->
 <resources>
     <string name="device_add_account">إضافة حساب %1$s آخر</string>
     <string name="device_account_problem">توقف تسجيل الدخول لهذا الحساب عن العمل. سجّل الدخول مجددًا من فضلك.</string>

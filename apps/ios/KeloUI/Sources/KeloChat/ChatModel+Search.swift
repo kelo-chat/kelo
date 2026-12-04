@@ -12,7 +12,9 @@ extension ChatModel {
     public func openSearchHit(_ id: Int64) async {
         let loaded = Set(items.compactMap { $0.asMsg?.id })
         if MessageSearchRules.opening(id, loaded: loaded) == .fetchWindow {
-            guard !busy, let api = api() else { return }
+            // a reply is written into the list: the hit waits for the reply's end (OpenAt.Later), then opens by itself
+            if busy { pendingHit = id; return }
+            guard let api = api() else { return }
             do {
                 let ms = ChatMessage.parseList(try await api.request("GET", MessageSearchRules.aroundPath(id: id)))
                 guard ms.contains(where: { $0.id == id }), !busy else { return }

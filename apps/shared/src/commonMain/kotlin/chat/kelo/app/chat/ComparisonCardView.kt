@@ -46,10 +46,10 @@ fun ComparisonCardView(card: ComparisonCard, onChoose: (String) -> Unit) {
     val c = Kelo.colors
     CardBox {
         if (card.title.isNotBlank()) {
-            Text(card.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = c.ink)
+            ApprovalValueText(card.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = c.ink)
         }
         if (card.basis.isNotBlank()) {
-            Text(card.basis, style = MaterialTheme.typography.bodySmall, color = c.muted)
+            ApprovalValueText(card.basis, style = MaterialTheme.typography.bodySmall, color = c.muted)
         }
 
         val scrollOptions = card.options.size > 2
@@ -59,7 +59,7 @@ fun ComparisonCardView(card: ComparisonCard, onChoose: (String) -> Unit) {
                 Box(Modifier.fillMaxWidth().height(HEADER_H))
                 card.rows.forEach { rowLabel ->
                     Box(Modifier.fillMaxWidth().height(CELL_H).padding(vertical = 4.dp), contentAlignment = Alignment.CenterStart) {
-                        Text(rowLabel, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        ApprovalValueText(rowLabel, style = MaterialTheme.typography.bodySmall, color = c.muted)
                     }
                 }
             }
@@ -95,13 +95,12 @@ fun ComparisonCardView(card: ComparisonCard, onChoose: (String) -> Unit) {
                                     )
                                     Spacer(Modifier.height(2.dp))
                                 }
-                                Text(opt.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = c.ink,
-                                    maxLines = if (opt.recommended) 1 else 2, overflow = TextOverflow.Ellipsis)
+                                ApprovalValueText(opt.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = c.ink)
                             }
                         }
                         card.rows.indices.forEach { r ->
                             Box(Modifier.fillMaxWidth().height(CELL_H).padding(vertical = 4.dp), contentAlignment = Alignment.CenterStart) {
-                                Text(opt.values.getOrElse(r) { "" }, style = MaterialTheme.typography.bodyMedium, color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                ApprovalValueText(opt.values.getOrElse(r) { "" }, style = MaterialTheme.typography.bodyMedium, color = c.ink)
                             }
                         }
                     }
@@ -110,7 +109,7 @@ fun ComparisonCardView(card: ComparisonCard, onChoose: (String) -> Unit) {
         }
 
         if (card.note.isNotBlank()) {
-            Text(card.note, style = MaterialTheme.typography.bodySmall, color = c.muted)
+            ApprovalValueText(card.note, style = MaterialTheme.typography.bodySmall, color = c.muted)
         }
 
         if (card.open && card.options.isNotEmpty()) {

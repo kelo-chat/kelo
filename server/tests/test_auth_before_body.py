@@ -41,6 +41,7 @@ PUBLIC = {
     ("http", ("POST",), "/broker/google/refresh"),
     ("http", ("GET",), "/broker/github/client"),
     ("http", ("POST",), "/broker/github/exchange"),
+    ("http", ("POST",), "/broker/github/refresh"),
     ("http", ("GET",), "/broker/tunnel/check"),
     ("http", ("POST",), "/broker/tunnel/claim"),
     ("http", ("POST",), "/broker/tunnel/release"),

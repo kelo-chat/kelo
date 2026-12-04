@@ -39,7 +39,6 @@ object PhoneCalendarRules {
     const val DAYS_AHEAD = 60L
     private const val DECLINED = 2          // Attendees.ATTENDEE_STATUS_DECLINED
     private const val CANCELLED = 2         // Events.STATUS_CANCELED
-    const val MAX_EVENTS = 3000
     /** Coming back to the app sends again only when the last send is older than this (a change or the background job always send). */
     const val RESUME_GAP_MS = 5 * 60 * 1000L
 
@@ -56,11 +55,10 @@ object PhoneCalendarRules {
         .filter { it.selfStatus != DECLINED && it.status != CANCELLED }
         .distinctBy { Triple(it.eventId, it.beginMs, it.title) }
         .sortedBy { it.beginMs }
-        .take(MAX_EVENTS)
         .map { e ->
             buildJsonObject {
                 if (e.eventId > 0) put("id", e.eventId)   // what a change or deletion from Kelo names
-                put("title", e.title.take(300))
+                put("title", e.title)
                 put("all_day", e.allDay)
                 if (e.allDay) {
                     val first = Instant.ofEpochMilli(e.beginMs).atOffset(ZoneOffset.UTC).toLocalDate()
@@ -73,21 +71,21 @@ object PhoneCalendarRules {
                     put("start", e.beginMs / 1000.0)
                     put("end", maxOf(e.beginMs, e.endMs) / 1000.0)
                 }
-                if (e.location.isNotBlank()) put("location", e.location.take(300))
-                if (e.calendar.isNotBlank()) put("calendar", e.calendar.take(120))
+                if (e.location.isNotBlank()) put("location", e.location)
+                if (e.calendar.isNotBlank()) put("calendar", e.calendar)
                 if (e.attendees > 0) put("attendees", e.attendees)
-                if (e.notes.isNotBlank()) put("notes", e.notes.trim().take(500))
-                if (e.account.isNotBlank()) put("account", e.account.trim().take(120))
-                if (e.accountType.isNotBlank()) put("account_type", e.accountType.trim().take(80))
+                if (e.notes.isNotBlank()) put("notes", e.notes.trim())
+                if (e.account.isNotBlank()) put("account", e.account.trim())
+                if (e.accountType.isNotBlank()) put("account_type", e.accountType.trim())
             }
         }
         .toList()
 
     /** [write]: the calendar Kelo may add to and change (id, name), only when the user allowed writing; null = read-only. */
     fun snapshot(events: List<JsonObject>, window: Pair<Long, Long>, zone: ZoneId, deviceName: String, write: Pair<Long, String>? = null): JsonObject = buildJsonObject {
-        put("device_name", deviceName.take(40))
+        put("device_name", deviceName)
         put("can_write", write != null)
-        if (write != null) put("write_calendar", buildJsonObject { put("id", write.first); put("name", write.second.take(120)) })
+        if (write != null) put("write_calendar", buildJsonObject { put("id", write.first); put("name", write.second) })
         put("timezone", zone.id)
         put("window_start", window.first / 1000.0)
         put("window_end", window.second / 1000.0)

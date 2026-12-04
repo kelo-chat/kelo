@@ -45,6 +45,5 @@ class ApprovalLineBlockTest {
         assertTrue(chat.kelo.app.chat.ApprovalLine("Task", "x".repeat(200)).block)
         assertTrue(chat.kelo.app.chat.ApprovalLine("Task", "step one\nstep two").block)
         assertTrue(chat.kelo.app.chat.ApprovalLine("Text", "hi", full = true).block)
-        assertEquals(8, chat.kelo.app.chat.ApprovalLine.BLOCK_LINES)
     }
 }

@@ -40,8 +40,6 @@ object ShareParse {
         "audio/mpeg" to "mp3", "audio/mp4" to "m4a", "audio/x-m4a" to "m4a", "audio/aac" to "aac", "audio/ogg" to "ogg",
         "audio/wav" to "wav", "audio/flac" to "flac",
     )
-    /** Longest text taken into the draft. */
-    const val MAX_TEXT = 20_000
 
     /**
      * ACTION_SEND with a file (EXTRA_STREAM) is a file; with text (EXTRA_TEXT, the subject in front when there is one) it is text;
@@ -49,13 +47,13 @@ object ShareParse {
      */
     fun parse(action: String?, type: String?, text: CharSequence?, subject: CharSequence?, processText: CharSequence?, hasStream: Boolean): ShareRequest =
         when (action) {
-            ACTION_PROCESS_TEXT -> processText?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { ShareRequest.Text(it.take(MAX_TEXT)) } ?: ShareRequest.None
+            ACTION_PROCESS_TEXT -> processText?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { ShareRequest.Text(it) } ?: ShareRequest.None
             ACTION_SEND -> when {
                 hasStream && !type.orEmpty().startsWith("text/") -> ShareRequest.Stream(type)
                 !text.isNullOrBlank() -> {
                     val body = text.toString().trim()
                     val head = subject?.toString()?.trim().orEmpty()
-                    ShareRequest.Text((if (head.isNotEmpty() && !body.startsWith(head)) "$head\n$body" else body).take(MAX_TEXT))
+                    ShareRequest.Text(if (head.isNotEmpty() && !body.startsWith(head)) "$head\n$body" else body)
                 }
                 hasStream -> ShareRequest.Stream(type)
                 else -> ShareRequest.None

@@ -95,11 +95,11 @@ internal fun MailConnect(c: Connector, onChanged: () -> Unit, onNotify: ((String
             }
             p?.let { Steps(it.help) }
             KeloTextField(
-                address, { address = it }, string(Res.string.mail_address), maxLength = 200,
+                address, { address = it }, string(Res.string.mail_address),
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Email),
             )
             KeloTextField(
-                password, { password = it }, string(Res.string.mail_password), password = true, maxLength = 200,
+                password, { password = it }, string(Res.string.mail_password), password = true,
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
             )
             PrimaryButton(

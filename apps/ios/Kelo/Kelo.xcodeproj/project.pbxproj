@@ -30,6 +30,7 @@
 		911DD2EC008A0A5C637BDB9B /* KeloLive in Frameworks */ = {isa = PBXBuildFile; productRef = 7F1DC86F5B23919540CD2FA1 /* KeloLive */; };
 		92C9644983F89F94DE79B568 /* KeloEffortShotsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47161B921BFBE6EBB9D18C63 /* KeloEffortShotsTests.swift */; };
 		9C442F1A3DDEA24D1A2AEA29 /* KeloResourcesShotsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4751BCDF5FAC6594A01D9E4F /* KeloResourcesShotsTests.swift */; };
+		9F854F1F51242A74E1CADE27 /* KeloApprovalCardsShotsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0725FA08C93475F613C4894F /* KeloApprovalCardsShotsTests.swift */; };
 		A874494DD307E416A3F86E19 /* KeloLiveWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 661BE74399303F028214A178 /* KeloLiveWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		AA83BE0C833C47A7A562E715 /* KeloFoldableShotsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0ACF2E8F7CF6B2575603E3B /* KeloFoldableShotsTests.swift */; };
 		AD06F3A9CB59BBCD9F83AFF6 /* KeloStorageShotsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CF6E8A600D27C768BFC4B08 /* KeloStorageShotsTests.swift */; };
@@ -95,6 +96,7 @@
 /* Begin PBXFileReference section */
 		0277C1E2559BEFC034B5663B /* KeloCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = KeloCore; path = ../KeloCore; sourceTree = SOURCE_ROOT; };
 		03164A5F2ACD8976D08C612D /* KeloLive.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = KeloLive.entitlements; sourceTree = "<group>"; };
+		0725FA08C93475F613C4894F /* KeloApprovalCardsShotsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeloApprovalCardsShotsTests.swift; sourceTree = "<group>"; };
 		0738B3B3EB58A0A62C540D06 /* de */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = de; path = de.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		088FEF735DD78BEDC464CF77 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		0F189CC701B1C3039D607D18 /* fr */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = fr; path = fr.lproj/Localizable.strings; sourceTree = "<group>"; };
@@ -252,6 +254,7 @@
 		443EEB46635A477B62721491 /* UITests */ = {
 			isa = PBXGroup;
 			children = (
+				0725FA08C93475F613C4894F /* KeloApprovalCardsShotsTests.swift */,
 				9E5C3E42E3955FD8D8E17FE0 /* KeloBatchShotsTests.swift */,
 				2764962D7D5EBA635A9B3493 /* KeloCatchupShotsTests.swift */,
 				BC9A7195EE010C6AF1E9E142 /* KeloConsentShotsTests.swift */,
@@ -581,6 +584,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				9F854F1F51242A74E1CADE27 /* KeloApprovalCardsShotsTests.swift in Sources */,
 				FC78741146B919B1D6A255AF /* KeloBatchShotsTests.swift in Sources */,
 				EE4FCDFDE1236B66CEA20739 /* KeloCatchupShotsTests.swift in Sources */,
 				0DF46859566132ECC41559B9 /* KeloConsentShotsTests.swift in Sources */,
@@ -874,7 +878,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 26112711;
+				CURRENT_PROJECT_VERSION = 26120407;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = P6GD4DM9C5;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -896,7 +900,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				KELO_SOURCE_COMMIT = "";
 				KELO_SOURCE_DIRTY = NO;
-				MARKETING_VERSION = 1.0.7;
+				MARKETING_VERSION = 1.0.8;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -965,7 +969,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 26112711;
+				CURRENT_PROJECT_VERSION = 26120407;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = P6GD4DM9C5;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -981,7 +985,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				KELO_SOURCE_COMMIT = "";
 				KELO_SOURCE_DIRTY = NO;
-				MARKETING_VERSION = 1.0.7;
+				MARKETING_VERSION = 1.0.8;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";

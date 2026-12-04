@@ -5,6 +5,7 @@
     <string name="pay_step_title_otp">Gib den Einmalcode ein</string>
     <string name="pay_step_title_passkey">Bestätige mit deinem Passkey</string>
     <string name="pay_step_title_pin">Gib deine Zahlungs-PIN ein</string>
+    <string name="pay_steps_earlier">Frühere, bereits beendete Zahlungsschritte: %1$d</string>
     <string name="pay_step_copy">Code kopieren</string>
     <string name="pay_step_tap_copy">Tippe auf den Code, um ihn zu kopieren</string>
     <string name="pay_step_copied">Kopiert</string>

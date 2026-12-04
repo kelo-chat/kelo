@@ -701,3 +701,25 @@ def test_terminal_remove_stops_with_nothing_changed_when_a_lookup_fails(tmp_path
     assert any(x.startswith("error: could not read which containers of alice run") for x in msgs), msgs
     assert ("assistant-u-alice", "claude-cli") in w.containers
     assert "claude" in read_env(alice.env, "COMPOSE_PROFILES").split(",")
+
+
+def test_extra_copy_gets_host_locale_defaults(tmp_path, monkeypatch):
+    monkeypatch.setenv("KELO_HOST_LANG", "de-DE")
+    monkeypatch.setenv("KELO_HOST_TZ", "Europe/Berlin")
+    m, _, _ = make(tmp_path)
+    alice = m.create("alice")
+    assert read_env(alice.env, "BROWSER_LANG") == "de-DE"
+    assert read_env(alice.env, "BROWSER_TZ") == "Europe/Berlin"
+
+
+def test_extra_copy_that_already_exists_is_refused_and_its_env_is_not_changed(tmp_path, monkeypatch):
+    monkeypatch.setenv("KELO_HOST_LANG", "de-DE")
+    monkeypatch.setenv("KELO_HOST_TZ", "Europe/Berlin")
+    m, _, _ = make(tmp_path)
+    alice = m.create("alice")
+    before = alice.env.read_text()
+    assert read_env(alice.env, "BROWSER_LANG") == "de-DE"
+    with pytest.raises(InstanceError):
+        m.create("alice")
+    assert alice.env.read_text() == before
+

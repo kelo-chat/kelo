@@ -66,6 +66,10 @@ class KeyConnectViewModel(
     fun pickKeyFile(onText: (String) -> Unit) {
         viewModelScope.launch {
             val file = files.pickFile(listOf("application/json", "text/*", "application/octet-stream")) ?: return@launch
+            if (file.size > MAX_KEY_FILE) {
+                _state.update { it.copy(error = ConnectError.FileTooLarge(((file.size + 1023) / 1024).toInt())) }
+                return@launch
+            }
             val text = readSmallText(file)
             if (text == null) _state.update { it.copy(error = ConnectError.FileUnreadable) } else onText(text)
         }
@@ -74,7 +78,7 @@ class KeyConnectViewModel(
     private companion object {
         const val MAX_KEY_FILE = 64 * 1024
 
-        /** The text of a picked file, or null when it cannot be read or is too large to be a key file. */
+        /** The text of a picked file, or null when it cannot be read or is too large to be a key file (checked before, by size). */
         suspend fun readSmallText(file: PickedFile): String? = withContext(Dispatchers.IO) {
             runCatching {
                 file.open().use { input ->

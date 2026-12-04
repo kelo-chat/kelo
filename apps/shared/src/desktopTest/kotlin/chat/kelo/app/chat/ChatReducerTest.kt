@@ -109,7 +109,7 @@ class ChatReducerTest {
             TurnEvent.ApprovalRequest("ap1", "send_email", buildJsonObject { put("to", "a@b.c") }, "detail"),
             TurnEvent.Fallback("p", "m2", "rate limited"),
             TurnEvent.Retry("files only"),
-            TurnEvent.Reconnecting,
+            TurnEvent.Reconnecting,   // no row
             TurnEvent.StepLimit(40),
             TurnEvent.Error("boom"),
             TurnEvent.Done(1, 1, 1),
@@ -119,10 +119,9 @@ class ChatReducerTest {
         assertEquals("{\n  \"to\": \"a@b.c\"\n}", ap.args)
         assertEquals(ChatNotice.Fallback("m2", "rate limited"), (items[1] as ChatItem.Notice).notice)
         assertEquals(ChatNotice.Retry, (items[2] as ChatItem.Notice).notice)
-        assertEquals(ChatNotice.Reconnecting, (items[3] as ChatItem.Notice).notice)
-        assertEquals(ChatError.StepLimit, (items[4] as ChatItem.Error).error)
-        assertEquals(ChatError.Message("boom"), (items[5] as ChatItem.Error).error)
-        assertEquals(6, items.size)   // done and thinking add nothing
+        assertEquals(ChatError.StepLimit, (items[3] as ChatItem.Error).error)   // a reconnect line adds no row
+        assertEquals(ChatError.Message("boom"), (items[4] as ChatItem.Error).error)
+        assertEquals(5, items.size)   // done, thinking and the reconnect line add nothing
     }
 
     @Test fun phases() {

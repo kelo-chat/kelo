@@ -81,9 +81,9 @@ private fun ReplyCardRow(option: String, card: ReplyCard, selected: Boolean, onC
     ) {
         CardThumb(card.image)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(option, style = MaterialTheme.typography.bodyMedium, color = c.ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            ApprovalValueText(option, style = MaterialTheme.typography.bodyMedium, color = c.ink)
             if (card.detail.isNotBlank()) {
-                Text(card.detail, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                ApprovalValueText(card.detail, style = MaterialTheme.typography.bodySmall, color = c.muted)
             }
         }
         if (card.recommended) Icon(KeloIcons.Spark, contentDescription = recommended, tint = c.accent, modifier = Modifier.size(20.dp))

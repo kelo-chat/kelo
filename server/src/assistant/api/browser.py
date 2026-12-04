@@ -12,7 +12,7 @@ from typing import Any
 from fastapi import Depends, HTTPException, Request, WebSocket
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from ..activity import title_from
+from ..activity import told, title_from
 from .. import i18n
 from ..tools.browser import (
     BrowserPolicyError, CHAT_TAB_IDLE_SECONDS, browser_owner, SITE_TAB_IDLE_SECONDS, TAB_SWEEP_SECONDS, is_site_tab, one_run_tab,
@@ -28,13 +28,24 @@ from ..server import BACKGROUND_NOTE, ENDED_TABS_KEPT, HELD_STATUS, POLL_WAIT_MA
 from ..workers import STATUS_HEAD
 from fastapi import APIRouter
 from .context import AppContext
+from ..activity import owner_title
+
+# the width a tab title had on main before the fence card (a shortening the owner's list shows as told: "…" at the end). The model's
+# own reading of a tab is never shortened (browser_tabs, the reading header: fenced, whole inside their budget).
+APP_TAB_TITLE_WIDTH = 200
+
+
+async def _app_tabs(session: Any, key: str) -> list[dict[str, Any]]:
+    """The tabs of a task's window for the apps: each title as the owner's list shows it (told shortening), the addresses as they are."""
+    return [{**row, "title": told(row.get("title") or "", APP_TAB_TITLE_WIDTH)} for row in await session.window_tabs(key)]
+
 
 log = logging.getLogger("uvicorn.error")
 
 
 class BrowserTaskIn(BaseModel):
-    prompt: str = Field(min_length=1, max_length=4000)
-    url: str | None = Field(default=None, max_length=2000)
+    prompt: str = Field(min_length=1)
+    url: str | None = Field(default=None)
     secrets: str | None = Field(default=None, pattern="^(allow|mask)$")
 
 
@@ -97,7 +108,7 @@ def router(ctx: AppContext) -> APIRouter:
             sch = schedules.get(int(key[9:]))
             return i18n.t("Automatic run · {name}", name=sch['name']) if sch else i18n.t("Automatic run")
         if key in owner_tasks and (task := activity.task(owner_tasks[key])):
-            return task["title"]
+            return owner_title(task)
         return key
 
     @router.get("/api/browser/sessions", dependencies=[Depends(require_auth)])
@@ -122,7 +133,7 @@ def router(ctx: AppContext) -> APIRouter:
             holder = tab.get("controlled_by")
             waiting = not t and workers.waits_for_owner(key)   # a job that asked the owner and waits for the answer
             items.append({"id": key, "label": tab_label(key), "source": "browser", "browser": tab.get("browser", "main"),
-                          "tabs": await session.window_tabs(key),
+                          "tabs": await _app_tabs(session, key),
                           "kind": ("owner" if key == "owner" else "device" if key.isdigit() else key.split(":", 1)[0]),
                           "title": tab["title"], "url": tab["url"], "host": tab["host"],
                           "status": "working" if t else ("waiting" if waiting else "failed" if tab_failed.get(key) else "idle"),
@@ -153,7 +164,7 @@ def router(ctx: AppContext) -> APIRouter:
                 await session.close_window_tab(key, tab)
         except BrowserPolicyError as e:
             raise HTTPException(409, str(e)) from None
-        return {"tabs": await session.window_tabs(key)}
+        return {"tabs": await _app_tabs(session, key)}
 
     @router.get("/api/browser/sessions/{key}/screenshot", dependencies=[Depends(require_auth)])
     async def get_browser_screenshot(key: str) -> Response:
@@ -170,6 +181,8 @@ def router(ctx: AppContext) -> APIRouter:
     @router.post("/api/browser/sessions", dependencies=[Depends(require_auth)], status_code=201)
     async def start_browser_task(body: BrowserTaskIn) -> dict[str, Any]:
         """Hand the agent a task to do in a tab of its own, while the user does something else (an unattended turn)."""
+        if refusal := ctx.window_refusal(body.prompt.strip() + (f"\nStart at: {body.url.strip()}" if body.url and body.url.strip() else "")):
+            raise HTTPException(422, refusal)   # the task is refused now, told; never cut, never sent to the model
         if session is None:
             raise HTTPException(404, "this server has no browser")
         body.prompt = await secret_check(body.prompt, body.secrets)   # a pasted key or password stops here (409), as in chat
@@ -466,10 +479,6 @@ def router(ctx: AppContext) -> APIRouter:
         """Accept a live-view socket and sign it in: the one-time ticket from `live-ticket`, or the bearer header. (source, device); the
         device is None after the refusal has been sent (unauthorized, or too many failed tries) and the socket closed."""
         device: str | None = None
-        if auth_blocked(ws):
-            await ws.accept()
-            await ws.close(4429, "too many failed attempts")
-            return None, None
         ticket = ws.query_params.get("ticket", "")
         live = live_sources.get(key)   # the source of this key (None: the server has none)
         if ticket and live is not None:
@@ -481,6 +490,9 @@ def router(ctx: AppContext) -> APIRouter:
             except HTTPException:
                 device = None
         await ws.accept()
+        if device is None and auth_blocked(ws):   # only a socket without a valid ticket or token meets the limit
+            await ws.close(4429, "too many failed attempts")
+            return None, None
         if device is None:
             if ticket:
                 auth_failed(ws)

@@ -53,7 +53,7 @@ class AppVisibility : Application.ActivityLifecycleCallbacks {
 /** The decisions of [ReplyWatch], apart from Android so they can be tested. */
 object ReplyRules {
     sealed interface Post {
-        data class Done(val firstLine: String) : Post
+        data class Done(val body: String) : Post
         data object Failed : Post
         data class Approval(val label: String, val payment: Boolean, val approvalId: String = "") : Post
         /** The agent waits for a delivery address (an order); [what]: what is ordered, else the site */
@@ -63,7 +63,7 @@ object ReplyRules {
     /** What to post when the reply ends: nothing while the app is on screen. */
     fun onFinish(ok: Boolean, sawError: Boolean, visible: Boolean, answer: String): Post? = when {
         visible -> null
-        ok && !sawError -> Post.Done(NotifyRules.firstLine(answer))
+        ok && !sawError -> Post.Done(NotifyRules.bodyOf(answer))
         else -> Post.Failed
     }
 
@@ -164,7 +164,8 @@ class ReplyWatch(private val context: Context, private val notifier: Notifier, p
         when (p) {
             is ReplyRules.Post.Done -> notifier.post(
                 Notifier.REPLY_ID, Channel.REPLIES, context.getString(R.string.notify_reply_done),
-                p.firstLine.ifEmpty { context.getString(R.string.notify_open_hint) }, OpenTarget.Chat,
+                // The whole answer, as it was written (no cut here).
+                p.body.ifEmpty { context.getString(R.string.notify_open_hint) }, OpenTarget.Chat,
                 buttons = listOf(notifier.replyButton(Notifier.REPLY_ID, null)),   // answer from the notification
             )
             ReplyRules.Post.Failed -> notifier.post(

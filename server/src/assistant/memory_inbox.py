@@ -26,6 +26,7 @@ from zoneinfo import ZoneInfo
 
 from .agent import Tool
 from .home import INBOX_FILE as INBOX, Home
+from .tool_error import ToolError
 
 KINDS = ("fact", "preference", "correction", "commitment", "person", "lesson")
 HEADER = "# inbox.md\n\nFresh notes waiting to be filed into the memory files (newest first).\n"
@@ -120,25 +121,25 @@ def inbox_tools(inbox: MemoryInbox, owner: Any, turn: Callable[[], dict[str, Any
         t = turn() or {}
         mid = int(t.get("owner_message") or 0)
         if t.get("source") not in OWNER_SOURCES or t.get("unattended") or mid <= 0 or not owner.is_owner(mid):
-            return "error: only a turn the user started with their own message can note something; nothing was noted"
+            return ToolError("error: only a turn the user started with their own message can note something; nothing was noted")
         quote = " ".join(str(args.get("quote") or "").split()).strip("\"'“”‘’「」『』«»").strip()
         if len(re.findall(r"[^\W_]", quote)) < QUOTE_MIN:
-            return "error: quote the user's own words, a few words; nothing was noted"
+            return ToolError("error: quote the user's own words, a few words; nothing was noted")
         if scrub(quote)[1] > 0:
-            return "error: never secrets; nothing was noted"
+            return ToolError("error: never secrets; nothing was noted")
         candidates = [mid, *(m["id"] for m in owner.recent(before_id=mid, limit=10))]
         if args.get("message") is not None:
             named = int(args.get("message") or 0)
             if not owner.is_owner(named):
-                return f"error: message {named} is not the user's own message; nothing was noted"
+                return ToolError(f"error: message {named} is not the user's own message; nothing was noted")
             candidates.append(named)
         src = owner.find(quote, candidates)
         if src is None:
-            return "error: the quote is not in the user's own messages; nothing was noted"
+            return ToolError("error: the quote is not in the user's own messages; nothing was noted")
         try:
             line = inbox.add(quote, str(args.get("kind") or "fact"), src)
         except ValueError as e:
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
         return f"noted: {line[2:]}"
 
     return [Tool(

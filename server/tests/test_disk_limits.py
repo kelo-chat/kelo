@@ -166,3 +166,19 @@ def test_dockers_browser_caps_its_cache_by_default():
     from pathlib import Path
     text = (Path(__file__).resolve().parents[2] / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
     assert "CACHE_MB=1024" in text and "--disk-cache-size=" in text
+
+
+def test_calendar_marks_go_sixty_days_after_the_event():
+    """A mark stays while its event can still be a plan: it goes FOLLOW_REMOVED_DAYS after the later of its write and the event's end."""
+    from assistant.calendar_marks import CalendarMarks
+    store, d = make()
+    CalendarMarks(store, clock=lambda: NOW)
+    cut = NOW - 61 * DAY
+    store._run("INSERT INTO calendar_marks(connector, account, event_id, version, op, written_at, ends_at) VALUES('google', 'a', 'old', '1', 'add', ?, ?)",
+               (cut, cut))
+    store._run("INSERT INTO calendar_marks(connector, account, event_id, version, op, written_at, ends_at) VALUES('google', 'a', 'ahead', '1', 'add', ?, ?)",
+               (cut, NOW + 5 * DAY))
+    store._run("INSERT INTO calendar_marks(connector, account, event_id, version, op, written_at, ends_at) VALUES('phone', 'a', 'new', '1', 'change', ?, ?)",
+               (NOW - DAY, NOW - DAY))
+    assert d.prune_tables()["calendar marks of past events"] == 1
+    assert sorted(r["event_id"] for r in store._all("SELECT event_id FROM calendar_marks")) == ["ahead", "new"]

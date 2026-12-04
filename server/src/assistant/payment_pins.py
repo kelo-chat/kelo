@@ -338,6 +338,8 @@ class ApprovedPayment:
     amount: float | None = None    # the approved total as a number (amount_text is for showing) and its ISO currency, for purchase_result
     currency: str = ""
     task_id: int | None = None     # the task (reply or run) that paid; its end warns when the receipt was never checked
+    preapproved: bool = False      # the owner approved it in advance (a grant, a pre-approval, auto-pay): its one notice comes at the outcome
+    payment_id: int | None = None  # the wallet's payment row of that approval, so the apps can link the notice
     state: str = "open"            # purchase_result's check: open (not checked) | closed (checked: it matched, was lower,
                                    # or its difference was reported to the owner)
     warned: bool = False           # the end of the task already said the receipt was not confirmed
@@ -346,6 +348,11 @@ class ApprovedPayment:
     order_no: str = ""             # the shop's order number its receipt check read; a later look at that order finds it by this
     pressed: bool = True           # its pay control was pressed (or it has no separate press: confirm_purchase used directly); a checkout_review
                                    # approval counts as paid only from checkout_submit's press (PaymentLedger.pressed)
+    unconfirmed: bool = False      # checkout_submit pressed the pay control and the confirmation that press opened was left unanswered
+    asked_again: bool = False      # a third confirmation was asked after two were answered, and was not pressed (confirm_step.ANSWER_LIMIT)
+    answered_more: bool = False    # a second confirmation of the same order was answered by Kelo (the owner is told to check the order)
+    pop_up: str = ""               # a native pop-up of the press was refused or accepted without a verdict: what it said ("" = none)
+    pop_up_verdict: str = ""       # refused | unjudged_refused | unjudged_answered (turn_engine.payment_notice says which)
     later: bool = False            # its outcome is unknown and the later checks follow it (order_checks.py): it is kept past KEEP for
                                    # them, and the end of the task says nothing about it (the checks tell the owner)
 
@@ -371,6 +378,9 @@ class PaymentLedger:
         self.clock = clock
         self._paid: dict[str, list[ApprovedPayment]] = {}
         self._paying: dict[str, ApprovedPayment] = {}
+        # the end of a task told this payment (turn_engine): called with it; returns the journal's attempt ids it marked told, so the
+        # notice and a restart's notice share one key (purchase_tools wires it to pay_terms.AttemptJournal.mark_told_approval)
+        self.on_told: Any = lambda p: []
 
     def record(self, p: ApprovedPayment) -> None:
         kept = [q for q in self._paid.get(p.owner, []) if q.pressed and q.task_id is not None
@@ -404,6 +414,18 @@ class PaymentLedger:
                 target.pressed = False   # a new approval: not a payment until its press (pressed)
         if target is not None:
             target.review_id = review_id
+
+    def flag(self, owner: str, review_id: str, name: str, value: bool = True) -> None:
+        """Mark the payment of approval `review_id` unconfirmed / asked_again / answered_more (what the end of the task tells the owner)."""
+        for p in self._paid.get(owner) or []:
+            if review_id and p.review_id == review_id and name in ("unconfirmed", "asked_again", "answered_more"):
+                setattr(p, name, value)
+
+    def pop_up(self, owner: str, review_id: str, said: str, verdict: str) -> None:
+        """Record what a native pop-up of approval `review_id`'s press said and what was done with it (refused | unjudged_refused | unjudged_answered)."""
+        for p in self._paid.get(owner) or []:
+            if review_id and p.review_id == review_id:
+                p.pop_up, p.pop_up_verdict = (" ".join((said or "").split()) or "(no text)"), verdict   # the whole text: the owner is told all of what it said
 
     def pressed(self, owner: str, review_id: str) -> None:
         """checkout_submit is pressing the approval `review_id`: from now on its payment may have gone through, so it waits for its check."""

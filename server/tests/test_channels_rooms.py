@@ -119,7 +119,7 @@ class Judge:
     def __init__(self, *answers):
         self.answers, self.calls = list(answers), 0
 
-    async def breaks(self, rules, reply):
+    async def breaks(self, rules, reply, room=None):   # room: the judge's input room (R9); the script does not use it
         self.calls += 1
         return self.answers.pop(0) if self.answers else []
 

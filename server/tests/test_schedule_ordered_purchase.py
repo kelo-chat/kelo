@@ -69,7 +69,7 @@ def judged_session(kinds: dict[str, str] | None = None, host: list[str] | None =
     sess.read_target = read_target
 
     class StepJudge:
-        async def web(self, info):
+        async def web(self, info, **kw):
             kind = kinds.get(str(info.get("text") or ""), "")
             return None if kind == "unknown" else Verdict(kind=kind, spends_money=kind == "pay")
     sess.step_judge = StepJudge()

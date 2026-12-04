@@ -126,3 +126,30 @@ private final class SkillsTransport: HTTPTransport, @unchecked Sendable {
         #expect(last == true && m.skills.isEmpty)
     }
 }
+
+/// A transport that refuses the open of one file (422 with the server's words) and fails another (503).
+private final class OpenTransport: HTTPTransport, @unchecked Sendable {
+    func send(_ request: URLRequest) async throws -> (Int, Data) {
+        let path = request.url!.path
+        if path.hasSuffix("/memory/bad.md") { return (422, Data(#"{"detail":"memory/bad.md is not UTF-8 text"}"#.utf8)) }
+        if path.hasSuffix("/memory/down.md") { return (503, Data(#"{"detail":"the disk is busy"}"#.utf8)) }
+        return (404, Data(#"{"detail":"no"}"#.utf8))
+    }
+    func stream(_ request: URLRequest) async throws -> (Int, AsyncThrowingStream<UInt8, Error>) {
+        let (code, data) = try await send(request)
+        return (code, AsyncThrowingStream { c in for b in data { c.yield(b) }; c.finish() })
+    }
+}
+
+/// Opening a file that the server refuses (Android KeloFilesViewModelTest.aRefusedOpenShowsTheServersWords...): the server's words for its
+/// own refusal (4xx), the app's own line for a server failure (5xx).
+@Suite(.serialized) struct KeloFilesOpenTests {
+    @MainActor @Test func aRefusedOpenShowsTheServersWordsAndAServerFailureTheLocalLine() async {
+        let m = KeloFilesModel(api: KeloApi(baseUrl: "https://kelo.test", token: "tok", transport: OpenTransport()))
+        await m.openFile("memory/bad.md")
+        #expect(m.noteWords == "memory/bad.md is not UTF-8 text" && m.note == nil)
+        await m.openFile("memory/down.md")
+        #expect(m.noteWords == nil && m.note == R.string.files_load_failed)
+    }
+}
+

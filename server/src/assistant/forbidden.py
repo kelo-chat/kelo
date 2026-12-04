@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from .agent import Ours
+from .agent import Ours, OursError
 from .i18n import N_, t
 
 WHY = ("code", "takeover", "system", "data")
@@ -64,7 +64,7 @@ class Hit:
 
     @property
     def refusal(self) -> str:
-        return Ours(f"error: not run. Kelo never makes this call: it {PHRASE[self.rule.why]} ({self.service}). Tell the owner they can do "
+        return OursError(f"error: not run. Kelo never makes this call: it {PHRASE[self.rule.why]} ({self.service}). Tell the owner they can do "
                     f"it in {self.service} itself if they really want it.")
 
     @property

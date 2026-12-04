@@ -16,6 +16,7 @@ from ..packages import Registry, builtin
 from ..presets import GOOGLE
 from .. import run_blocks
 from ..workers import current_turn
+from ..tool_error import ToolError
 
 WHERE = "Connectors tab"
 
@@ -32,16 +33,16 @@ def oauth_tools(table: Callable[[], dict[str, dict[str, Any]]], flows: DeviceFlo
         if len(hits) == 1:
             cid = hits[0]
             if ways[cid].get("connect"):
-                return (f"error: {sid!r} is not a connector id. It names {cid!r} ({names.shown(cid)}): call connect_service again with "
-                        f"service={cid!r}.")
+                return (ToolError(f"error: {sid!r} is not a connector id. It names {cid!r} ({names.shown(cid)}): call connect_service again with "
+                        f"service={cid!r}."))
             why = f" ({ways[cid]['reason']})" if ways[cid].get("reason") else ""
-            return f"error: {sid!r} names {cid!r} ({names.shown(cid)}), which cannot be connected in this app{why}."
+            return ToolError(f"error: {sid!r} names {cid!r} ({names.shown(cid)}), which cannot be connected in this app{why}.")
         if hits:
             listed = ", ".join(f"{c} ({names.shown(c)})" for c in hits)
-            return (f"error: {sid!r} is not a connector id. It may mean: {listed}. Call connect_service again with the id that fits "
-                    "what the user asked for.")
+            return (ToolError(f"error: {sid!r} is not a connector id. It may mean: {listed}. Call connect_service again with the id that fits "
+                    "what the user asked for."))
         can = ", ".join(sorted(k for k, v in ways.items() if v.get("connect")))
-        return f"error: {sid!r} is not a connector id. Services that can be connected: {can}."
+        return ToolError(f"error: {sid!r} is not a connector id. Services that can be connected: {can}.")
 
     def _several(p: Any, w: dict[str, Any], card: str, add: bool) -> str:
         """A service with several accounts (Microsoft): the accounts with their mailbox names and addresses, how each is used, and how to add

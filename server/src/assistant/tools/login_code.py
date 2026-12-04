@@ -92,7 +92,7 @@ def _candidates(text: str) -> list[tuple[int, str, bool]]:
     line or sits in a short mail."""
     lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
     found: list[tuple[str, bool]] = []
-    for i, line in enumerate(lines[:200]):
+    for i, line in enumerate(lines):
         for m in _CANDIDATE.finditer(line):
             alone = line.replace(m.group(1), "").strip(" :.-()[]") == ""
             code = _plausible(m.group(1), line[: m.start()], alone)
@@ -120,7 +120,7 @@ def extract(text: str) -> str | None:
 def candidate_codes(text: str) -> list[str]:
     """Every code-shaped token of one message, distinct, in reading order (shape only: nothing here says it IS a sign-in code)."""
     out: list[str] = []
-    for ln in (text or "").splitlines()[:200]:
+    for ln in (text or "").splitlines():
         line = ln.strip()
         for m in _CANDIDATE.finditer(line):
             alone = line.replace(m.group(1), "").strip(" :.-()[]") == ""
@@ -215,7 +215,7 @@ async def pick_auto_code(messages: list[dict], site: str, asked_at: float, now: 
         for c in cands:
             text = text.replace(c, f"[[#{n}: {c}]]", 1)
             n += 1
-        marked.append({"sender": plain_address(str(msg.get("from") or "")), "subject": "", "text": text[:4000]})
+        marked.append({"sender": plain_address(str(msg.get("from") or "")), "subject": "", "text": text})
     yes = await judge.codes(marked, n)
     if yes is None:
         return None, "none"

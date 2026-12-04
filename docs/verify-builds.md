@@ -191,12 +191,12 @@ The script:
 1. opens the disk image read-only and copies `Kelo.app` out;
 2. asks macOS who signed it: `spctl` must say "Notarized Developer ID", and the app's team must be the one written in
    `apps/desktop/packaging/macos/TEAM_ID` (printed both ways);
-3. reads the app's version and checks out the tag `mac-<version>` into a temporary folder;
+3. reads the app's version and checks out the tag `macos-<version>` into a temporary folder;
 4. builds that tag without a signature (`./gradlew createDistributable`), with the one Java runtime pinned in
    `apps/desktop/packaging/macos/JDK` (Eclipse Temurin, downloaded once into `~/.cache/kelo/jdk` and checked against its SHA-256);
 5. compares the two apps file by file, and inside every jar entry by entry (`tools/verify/macdiff.py`).
 
-It ends with "every file is the same as the source at mac-<version> (<commit>), apart from Apple's signature" or lists what differs.
+It ends with "every file is the same as the source at macos-<version> (<commit>), apart from Apple's signature" or lists what differs.
 The first run takes about 15 minutes.
 
 What this proves: the code, the Java runtime, the resources and the settings in the app are the ones the tag builds to. What it
@@ -296,6 +296,6 @@ Then compare `sha256` with the file you download (`shasum -a 256 <file>`).
 macOS (after the Android steps, or on its own):
 
 1. `tools/build/desktop.sh mac` builds `Kelo-X.Y.Z.dmg` (signed and notarized when the Developer ID certificate is in the keychain) with the pinned Java runtime. Tag the commit it was built
-   from `mac-<version>` and push the tag to the public repository.
+   from `macos-<version>` and push the tag to the public repository.
 2. Before publishing the disk image, run `tools/verify/mac-verify.sh` on that final file; publish only when it says every file is the
    same.

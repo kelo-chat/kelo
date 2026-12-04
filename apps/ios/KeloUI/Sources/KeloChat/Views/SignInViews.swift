@@ -30,13 +30,16 @@ struct ReportSheet: View {
                         RadioRow(reasonText(r), selected: cur.reason == r) { var x = cur; x.reason = r; d = x }
                     }
                 }
+                if ReportRules.replyCut(reply) { MutedText(L(R.string.report_reply_cut, ReportRules.maxReply), small: true) }
                 KeloTextField(L(R.string.report_comment_hint), text: Binding(get: { cur.comment }, set: { var x = cur; x.comment = $0; d = x }),
-                              axis: .vertical, maxLength: ReportRules.maxComment)
+                              axis: .vertical)
+                if ReportRules.commentCut(cur.comment) { MutedText(L(R.string.report_comment_cut, ReportRules.maxComment), small: true) }
                 if asked != nil {
                     Toggle(isOn: Binding(get: { cur.includeAsked }, set: { var x = cur; x.includeAsked = $0; d = x })) {
                         Text(L(R.string.report_include_asked)).font(KeloFont.body).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
                     }
                     .tint(c.accent)
+                    if ReportRules.askedCut(asked) { MutedText(L(R.string.report_asked_cut, ReportRules.maxAsked), small: true) }
                 }
                 // exactly what leaves the phone, following the switch above
                 VStack(alignment: .leading, spacing: 4) {

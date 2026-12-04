@@ -29,8 +29,6 @@ object ForgetRules {
     /** The everyday categories the server names (forget.CATEGORY_LABELS), in the order they are told. */
     val CATEGORIES: List<String> = listOf("memory", "notes", "reminders", "skills", "history")
 
-    const val PREVIEW_CHARS = 60
-
     /** The newest topic first. */
     fun ordered(items: List<ForgottenTopic>): List<ForgottenTopic> = items.sortedByDescending { it.createdAt }
 
@@ -40,13 +38,8 @@ object ForgetRules {
     fun parts(removed: Map<String, Int>): List<Pair<String, Int>> =
         CATEGORIES.mapNotNull { c -> removed[c]?.takeIf { it > 0 }?.let { c to it } }
 
-    /** A preview of at most [PREVIEW_CHARS] characters on one line (never cutting a pair of surrogate chars). */
-    fun preview(show: String): String {
-        val one = show.trim().replace(Regex("\\s+"), " ")
-        if (one.codePointCount(0, one.length) <= PREVIEW_CHARS) return one
-        val end = one.offsetByCodePoints(0, PREVIEW_CHARS - 1)
-        return one.substring(0, end).trimEnd() + "…"
-    }
+    /** The owner's text on one line, whole (round 4: the card shows what will be deleted in full; no preview cut). */
+    fun preview(show: String): String = show.trim().replace(Regex("\\s+"), " ")
 
     /** The lines under the forget card: "category · preview", the empty ones dropped. */
     fun lines(plan: ForgetPlanView, categoryWord: (String) -> String): List<String> = plan.items.mapNotNull { i ->

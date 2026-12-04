@@ -89,6 +89,8 @@
     <string name="chat_error_step_limit">หยุดแล้วเพราะถึงขีดจำกัดจำนวนขั้นตอน</string>
     <string name="chat_error_pick_model">ยังไม่ได้เลือกโมเดล AI แตะปุ่มโมเดลใต้ช่องพิมพ์ เลือกหนึ่งโมเดล แล้วส่งอีกครั้ง</string>
     <string name="chat_error_network">การเชื่อมต่อหลุด (ข้อผิดพลาดเครือข่าย) หน้าจออาจดับหรือสัญญาณขาดไปชั่วครู่ ลองส่งอีกครั้ง</string>
+    <string name="chat_error_maybe_sent">ยืนยันไม่ได้ว่าข้อความถึงเซิร์ฟเวอร์ Kelo แล้วหรือยัง อาจถึงแล้ว จึงยังไม่ได้ส่งซ้ำ</string>
+    <string name="chat_error_stored_no_reply">Kelo ได้รับข้อความของคุณแล้ว แต่เริ่มคำตอบไม่ได้ แตะ ลองอีกครั้ง เพื่อเริ่มคำตอบ</string>
     <string name="chat_approval_deny">ปฏิเสธ</string>
     <string name="chat_approval_allow">อนุญาต</string>
     <string name="chat_model_none">เลือกโมเดล</string>
@@ -228,6 +230,7 @@
     <string name="key_note_checked">Kelo จะลองใช้หนึ่งครั้งก่อนและบันทึกเฉพาะเมื่อใช้ได้ ค่าจะเก็บแบบเข้ารหัสและซ่อนจากเอเจนต์</string>
     <string name="key_note_unchecked">บริการนี้คิดเงินแม้แต่คำขอทดสอบ จึงจะรู้ว่าถูกต้องไหมตอนใช้ครั้งแรก ค่าจะเก็บแบบเข้ารหัสและซ่อนจากเอเจนต์</string>
     <string name="key_file_failed">อ่านไฟล์ไม่ได้</string>
+    <string name="key_file_too_large">ไฟล์มีขนาด %1$d KB ใหญ่เกินไปสำหรับไฟล์คีย์</string>
     <string name="browser_saved">บันทึกข้อมูลเข้าสู่ระบบในพวงกุญแจแล้ว · %1$s</string>
     <string name="browser_saved_default">บันทึกแล้ว</string>
     <string name="browser_ask">ฝากข้อมูลเข้าสู่ระบบไว้กับ Kelo (ไม่บังคับ)</string>

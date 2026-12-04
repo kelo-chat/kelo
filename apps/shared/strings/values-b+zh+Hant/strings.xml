@@ -89,6 +89,8 @@
     <string name="chat_error_step_limit">已達步驟上限，所以停止了。</string>
     <string name="chat_error_pick_model">還沒有選擇 AI 模型。請點輸入框下方的模型按鈕選一個，然後再傳送。</string>
     <string name="chat_error_network">連線中斷了（網路錯誤）。可能是螢幕關閉或訊號短暫不穩。請再傳送一次。</string>
+    <string name="chat_error_maybe_sent">無法確認訊息是否已送達 Kelo 伺服器。它可能已經在那裡了，所以沒有再次傳送。</string>
+    <string name="chat_error_stored_no_reply">Kelo 已收到你的訊息，但無法開始回覆。點按「再試一次」即可開始。</string>
     <string name="chat_approval_deny">拒絕</string>
     <string name="chat_approval_allow">允許</string>
     <string name="chat_model_none">選擇模型</string>
@@ -229,6 +231,7 @@
     <string name="key_note_checked">Kelo 會先試一次，成功才儲存。值會加密儲存，代理看不到。</string>
     <string name="key_note_unchecked">這項服務連測試請求也會收費，所以要等第一次使用時才知道是否正確。值會加密儲存，代理看不到。</string>
     <string name="key_file_failed">無法讀取檔案。</string>
+    <string name="key_file_too_large">檔案為 %1$d KB，太大，不能作為金鑰檔案。</string>
     <string name="browser_saved">登入資訊已存進鑰匙圈 · %1$s</string>
     <string name="browser_saved_default">已儲存</string>
     <string name="browser_ask">把登入資訊交給 Kelo（選填）</string>

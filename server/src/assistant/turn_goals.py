@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable  # noqa: F401
 from typing import TYPE_CHECKING, Any
 
 from .turn_engine import Turn, _server  # noqa: F401
+from .tool_error import ToolError
 
 if TYPE_CHECKING:
     from .agent import Tool  # noqa: F401
@@ -86,11 +87,11 @@ def link_schedule(ctx: Any, goal_id: int, schedule_id: int) -> str:
     ScheduleError = S.ScheduleError
     schedules = ctx.schedules
     if schedules.get(schedule_id) is None:
-        return f"Error: there is no schedule #{schedule_id}"
+        return ToolError(f"Error: there is no schedule #{schedule_id}")
     try:
         schedules.update(schedule_id, goal_id=goal_id)
     except ScheduleError as e:
-        return f"Error: {e}"
+        return ToolError(f"Error: {e}")
     return f"Schedule #{schedule_id} now serves goal #{goal_id}."
 
 

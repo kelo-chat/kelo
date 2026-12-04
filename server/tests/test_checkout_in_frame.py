@@ -164,9 +164,13 @@ async def ctx(shop_server):
 
 class KeyedJudge:
     """The click judge's verdict by the control (a test fake: the real judge is a model reading the control and its handler)."""
-    async def web(self, info):
+    async def web(self, info, **kw):
         text = str((info or {}).get("text") or "")
         return StepVerdict(text.startswith("Buy") or text == "OK", False, False, False, False)
+
+    async def order_step(self, info, order, question):
+        """The order judge (Revision 1: the confirmation an approved press opens): the shop's own OK confirms this order; anything else does not."""
+        return ("this_order", "the shop's OK confirms the approved order") if str((info or {}).get("text") or "") == "OK" else ("other", "")
 
 
 async def make_env(c, tmp_path, *, cap=5000, ask=None):
@@ -440,13 +444,26 @@ async def test_the_confirmation_the_press_brings_up_in_the_frame_goes_on_and_a_s
     c, shop = ctx
     env, s = await make_env(c, tmp_path)
     model = script([("browser_open", {"url": game()}), ("browser_read", {}), ("browser_click", {"selector": "#buy"}),
-                    draft(5000), ready(5000), ("checkout_submit", {"review_id": "$review"}), ("browser_click", {"selector": "#confirm"}),
+                    draft(5000), ready(5000), ("checkout_submit", {"review_id": "$review"}),   # carries the confirmation itself (p-pay-direct-click)
                     ("browser_click", {"selector": "#buy"})])
     cards, results = await run(env, model, turn=sched_turn(s))
     await charges(shop, 1)
     assert shop.charges == [5000] and shop.confirms == 1, [(n, o[:160]) for n, o in results]
+    assert "as part of the same approved payment" in outputs(results, "checkout_submit")[0]
     assert cards == [] or [n for n, _ in cards] == ["browser_click"]   # the second press is never paid; it is refused or asked
     assert checkout.ANOTHER_PURCHASE in outputs(results, "browser_click")[-1] or cards
+
+
+async def test_a_plain_click_on_the_confirmation_after_checkout_submit_carried_it_is_never_a_second_charge(ctx, tmp_path):
+    """The shape the old test above had (a plain click on #confirm after the submit), now that checkout_submit carries the confirmation: the
+    plain click is refused with the way named, or finds nothing left to confirm; never a second charge, never a card."""
+    c, shop = ctx
+    env, s = await make_env(c, tmp_path)
+    model = script([("browser_open", {"url": game()}), ("browser_read", {}), ("browser_click", {"selector": "#buy"}),
+                    draft(5000), ready(5000), ("checkout_submit", {"review_id": "$review"}), ("browser_click", {"selector": "#confirm"})])
+    cards, results = await run(env, model, turn=sched_turn(s))
+    await charges(shop, 1)
+    assert shop.charges == [5000] and shop.confirms == 1 and cards == [], [(n, o[:160]) for n, o in results]
 
 
 # ================================================================ 6. the same name in the page and in its frame

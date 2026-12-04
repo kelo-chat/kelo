@@ -26,7 +26,7 @@ struct PaymentStepCard: View {
                 }
                 orderBox
                 if !step.instruction.isBlank {
-                    Text(step.instruction).font(KeloFont.body).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
+                    ApprovalValueText(step.instruction).font(KeloFont.body).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
                 }
                 if step.state == "finishing" {
                     HStack(spacing: 8) {
@@ -64,15 +64,15 @@ struct PaymentStepCard: View {
             if !step.site.isEmpty {
                 HStack(spacing: 6) {
                     KeloIconView(.globe, size: 14, tint: c.muted)
-                    Text(step.site).font(KeloFont.small).foregroundStyle(c.muted).lineLimit(1)
+                    ApprovalValueText(step.site).font(KeloFont.small).foregroundStyle(c.muted)
                 }
             }
             let what = step.items.isEmpty ? step.summary : step.items.joined(separator: ", ")
-            if !what.isEmpty { Text(what).font(KeloFont.body).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true) }
+            if !what.isEmpty { ApprovalValueText(what).font(KeloFont.body).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true) }
             HStack(alignment: .lastTextBaseline, spacing: 8) {
-                Text(step.payWith).font(KeloFont.small).foregroundStyle(c.muted).frame(maxWidth: .infinity, alignment: .leading)
+                ApprovalValueText(step.payWith).font(KeloFont.small).foregroundStyle(c.muted).frame(maxWidth: .infinity, alignment: .leading)
                 if !step.amountText.isEmpty {
-                    Text(step.amountText).font(.system(size: 18, weight: .bold)).foregroundStyle(c.ink).multilineTextAlignment(.trailing)
+                    ApprovalValueText(step.amountText).font(.system(size: 18, weight: .bold)).foregroundStyle(c.ink).multilineTextAlignment(.trailing)
                 }
             }
         }
@@ -104,7 +104,7 @@ private struct ApprovePart: View {
                         copied = true
                         Haptics.tick()
                     } label: {
-                        Text(code).font(.system(size: 34, weight: .bold, design: .monospaced)).foregroundStyle(expired ? c.muted : c.ink)
+                        ApprovalValueText(code).font(.system(size: 34, weight: .bold, design: .monospaced)).foregroundStyle(expired ? c.muted : c.ink)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 12).padding(.vertical, 4)
                     }
@@ -251,7 +251,7 @@ private struct EndedLine: View {
         }
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             KeloIconView(icon, size: 16, tint: muted ? c.muted : c.success)
-            Text(L(words, step.site.isEmpty ? "-" : step.site)).font(KeloFont.small).foregroundStyle(muted ? c.muted : c.ink)
+            ApprovalValueText(L(words, step.site.isEmpty ? "-" : step.site)).font(KeloFont.small).foregroundStyle(muted ? c.muted : c.ink)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
@@ -275,7 +275,7 @@ struct PinNeedCard: View {
                     line(.clock, L(R.string.pin_need_over, need.site), muted: true)
                 } else {
                     Text(L(R.string.pin_need_title)).font(KeloFont.titleMedium).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
-                    Text(L(R.string.pin_need_body, need.pinLabel.isEmpty ? need.site : need.pinLabel, need.site, need.amountText))
+                    ApprovalValueText(L(R.string.pin_need_body, need.pinLabel.isEmpty ? need.site : need.pinLabel, need.site, need.amountText))
                         .font(KeloFont.body).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
                     MutedText(L(R.string.chat_card_needed_left, PaymentStepRules.clock(left)), small: true)
                     if case .failed(let e) = row.send { ErrorText(ChatWords.cardSendError(e), small: true) }
@@ -289,7 +289,7 @@ struct PinNeedCard: View {
     private func line(_ icon: KeloIcon, _ text: String, muted: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             KeloIconView(icon, size: 16, tint: muted ? c.muted : c.success)
-            Text(text).font(KeloFont.small).foregroundStyle(muted ? c.muted : c.ink).fixedSize(horizontal: false, vertical: true)
+            ApprovalValueText(text).font(KeloFont.small).foregroundStyle(muted ? c.muted : c.ink).fixedSize(horizontal: false, vertical: true)
         }
     }
 }

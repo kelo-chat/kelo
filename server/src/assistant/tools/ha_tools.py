@@ -6,6 +6,7 @@ from typing import Any
 
 from ..agent import Tool
 from ..ha_events import HaEvents, HaWatchError
+from ..tool_error import ToolError
 
 
 def ha_watch_tools(ha: HaEvents) -> list[Tool]:
@@ -20,7 +21,7 @@ def ha_watch_tools(ha: HaEvents) -> list[Tool]:
                        note=str(args.get("note", "") or ""), once=bool(args.get("once")),
                        cooldown=int(args.get("cooldown_seconds") or 60))
         except (HaWatchError, ValueError) as e:
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
         return "Watching now (live, no polling):\n" + line(w)
 
     async def list_(args: dict[str, Any]) -> str:
@@ -31,7 +32,7 @@ def ha_watch_tools(ha: HaEvents) -> list[Tool]:
         try:
             wid = int(str(args.get("id", "")).lstrip("#"))
         except ValueError:
-            return "error: give the watch's id"
+            return ToolError("error: give the watch's id")
         return "Removed." if ha.remove(wid) else f"error: no Home Assistant watch #{wid}"
 
     return [

@@ -50,13 +50,12 @@ from pydantic import BaseModel, Field
 from .agent import Tool
 from .home import CHECKLIST, NOTIFY_PREFS, Home, HomeError
 from .i18n import t
+from .tool_error import ToolError
+from .tool_error import ToolError
 
 log = logging.getLogger("assistant.checklist")
 
 DEFAULT_EVERY_MINUTES = 120    # without a proactive setting (tests): the proactive default, shown as "every_minutes"
-MAX_TEXT = 20_000
-MAX_ITEMS = 30
-MAX_ITEM = 300
 SETUP_DELAY = 10.0             # seconds from the owner's change to the setup turn (a few quick additions make one turn)
 ITEM = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(?:\[[ xX]?\]\s*)?(.+?)\s*$")
 JOB_KINDS = ("schedule", "watcher", "ha_watch", "event_reminder")   # the jobs an item can have (server.py registers a JobKind for each)
@@ -116,8 +115,8 @@ def with_items(text: str, items: list[str]) -> str:
     keep = [line for line in (text or "").splitlines() if not ITEM.match(line)]
     while keep and not keep[-1].strip():
         keep.pop()
-    clean = [re.sub(r"\s+", " ", i).strip()[:MAX_ITEM] for i in items]
-    lines = [f"- {i}" for i in clean if re.search(r"\w", i)][:MAX_ITEMS]
+    clean = [re.sub(r"\s+", " ", i).strip() for i in items]
+    lines = [f"- {i}" for i in clean if re.search(r"\w", i)]
     return "\n".join([*keep, *([""] if keep and lines else []), *lines]) + "\n"
 
 
@@ -127,8 +126,8 @@ def checklist_items(text: str) -> list[str]:
     for line in (text or "").splitlines():
         m = ITEM.match(line)
         if m and re.search(r"\w", m.group(1)):
-            out.append(m.group(1)[:MAX_ITEM])
-    return out[:MAX_ITEMS]
+            out.append(m.group(1))
+    return out
 
 
 class Checklist:
@@ -187,8 +186,6 @@ class Checklist:
         if items is not None:
             text = with_items(self.text(), items)
         if text is not None:
-            if len(text) > MAX_TEXT:
-                raise ValueError(f"the checklist can be at most {MAX_TEXT} characters")
             self.home.write(CHECKLIST, text if text.endswith("\n") or not text else text + "\n", by="user")
         return self.public()
 
@@ -285,8 +282,8 @@ class Checklist:
         listed = {item_key(i): i for i in self.items()}
         key = item_key(item)
         if key not in listed:
-            return (f"error: {item[:80]!r} is not on the list. Add it as a line of {CHECKLIST} first. On the list: "
-                    + ("; ".join(listed.values()) or "nothing"))
+            return (ToolError(f"error: {item[:80]!r} is not on the list. Add it as a line of {CHECKLIST} first. On the list: "
+                    + ("; ".join(listed.values()) or "nothing")))
         job = job.strip()
         if not job:
             self._put(key, listed[key], "send_times")
@@ -295,10 +292,10 @@ class Checklist:
         kind, raw = kind.strip(), raw.strip().lstrip("#")
         jk = self.jobs.get(kind)
         if jk is None or not raw.isdigit():
-            return "error: job must be " + ", ".join(f"'{k}:<id>'" for k in self.jobs) + " or '' for the send times"
+            return ToolError("error: job must be " + ", ".join(f"'{k}:<id>'" for k in self.jobs) + " or '' for the send times")
         got = jk.get(int(raw))
         if not got:
-            return f"error: there is no {kind} #{raw}"
+            return ToolError(f"error: there is no {kind} #{raw}")
         self._put(key, listed[key], "own", kind, int(raw))
         return f"Linked: '{listed[key]}' is looked after by {kind} #{raw} '{got.get('name', '')}'; the send-time look leaves it out."
 
@@ -331,7 +328,7 @@ class Checklist:
             body = "Checks:\n" + "\n".join(f"- {i}" for i in items)
             rules = (self.home.policy(NOTIFY_PREFS) if self.home is not None and hasattr(self.home, "policy") else "").strip()
             if rules:   # the owner's saved rules (owner_copies.py), not the agent's notes in the file
-                body += "\n\nThe user's notification rules (saved in the app):\n" + rules[:2000]
+                body += "\n\nThe user's notification rules (saved in the app):\n" + rules
             try:
                 out = await self.start(body)   # the server adds NOTE (the user is away; NO_REPLY when nothing needs attention)
             except Exception as e:  # noqa: BLE001
@@ -353,7 +350,7 @@ def checklist_tools(get: Callable[[], Checklist | None]) -> list[Tool]:
     async def link(a: dict[str, Any]) -> str:
         ck = get()
         if ck is None:
-            return "error: the checklist is not available on this server"
+            return ToolError("error: the checklist is not available on this server")
         return ck.link(str(a.get("item") or ""), str(a.get("job") or ""))
 
     kinds = ", ".join(f"'{k}:<id>'" for k in JOB_KINDS)
@@ -372,8 +369,8 @@ def checklist_tools(get: Callable[[], Checklist | None]) -> list[Tool]:
 class ChecklistIn(BaseModel):
     enabled: bool | None = None          # retired: the proactive switch (accepted, ignored)
     every_minutes: int | None = None     # retired: the checklist has no pace (accepted, ignored)
-    text: str | None = Field(default=None, max_length=MAX_TEXT)
-    items: list[str] | None = Field(default=None, max_length=MAX_ITEMS)
+    text: str | None = None
+    items: list[str] | None = None
 
 
 def checklist_routes(app: FastAPI, checklist: Checklist, auth: Callable[..., Any], next_run: Callable[[], float | None] = lambda: None) -> None:

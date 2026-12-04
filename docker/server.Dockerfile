@@ -2,7 +2,7 @@
 #
 # Default browser is Debian's Chromium (redistributable; presents as the matching Chrome). BROWSER=chrome downloads Google Chrome (amd64, arm64)
 # at build time on the user's own machine; never publish an image built that way.
-FROM python:3.12-slim-bookworm
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 # lets updates delete only Kelo's own unused images (updates.prune_untagged)
 LABEL chat.kelo.image="1"
 
@@ -94,7 +94,8 @@ RUN groupadd -g 1051 voice-io && useradd -m -u 1006 -g voice-io voice \
     && mkdir -p /run/voice /voice-models && chown 1006:1051 /run/voice && chmod 2770 /run/voice \
     && chown assistant:assistant /voice-models && chmod 755 /voice-models
 
-RUN pip install --no-cache-dir uv
+# uv from its image, by digest (uv docs, "Using uv in Docker"): no index fetch at build time
+COPY --from=ghcr.io/astral-sh/uv:0.13.12@sha256:9a080616fc96583cc7014041433121eec66b0e00d255a25b4d9ba81397716fbb /uv /uvx /bin/
 WORKDIR /app
 COPY pyproject.toml uv.lock LICENSE NOTICE ./
 RUN uv sync --frozen --no-dev --no-install-project

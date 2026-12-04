@@ -98,9 +98,9 @@ class ChatNewerTest {
         val vm = vm()
         vm.reload()
         until("newest page") { vm.state.value.loaded && vm.state.value.items.size == 2 }
-        var found: Boolean? = null
+        var found: OpenAt? = null
         vm.openAt(31L) { found = it }
-        until("window") { found == true && vm.state.value.hasNewer }
+        until("window") { found == OpenAt.Shown && vm.state.value.hasNewer }
         return vm
     }
 

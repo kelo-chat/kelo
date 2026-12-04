@@ -50,9 +50,9 @@ struct OAuthAppCard: View {
                     Text(emphasized(L(github ? R.string.operator_callback_github : R.string.operator_callback_google), a.callback, code: true))
                         .font(KeloFont.small).foregroundStyle(c.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
-                KeloTextField(L(R.string.client_id), text: $cid, keyboard: .ascii, maxLength: 100)
+                KeloTextField(L(R.string.client_id), text: $cid, keyboard: .ascii)
                 let hint = L(github ? R.string.operator_secret_github : R.string.operator_secret_google)
-                KeloTextField(a.hasSecret ? L(R.string.operator_secret_saved, hint) : hint, text: $secret, secure: true, keyboard: .ascii, maxLength: 200)
+                KeloTextField(a.hasSecret ? L(R.string.operator_secret_saved, hint) : hint, text: $secret, secure: true, keyboard: .ascii)
                 PrimaryButton(L(R.string.save), enabled: !cid.trimmingCharacters(in: .whitespaces).isEmpty) { model.save(clientId: cid, secret: secret) { secret = ""; cid = $0 } }
                 if !model.message.isEmpty { MutedText(model.message, small: true) }
             } else {
@@ -123,12 +123,12 @@ struct CloudflareCard: View {
                 KeyLine(label: L(R.string.operator_cf_state), value: L(c0.enabled ? R.string.operator_cf_on : R.string.operator_cf_off))
                 KeyLine(label: L(R.string.operator_cf_used), value: L(R.string.operator_cf_used_value, c0.used, c0.maxNames))
                 field(L(R.string.operator_cf_token)) {
-                    KeloTextField(c0.hasToken ? L(R.string.operator_cf_token_saved) : L(R.string.operator_cf_token), text: form.token, secure: true, keyboard: .ascii, maxLength: 200)
+                    KeloTextField(c0.hasToken ? L(R.string.operator_cf_token_saved) : L(R.string.operator_cf_token), text: form.token, secure: true, keyboard: .ascii)
                 }
-                field(L(R.string.operator_cf_account)) { KeloTextField(L(R.string.operator_cf_account), text: form.accountId, keyboard: .ascii, maxLength: 32) }
-                field(L(R.string.operator_cf_zone_id)) { KeloTextField(L(R.string.operator_cf_zone_id), text: form.zoneId, keyboard: .ascii, maxLength: 32) }
-                field(L(R.string.operator_cf_zone)) { KeloTextField(L(R.string.operator_cf_zone), text: form.zoneName, keyboard: .url, maxLength: 253) }
-                field(L(R.string.operator_cf_max)) { KeloTextField(L(R.string.operator_cf_max), text: form.maxNames, keyboard: .number, maxLength: 6) }
+                field(L(R.string.operator_cf_account)) { KeloTextField(L(R.string.operator_cf_account), text: form.accountId, keyboard: .ascii) }
+                field(L(R.string.operator_cf_zone_id)) { KeloTextField(L(R.string.operator_cf_zone_id), text: form.zoneId, keyboard: .ascii) }
+                field(L(R.string.operator_cf_zone)) { KeloTextField(L(R.string.operator_cf_zone), text: form.zoneName, keyboard: .url) }
+                field(L(R.string.operator_cf_max)) { KeloTextField(L(R.string.operator_cf_max), text: form.maxNames, keyboard: .number) }
                 PrimaryButton(busy ? L(R.string.operator_cf_checking) : L(R.string.save), enabled: !busy) { model.save() }
                 SecondaryButton(L(R.string.operator_cf_reclaim), enabled: c0.enabled && !busy, fill: true) { model.reclaim() }
                 MutedText(P(R.plurals.operator_cf_idle, c0.idleDays, c0.idleDays), small: true)

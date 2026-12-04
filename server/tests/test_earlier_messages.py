@@ -5,7 +5,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from assistant.agent.toolbox import CORE_TOOLS
-from assistant.earlier_messages import MAX_LIMIT, TEXT_CHARS, earlier_messages_tool
+from assistant.agent.fence import MAX_TOOL_OUTPUT_CHARS
+from assistant.earlier_messages import MAX_LIMIT, earlier_messages_tool
 from assistant.server import Settings, create_app
 from assistant.store import Store
 from assistant.tool_labels import hidden, label
@@ -82,14 +83,15 @@ async def test_limit_is_clamped_between_one_and_twenty_and_a_bad_value_means_ten
     assert len(listed(await call(store, limit="many"))) == 10
 
 
-async def test_long_text_is_cut_with_an_ellipsis():
+async def test_a_long_message_is_given_whole_within_the_one_size():
     store = Store()
-    a = store.add_message("user", "x" * (TEXT_CHARS + 500))
+    a = store.add_message("user", "x" * 9_000)
     b = store.add_message("assistant", "short")
     store.save_conversation_summary("s", b, 2, expect_up_to=0)
     out = await call(store)
     line = next(ln for ln in out.splitlines() if ln.startswith(f"#{a} "))
-    assert line.endswith("x" * TEXT_CHARS + "…") and "x" * (TEXT_CHARS + 1) not in line
+    assert line.endswith("x" * 9_000) and "…" not in line                    # the 9,000 characters arrive whole
+    assert len(out) < MAX_TOOL_OUTPUT_CHARS
 
 
 async def test_nothing_is_returned_before_a_fold_and_never_what_came_before_a_new_conversation():

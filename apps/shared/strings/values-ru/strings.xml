@@ -89,6 +89,8 @@
     <string name="chat_error_step_limit">Остановлено: достигнут лимит шагов.</string>
     <string name="chat_error_pick_model">Модель ИИ ещё не выбрана. Нажмите кнопку модели под полем ввода, выберите модель и отправьте снова.</string>
     <string name="chat_error_network">Связь прервалась (ошибка сети). Возможно, экран выключился или на миг пропал сигнал. Отправьте сообщение ещё раз.</string>
+    <string name="chat_error_maybe_sent">Не удалось подтвердить, что сообщение дошло до сервера Kelo. Возможно, оно уже там, поэтому его не отправили повторно.</string>
+    <string name="chat_error_stored_no_reply">Kelo получила ваше сообщение, но ответ не удалось начать. Нажмите «Повторить».</string>
     <string name="chat_approval_deny">Отказать</string>
     <string name="chat_approval_allow">Разрешить</string>
     <string name="chat_model_none">Выберите модель</string>
@@ -228,6 +230,7 @@
     <string name="key_note_checked">Kelo сначала пробует ключ один раз и сохраняет его, только если он работает. Значение хранится в зашифрованном виде и скрыто от агента.</string>
     <string name="key_note_unchecked">Этот сервис берёт плату даже за тестовые запросы, поэтому правильность ключа выяснится при первом использовании. Значение хранится в зашифрованном виде и скрыто от агента.</string>
     <string name="key_file_failed">Не удалось прочитать файл.</string>
+    <string name="key_file_too_large">Файл весит %1$d КБ — слишком большой для файла ключа.</string>
     <string name="browser_saved">Вход сохранён в связке ключей · %1$s</string>
     <string name="browser_saved_default">Сохранено</string>
     <string name="browser_ask">Оставить данные для входа Kelo (необязательно)</string>

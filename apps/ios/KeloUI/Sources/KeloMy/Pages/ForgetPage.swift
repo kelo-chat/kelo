@@ -32,7 +32,7 @@ struct ForgetPage: View {
             }
         }
         .task { await model.load() }
-        .keloConfirm(asking.map { L(R.string.forget_allow_confirm, TokenText.fit($0.label, max: 40)) } ?? "",
+        .keloConfirm(asking.map { L(R.string.forget_allow_confirm, $0.label) } ?? "",
                      isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
                      yes: L(R.string.forget_allow_again), danger: false) {
             if let t = asking { model.allowAgain(t) }
@@ -42,7 +42,7 @@ struct ForgetPage: View {
 
     private func row(_ t: ForgottenTopic) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(TokenText.fit(t.label, max: 40)).font(KeloFont.bodyLarge.weight(.medium)).foregroundStyle(c.ink).lineLimit(3)
+            Text(t.label).font(KeloFont.bodyLarge.weight(.medium)).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
             if t.createdAt > 0 { Text(L(R.string.forget_date, MyFormat.date(t.createdAt, style: .long))).font(KeloFont.small).foregroundStyle(c.muted) }
             Text(ForgetModel.removedLine(t)).font(KeloFont.small).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
             SecondaryButton(L(R.string.forget_allow_again), enabled: !model.busy.contains(t.id), fill: true) { asking = t }

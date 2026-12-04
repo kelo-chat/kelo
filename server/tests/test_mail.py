@@ -139,13 +139,13 @@ async def test_the_assistant_lists_reads_and_sends_with_approval(tmp_path):
     finally:
         i18n.reset(tok)
     args = {"to": ["kim@example.com"], "subject": "Re: 회의 일정", "body": "네, 내일 봬요.", "reply_to_uid": "1"}
-    assert tools["email_send"].validate(args) is None      # the loop checks (and pins the sending mailbox) before the send
+    assert await tools["email_send"].validate(args) is None      # the loop checks (and pins the sending mailbox) before the send
     sent = await tools["email_send"].handler(args)
     assert sent == "sent to kim@example.com"
     m = fake.sent[0]
     assert m["From"] == ADDRESS and m["To"] == "kim@example.com" and m["In-Reply-To"] == "<m1@example.com>" and "내일 봬요" in m.get_content()
     bad = {"to": ["a@b.c, evil"], "subject": "x", "body": "y"}
-    assert tools["email_send"].validate(bad) is None
+    assert await tools["email_send"].validate(bad) is None
     assert (await tools["email_send"].handler(bad)).startswith("error:")
     assert any(r["action"] == "used" and "sent to 1" in r["detail"] for r in st.vault_log(20))
 

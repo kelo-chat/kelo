@@ -29,6 +29,11 @@ main model). No word lists (docs/no-word-lists.md).
    hidden reminder in the chat that names the browser task, the shop, the approved total and when the order was submitted; the main
    agent continues that browser task (its job) to look for the order and record it with purchase_result. After the final check there
    are no more: the owner is told to look in their mail or their account at the shop.
+   A press cut after it was pressed is covered too: when the Kelo server starts again, a pressed attempt of a job that restart cut is
+   told to the owner once (the line that says the pay button was pressed and the order could not be confirmed; it is remembered in
+   pay_attempts.told_at and by a notification key, so more restarts do not tell it again). The attempt becomes unknown, so these later
+   checks look for the order, and nothing is pressed again for it. Whether the order went in is never decided by code: the job
+   reads the shop's own page and records purchase_result.
 8. One-order pre-approval [e1]: before checkout the owner can approve one order spec (intent, items, requirements, shipping, merchant
    policy, choices left to Kelo, an all-in max total with currency, expiry default 30 days). One per task or schedule; approving
    another revokes the previous. Checkout compares the live cart to the spec; outside it -> ordinary payment approval.
@@ -83,6 +88,17 @@ main model). No word lists (docs/no-word-lists.md).
   what it finds with purchase_result, whose answer says what to report at each stage. The tab may be read and navigated once a later
   check has begun; a new approval or press stays refused while the attempt is unknown. The attempt stays unknown until the shop's page
   settles it.
+- A schedule's retry of the same occurrence (the first try pressed, its job ended), or a "run now" while the latest occurrence still has an
+  open attempt: the job is told, in its brief and again in the refusal of checkout_review (ready) / checkout_submit, to settle the open
+  attempt first: read the shop's own order history or confirmation page and call purchase_result for it (the older job's attempt can be
+  recorded from the new job; the model reads the page, code decides nothing about it). placed: the occurrence is done, nothing is bought,
+  no card. not_placed: the schedule's standing permission covers the purchase again, with no card. cannot tell (unknown, recorded by
+  purchase_result): the standing permission does not cover a second press and the owner is asked with a card whose line says an earlier
+  try pressed pay and Kelo could not tell from the site whether the order went in (owner's answer 2026-12-02). The card is never raised
+  for the mere absence of a result: until an outcome is recorded the refusal sends the job to settle. When an earlier try of the
+  occurrence is already placed, a retry hands nothing to a job: the run ends done with one plain line that it was already bought this
+  time. The occurrence is found from any job in the run's job tree (a browser job and the payment specialist it handed to, deeper
+  chains too) by walking up to the run; every job tab of every try counts. The next occurrence (next week) is not affected.
 - Blocks while pressed/unknown for that owner/task: checkout_review(status ready), checkout_submit, and browser reload/navigate of that
   tab (message: the order may have gone through; find it first).
 - `order_preapprove(intent, items[{description, qty}], requirements[], shipping, merchant_policy, delegated_choices[], max_total{amount,
@@ -151,3 +167,36 @@ API (apps show and remove them; app work listed in the report):
 - GET /api/permissions/pay-allows -> {"items": [{"id", "schedule_id", "schedule_name", "merchant_origin", "payment_label", "currency", "created_at"}]},
   DELETE /api/permissions/pay-allows/{id} -> {"ok"}.
 - GET /api/permissions/payment-cover -> {"enabled"}; PUT same {"enabled": bool} -> {"enabled"} (the switch).
+
+## Revision 1 (p-pay-direct-click, 2026-12-01): one order, at most two confirmations answered, one charge
+
+- checkout_submit presses the approved payment's recorded pay control once. It then answers the confirmation that press opened (the first
+  answer), and, when the answer opens a further confirmation of the SAME order, answers that one too (the second answer). Each answer is
+  recorded in the ledger (pay_attempts.answer_count, confirmed_at, confirm_control: one atomic UPDATE with the count as a condition) before
+  its click. A third confirmation is not pressed: the run is told the page asked a third time, and the owner is told (turn_engine, all
+  locales: "the site asked to confirm a third time ... check the order on the site").
+- The bound is the owner's own value (owner decision item 37, 2026-12-01): confirm_step.ANSWER_LIMIT = 2, with its source comment. It is the
+  only number of this rule; may_answer_further (confirm_step.py) is the one place that decides a further answer, and the ledger enforces the
+  same count.
+- Each further confirmation is answered under the same rules as the first: it is a new control of the page that the previous answer opened
+  (not on the page at the approval nor as the previous press began), it is on the approved merchant's site, the order judge
+  (step_judge.order_step: approved items, quantities and total against the fenced part of the page) says this_order, exactly one such control
+  is judged and none is unreadable. Never after a result (the press record ends with purchase_result).
+- Whether a control confirms THE approved order is judged by the order judge, not by a word or a label. No verdict, or "other", leaves the
+  control named for the run (the awaiting note, with the ref it has in the latest reading).
+- While a confirmation is open, no plain click on any of its controls (OK or Cancel) is allowed (CONTINUE_WITH_SUBMIT names the ref route);
+  a run that backs out reports it, and a click charges nothing.
+- Every later browser result of the approved tab and site names the open confirmation with the ref it has in that reading
+  (browser.BrowserSession.awaiting_note), until it is answered, the result is recorded or the review ends.
+- Refused after the answers: a plain step on a control that pays or cannot be read (ONE_PAYMENT).
+- Stated risk, in the owner's terms (RQ3, accepted): the order judge may wrongly say "this_order" for a control on a result screen (the
+  receipt's own "buy again", a second pay control after a press that already paid). Then exactly ONE extra answer is made under the approval
+  (the second of the two the owner allows) and the owner is told by the line "answered the site's second confirmation of the same order;
+  check the order on the site" (turn_engine.payment_notice, answered_more; in every locale). The ledger's count is the stop: no third press.
+  Tests: test_pay_direct_click_review.py RQ3 (the extra press and its line); A (buy again on the receipt: one charge when the judge answers
+  truthfully); I (chained pay controls: one charge when the judge answers truthfully); G (two confirmations buy once, frame, page and dialog
+  shapes, two answers in the ledger); G3 (the third is not pressed in each shape; the owner's third line).
+- Native confirm pop-ups during a press (the dialog shape) are answered through the same ledger answer, recorded before the pop-up is
+  accepted (purchase.answer_press_dialog); a pop-up past the bound is dismissed.
+- Stop-gaps that are NOT decided: the 180 s / 4-click purchase window (browser.py PURCHASE_WINDOW_*) and payment_step's 2 clicks are OPEN
+  (no source found: reviews/kelo-self-imposed-limits.md:645-646, first commit 337a01b4).

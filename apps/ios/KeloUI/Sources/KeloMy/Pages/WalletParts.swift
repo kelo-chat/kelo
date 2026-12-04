@@ -112,7 +112,7 @@ struct WalletField: View {
     @Binding var text: String
     var secure = false
     var keyboard: KeloKeyboard = .text
-    var maxLength: Int = 80
+    var maxLength: Int = .max   // no cut in the app: the server's own limits answer (holder 80, postal 16, label 60)
     var error: String?
     var trailing: String?
     @Environment(\.kelo) private var c

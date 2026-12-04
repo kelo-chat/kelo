@@ -17,7 +17,7 @@ from assistant.home import Home, HomeError
 from assistant.prompt import PromptBuilder
 from assistant.providers import Done, TextDelta
 from assistant import i18n
-from assistant.reflection import INPUT_TOKENS, PROMPT, Reflection, parse_output, tidy_evidence, tidy_rule
+from assistant.reflection import PROMPT, Reflection, parse_output, tidy_evidence, tidy_rule
 from assistant.server import Settings, create_app
 from assistant.store import Store
 
@@ -161,9 +161,15 @@ async def test_the_request_stays_small_even_after_a_long_day(tmp_path):
     home.write("user.md", "# user.md\n" + "- 사용자 정보\n" * 3000, by="user")
     for i in range(600):
         say(store, clock.t - 80_000 + i * 60, "user" if i % 2 == 0 else "assistant", f"메시지 {i} " + "긴 내용 " * 300)
-    messages, info = r.build_request(r.messages_since(r._since()), r._since())
-    assert info["tokens"] <= INPUT_TOKENS and est_tokens(messages[0]["content"]) + est_tokens(messages[1]["content"]) <= INPUT_TOKENS
-    assert "메시지 598" in messages[1]["content"] and "earlier messages left out" in messages[1]["content"]
+    # R7 (restored bound): a small room makes 2+ requests, each within that room; every message is in one of them (none left out)
+    from assistant.room_parts import reply_room
+    from assistant.windows import Window
+    win = Window(context=12_000, max_output=None, source="test")
+    reqs = r.build_requests(r.messages_since(r._since()), r._since(), None, win)
+    assert len(reqs) >= 2
+    assert all(info["tokens"] <= win.context - reply_room(win) for _msgs, info in reqs)
+    joined = "\n".join(msgs[1]["content"] for msgs, _info in reqs)
+    assert "메시지 0 " in joined and "메시지 598" in joined and "left out" not in joined
     assert (await r.run())["status"] == "done"
 
 

@@ -165,9 +165,13 @@ private fun FileChip(f: MessageFile) {
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(KeloIcons.File, contentDescription = string(Res.string.chat_attached_file), tint = c.ink, modifier = Modifier.size(18.dp))
-        // one line (a file name is one value): cut at the end at 320 dp
-        Text(MessageFileRules.chipName(f.name), color = c.ink, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.semantics { contentDescription = f.name })
+        // one line, shortened in the middle; a tap shows the whole name (it wraps), so nothing is hidden
+        val short = MessageFileRules.chipName(f.name)
+        var whole by remember(f.name) { mutableStateOf(false) }
+        Text(if (whole) f.name else short, color = c.ink, style = MaterialTheme.typography.bodyMedium,
+            maxLines = if (whole) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.clickable(enabled = short != f.name, role = Role.Button) { whole = !whole }
+                .semantics { contentDescription = f.name })
     }
 }
 

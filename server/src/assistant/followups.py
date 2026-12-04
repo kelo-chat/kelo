@@ -7,7 +7,7 @@ What counts as stalled (an "item", one row of the table followups):
             for a login that already has a login item is folded into that item instead of becoming a second one)
   approval  an approval card of an unattended run (payments included) that nobody has answered
   approval_expired
-            such a card ran out unanswered (UNATTENDED_APPROVAL_SECONDS, 30 min, in server.py): the step was skipped. Only when the run can
+            such a card ran out unanswered (UNATTENDED_APPROVAL_SECONDS, 20 min, in server.py): the step was skipped. Only when the run can
             be started again (a background job, a schedule or a background task): otherwise no item. The item offers
             to try again ("retry" action, POST /api/followups/{id}/retry): a background job (workers.py) is resumed (or, still running,
             told) to redo the step; a schedule's run or a background task is started again with a note to go on from where it
@@ -31,7 +31,7 @@ Timing (all settings, GET/PUT /api/followups/settings): the first follow-up `fir
 and last `second_delay_min` (180) after the first; then the item is "on hold": no more follow-ups, still listed, its actions still
 work. When a deadline is known (await_reply / request_login / a job's report pass one; else the next run of the schedule whose run is
 waiting) one extra follow-up goes out about an hour before it, once, if that moment came after the stall began (also for an item on
-hold). An approval card stops waiting after a while (30 minutes in an unattended run, the same as the first delay): an approval
+hold). An approval card stops waiting after a while (20 minutes in an unattended run: the card's validity, pay_terms.APPROVAL_SECONDS): an approval
 item's regular reminder that would come at or after that moment is not sent, because the approval_expired item takes over there.
 Its first follow-up goes out right when the card runs out (the user has already been away the whole wait), its second
 `second_delay_min` after that, then it is on hold. A job that then pauses for the user (needs_input, not for a login) while its
@@ -108,8 +108,10 @@ from .notify_block import has_rules
 from .i18n import N_, t
 from .proactive import in_waking_hours
 from .prompt import tone_line
-from .providers import ChatRequest, TextDelta
+from .providers import ChatRequest, whole_text
 from .tools.connect_tools import asked_in_chat
+from .tool_error import ToolError
+from .tool_error import ToolError
 
 
 log = logging.getLogger("uvicorn.error")
@@ -745,14 +747,11 @@ class Followups:
         req = ChatRequest(model=model, messages=[{"role": "system", "content": PROMPT}, {"role": "user", "content": "\n".join(lines)}],
                           tools=[], extra={})
         try:
-            parts: list[str] = []
-            async for ev in self.stream_fn(provider, req, **self.key_args(provider)):
-                if isinstance(ev, TextDelta):
-                    parts.append(ev.text)
+            text = await whole_text(self.stream_fn(provider, req, **self.key_args(provider)))   # a cut reminder raises: the template takes over
         except Exception:  # noqa: BLE001 - the template takes over
             log.warning("followups: the model could not write follow-up %s", row["id"], exc_info=False)
             return None
-        text = re.sub(r"\s+\n", "\n", "".join(parts)).strip().strip('"').strip()
+        text = re.sub(r"\s+\n", "\n", text).strip().strip('"').strip()
         if not text or text == "NO_REPLY" or len(text) > 1200:
             return None
         return text
@@ -858,12 +857,12 @@ class Followups:
         async def await_reply(args: dict[str, Any]) -> str:
             topic = str(args.get("topic") or "").strip()
             if not topic:
-                return "Error: topic is required: a few words naming what you asked, in the user's language."
+                return ToolError("Error: topic is required: a few words naming what you asked, in the user's language.")
             dl = None
             if args.get("deadline") not in (None, ""):
                 dl = parse_when(args.get("deadline"), self.tz(), self.clock())
                 if dl is None or dl <= self.clock():
-                    return "Error: deadline must be a future local date-time like 2026-11-07T18:00 (or leave it out)."
+                    return ToolError("Error: deadline must be a future local date-time like 2026-11-07T18:00 (or leave it out).")
             task = current_task() or {}
             fid = self.awaiting_reply(topic, dl, task.get("task_id"))
             await emit_ui({"type": "followup", "followup_id": fid, "kind": "reply", "status": "open", "topic": topic[:200]})
@@ -873,18 +872,18 @@ class Followups:
         async def followup_snooze(args: dict[str, Any]) -> str:
             rows = self.match(str(args.get("item") or ""))
             if not rows:
-                return "Error: no open follow-up matches that. " + self.listing()
+                return ToolError("Error: no open follow-up matches that. " + self.listing())
             now = self.clock()
             until = None
             if args.get("minutes") not in (None, ""):
                 try:
                     until = now + max(5, min(10080, int(args.get("minutes")))) * 60
                 except (TypeError, ValueError):
-                    return "Error: minutes must be a whole number."
+                    return ToolError("Error: minutes must be a whole number.")
             elif args.get("until") not in (None, ""):
                 until = parse_when(args.get("until"), self.tz(), now)
             if until is None or until <= now:
-                return "Error: give until (a future local date-time like 2026-11-08T09:00, or HH:MM) or minutes."
+                return ToolError("Error: give until (a future local date-time like 2026-11-08T09:00, or HH:MM) or minutes.")
             for r in rows:
                 self.snooze(r["id"], until)
                 await emit_ui({"type": "followup", "followup_id": r["id"], "kind": r["kind"], "status": "snoozed", "until": until})
@@ -893,7 +892,7 @@ class Followups:
         async def followup_cancel(args: dict[str, Any]) -> str:
             rows = self.match(str(args.get("item") or ""))
             if not rows:
-                return "Error: no open follow-up matches that. " + self.listing()
+                return ToolError("Error: no open follow-up matches that. " + self.listing())
             for r in rows:
                 self.drop(r["id"], "dropped by the agent at the user's word")
                 await emit_ui({"type": "followup", "followup_id": r["id"], "kind": r["kind"], "status": "dropped"})

@@ -135,9 +135,9 @@ struct MailConnectPanel: View {
                                 selected: model.provider) { model.choose($0) }
                 }
                 if let p = d.providers.first(where: { $0.id == model.provider }) { StepsView(lines: p.help) }
-                KeloTextField(L(R.string.mail_address), text: $address, keyboard: .email, maxLength: 200)
+                KeloTextField(L(R.string.mail_address), text: $address, keyboard: .email)
                     .textContentType(.username)
-                KeloTextField(L(R.string.mail_password), text: $password, secure: true, maxLength: 200)
+                KeloTextField(L(R.string.mail_password), text: $password, secure: true)
                     .textContentType(.password)
                     .keloSensitive()
                 PrimaryButton(L(model.busy ? R.string.mail_checking : R.string.check_and_connect),
@@ -193,10 +193,10 @@ struct CalDavConnectPanel: View {
             if shown.isEmpty || adding {
                 MutedText(L(R.string.caldav_help), small: true)
                 FieldLabel(L(R.string.caldav_url))
-                KeloTextField(L(R.string.caldav_url_hint), text: $url, keyboard: .url, maxLength: 300)
-                KeloTextField(L(R.string.caldav_user), text: $user, keyboard: .email, maxLength: 200)
+                KeloTextField(L(R.string.caldav_url_hint), text: $url, keyboard: .url)
+                KeloTextField(L(R.string.caldav_user), text: $user, keyboard: .email)
                     .textContentType(.username)
-                KeloTextField(L(R.string.mail_password), text: $password, secure: true, maxLength: 200)
+                KeloTextField(L(R.string.mail_password), text: $password, secure: true)
                     .textContentType(.password)
                     .keloSensitive()
                 PrimaryButton(L(model.busy ? R.string.mail_checking : R.string.check_and_connect),
@@ -239,11 +239,10 @@ struct KeyConnectPanel: View {
             guard case .success(let url) = result else { return }
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            if let data = try? Data(contentsOf: url), let text = ConnectorLogic.keyFileText(data) {
-                values["key"] = text
-            } else {
-                model.setError(L(R.string.key_file_failed))
-            }
+            guard let data = try? Data(contentsOf: url) else { model.setError(L(R.string.key_file_failed)); return }
+            if let text = ConnectorLogic.keyFileText(data) { values["key"] = text }
+            else if let kb = ConnectorLogic.keyFileTooLargeKB(data.count) { model.setError(L(R.string.key_file_too_large, kb)) }
+            else { model.setError(L(R.string.key_file_failed)) }
         }
     }
 
@@ -272,7 +271,7 @@ struct KeyConnectPanel: View {
                 ForEach(f.fields, id: \.id) { x in
                     if google && x.id == "key" {
                         SecondaryButton(L(R.string.key_pick_json), icon: .file) { picking = true }
-                        KeloTextField(L(R.string.key_paste_json), text: binding("key"), keyboard: .ascii, axis: .vertical, maxLength: 20_000)
+                        KeloTextField(L(R.string.key_paste_json), text: binding("key"), keyboard: .ascii, axis: .vertical)
                             .lineLimit(3...8)
                     } else {
                         KeloTextField(x.placeholder.isEmpty ? x.label : x.placeholder, text: binding(x.id), secure: x.secret,
@@ -346,10 +345,10 @@ struct SiteLoginForm: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             FieldLabel(L(R.string.vault_username))
-            KeloTextField(L(R.string.vault_username), text: $user, keyboard: .email, maxLength: 200)
+            KeloTextField(L(R.string.vault_username), text: $user, keyboard: .email)
                 .textContentType(.username)
             FieldLabel(L(R.string.vault_password))
-            KeloTextField(L(R.string.vault_password), text: $pass, secure: true, maxLength: 512)
+            KeloTextField(L(R.string.vault_password), text: $pass, secure: true)
                 .textContentType(.password)
             FieldLabel(L(R.string.vault_mode))
             VStack(spacing: 0) {

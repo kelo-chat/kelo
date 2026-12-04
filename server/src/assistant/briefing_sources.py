@@ -37,30 +37,29 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel
 
 from .agent import Ours, Tool
-from .agent.fence import data, marked
-from .calendars import Calendars, classify
+from .agent.fence import data, fits, marked
+from .calendars import Calendars, PartialRead, classify, merged_own
 from .event_search import matches, no_match_line, query_terms
 from .i18n import N_, t
 from .google_calendar import parse_when, when_text
 from .mail import PROVIDERS as MAIL
 from .proactive import ARRIVALS_TIMEOUT, MAIL_ACCOUNT_TIMEOUT
 from .tools.connect_tools import asked_in_chat
+from .tool_error import ToolError
+from .tool_error import ToolError
 
 
 log = logging.getLogger("uvicorn.error")
 
 CONFIG_META, STATUS_META = "briefing:sources", "briefing:source-status"
 KINDS = ("calendar", "mail")
-MAX_SHOWN = 150
-LIST_DAYS = 62          # calendar_events without query: a list over at most two months
-SEARCH_DAYS = 550       # with query: a search over about 18 months in one call (no model runs, so a wide search is cheap)
-SEARCH_PAGES = 8        # pages Google and Outlook may return for such a long search
+MAX_SHOWN = 150   # source: bookkeeping page; the events past it are shown on the next call, from offset (the answer says so)
 
 
 def search_terms(query: Any) -> list[str]:
@@ -68,15 +67,16 @@ def search_terms(query: Any) -> list[str]:
     raw = query if isinstance(query, list) else [query] if isinstance(query, str) else []
     out: list[str] = []
     for q in raw:
-        w = str(q or "").strip().casefold()[:100]
+        w = str(q or "").strip().casefold()
         if w and w not in out:
             out.append(w)
-    return out[:20]
+    return out
 BRAND = {"gmail": "Gmail", "icloud": "iCloud", "yahoo": "Yahoo", "naver": "Naver", "daum": "Daum", "google": "Google", "outlook": "Outlook",
          "caldav": "CalDAV"}
 
 LINE = N_("Could not read {name}: {reason}")
-REASON = {"auth": N_("The sign-in was refused."),
+REASON = {"partial": N_("Some of its events could not be read."),
+          "auth": N_("The sign-in was refused."),
           "off": N_("CalDAV is not turned on for this account, or the provider does not offer it."),
           "unreachable": N_("The server could not be reached. It will be tried again."),
           "other": N_("Something went wrong. It will be tried again."),
@@ -103,6 +103,48 @@ def _named(a: Any) -> str:
     """A calendar as the words name it: its provider's name and its address ("Outlook Calendar (two@outlook.test)"), the address is what
     tells two Outlook calendars apart."""
     return t(a.name) + (f" ({a.address})" if a.address else "")
+
+
+class Chosen(NamedTuple):
+    """What events_and_total read: the events; the calendars read (not failed); left out by the owner; failed; read in part (account,
+    reason); complete (no calendar stopped at its limit)."""
+    events: list[dict[str, Any]]
+    read: list[Acct]
+    left: list[Acct]
+    failed: list[Acct]
+    partial: list[tuple[Acct, str]]
+    complete: bool
+    total: int | None = None   # with a search that kept nothing: the events of the span without it (None: not counted)
+
+
+def _event_line(e: dict[str, Any], tz: Any, several: bool) -> str:
+    """One listed event: the owner's own events are the app's words; any other event's title and place are others' text (marked)."""
+    a = datetime.fromtimestamp(e["start"], tz)
+    b = datetime.fromtimestamp(e["end"], tz) if e.get("end") else None
+    if e.get("all_day") and e.get("day"):
+        a = datetime.fromisoformat(e["day"]).replace(tzinfo=tz)
+        try:   # the event's own last date, not the end instant counted in this zone
+            last = datetime.fromisoformat(e["last_day"]).replace(tzinfo=tz) if e.get("last_day") else None
+        except ValueError:
+            last = None
+        b = (last + timedelta(days=1) if last is not None and last >= a else
+             a + timedelta(days=1) if b is None or b <= a else b)
+    when = when_text(a, b, bool(e.get("all_day")))
+    source = e.get("source", "") if several else ""
+    if source and e.get("source_id") == "phone" and e.get("account") and e.get("account_type", "").lower() != "local":
+        source += f" (account {e['account']})"
+    title, where = e["title"] or "(no title)", e.get("where", "")
+    if not e.get("own"):
+        title = data(title)
+        where = data(where) if where else ""
+    return (f"- {when} · {title}" + (f" · at {where}" if where else "") + (f" · {source}" if source else "")
+            + (f", also in {', '.join(e['also'])}" if e.get("also") else ""))
+
+
+def _tool_text(lines: list[str]) -> str:
+    """The result: the app's own words, with any marked (others') text fenced by the loop."""
+    text = "\n".join(lines)
+    return text if marked(text) else Ours(text)
 
 
 class Sources:
@@ -193,7 +235,7 @@ class Sources:
                 return
             st.pop(acct_id)
         else:
-            st[acct_id] = {"code": code, "detail": detail[:200], "at": self.clock()}
+            st[acct_id] = {"code": code, "detail": detail, "at": self.clock()}
         live = {a.id for k in KINDS for a in self.accounts(k)}
         self.store.set_meta(STATUS_META, json.dumps({k: v for k, v in st.items() if k in live}))
 
@@ -202,7 +244,7 @@ class Sources:
         if not got:
             return None
         code = got.get("code") if got.get("code") in REASON else "other"
-        reason = t(REASON[code])
+        reason = t(REASON[code]) + (" " + str(got.get("detail") or "") if code == "partial" else "")
         if code == "off" and a.kind == "mail":
             reason = t(REASON["other"])
         if code in ("auth", "off") and a.kind == "calendar":
@@ -239,15 +281,24 @@ class Sources:
         return out
 
     # ------------------------------------------------------------------ reading (briefing.py, proactive.py)
-    async def upcoming_events(self, hours: float = 24, *, all_day: bool = False, pages: int = 1) -> list[dict[str, Any]]:
+    async def upcoming_events(self, hours: float = 24, *, all_day: bool = False, strict: bool = False) -> list[dict[str, Any]]:
         """The next `hours` of events of the calendars chosen (all-day ones too with `all_day`), each with "source" (a label) when more
-        than one calendar is read."""
+        than one calendar is read. A calendar read in part is listed with the rest; with `strict` (the briefing, the follow finder, the
+        heads-ups) that is raised as PartialRead, its events in `.events`, so the caller can say so and never takes a short list for a whole."""
         group = self.config()["calendar"]
-        evs = await self.calendars.upcoming(hours, wanted=lambda a: self._on(group, a.id), report=lambda a, c, d: self.report(a.id, c, d),
-                                            **({"all_day": True} if all_day else {}), **({"pages": pages} if pages > 1 else {}))
+        partial: list[str] = []
+
+        def note(a: Any, c: str, d: str) -> None:
+            self.report(a.id, c, d)
+            if c in ("partial", "slow"):   # a timed-out account is not read in full either: the follow runner never takes it for gone
+                partial.append(f"{_named(a)}: {d}")
+        evs = await self.calendars.upcoming(hours, wanted=lambda a: self._on(group, a.id), report=note,
+                                            **({"all_day": True} if all_day else {}))
         if self.multiple("calendar"):
             names = self.labels("calendar")
             evs = [{**e, "source": names.get(e.get("source_id", ""), "")} for e in evs]
+        if strict and partial:
+            raise PartialRead("; ".join(partial), evs)
         return evs
 
     def mail_view(self) -> "SelectedMail":
@@ -261,50 +312,73 @@ class Sources:
 
     # ------------------------------------------------------------------ reading for the chat
     async def events(self, start: datetime, end: datetime, query: Any = "", *,
-                     pages: int = 1, tool: str = "calendar_events") -> tuple[list[dict[str, Any]], list[Acct], list[Acct], list[Acct]]:
+                     tool: str = "calendar_events") -> tuple[list[dict[str, Any]], list[Acct], list[Acct], list[Acct]]:
         """(events of the chosen calendars overlapping [start, end), all-day ones included, each with "source"; the calendars read; the
-        ones left out by the owner's choice; the ones that could not be read). `query`: words (event_search.query_terms), an event with
-        any of them in its title, place or notes is kept. `tool`: who reads, for the vault's use log."""
-        evs, _, read, left, failed = await self.events_and_total(start, end, query, pages=pages, tool=tool)
-        return evs, read, left, failed
+        ones left out by the owner's choice; the ones that could not be read in full: failed, or partly read (their events read are
+        in the list too, so the caller keeps what it had for them)). `query`: words (event_search.query_terms), an event with any of
+        them in its title, place or notes is kept. `tool`: who reads, for the vault's use log."""
+        ch = await self.events_and_total(start, end, query, tool=tool)
+        return ch.events, ch.read, ch.left, ch.failed + [a for a, _detail in ch.partial]
 
-    async def events_and_total(self, start: datetime, end: datetime, query: Any = "", *, pages: int = 1,
-                               tool: str = "calendar_events") -> tuple[list[dict[str, Any]], int, list[Acct], list[Acct], list[Acct]]:
-        """As events(), plus the number of events in the range before the words filter it (so an empty search can say so). The same
-        event from two calendars is listed once: the first copy is kept, the other's calendar goes to its "also" and a mail mark or the
-        account of either copy is carried over."""
+    async def events_and_total(self, start: datetime, end: datetime, query: Any = "", *, tool: str = "calendar_events",
+                               limit: int | None = None) -> Chosen:
+        """The events of the chosen calendars (the words of `query` keep the ones whose title, place or notes contain one), with the
+        calendars read, the ones left out by the owner's choice, the ones that failed, the ones read in part (with the reason) and whether
+        the list is complete. `limit`: each calendar that pages stops once it has that many matching events (then complete is False when
+        one did). The same event from two calendars is listed once: the first copy is kept, the other's calendar goes to its "also" and a
+        mail mark or the account of either copy is carried over. A search (`query`) reads the span whole, once: the events are filtered
+        here, and the count of the span without the search (a search that kept nothing) comes from that same read."""
         group = self.config()["calendar"]
         accts = self.accounts("calendar")
         failed: list[str] = []
+        partial: dict[str, str] = {}
+        capped: set[str] = set()
+        terms = query_terms(query)
+        searching = bool(terms)
 
         def on(a: Any) -> bool:
             return self._on(group, a.id) and (self.owner_allows is None or self.owner_allows(a))
 
         def note(a: Any, code: str, detail: str) -> None:
             self.report(a.id, code, detail)
-            if code != "ok":
+            if code == "partial":
+                partial[a.id] = detail
+            elif code != "ok":
                 failed.append(a.id)
         evs = await self.calendars.read(start, end, all_day=True, wanted=on, report=note, tool=tool,
-                                        **({"pages": pages} if pages > 1 else {}))
+                                        limit=None if searching else limit, capped=capped)
+        spanned = len(evs)
+        if searching:
+            evs = [e for e in evs if matches(terms, e.get("title", ""), e.get("where", ""), e.get("notes", ""), e.get("people", ""))]
         read = [a for a in accts if on(a)]
         names = {a.id: self.label(a, read) for a in read}
-        terms = query_terms(query)
-        kept: dict[tuple[str, int], dict[str, Any]] = {}
-        everything: list[dict[str, Any]] = []
+        kept: dict[tuple[str, Any], dict[str, Any]] = {}
+        out: list[dict[str, Any]] = []
         for e in evs:
             labelled = {**e, "source": names.get(e["source_id"], "")}
-            key = (e["title"].strip().lower(), int(e["start"]) // 60)
+            key = ((e["title"].strip().lower(), "d:" + str(e["day"])) if e.get("all_day") and e.get("day")   # one all-day event read in two zones: one day
+                   else (e["title"].strip().lower(), int(e["start"]) // 60))
             if key in kept:   # the same event from two calendars (a Google calendar synced into the phone): listed once
                 first = kept[key]
                 if labelled["source"] and labelled["source"] != first["source"]:
                     first.setdefault("also", []).append(labelled["source"])
                 first["account"] = first.get("account") or labelled.get("account", "")
-                first["own"] = bool(first.get("own")) and bool(labelled.get("own"))   # the owner's own only when every copy is
+                own = merged_own(first.get("own"), labelled.get("own"))   # own when one copy proves it and none denies it
+                if own is True and first.get("own") is not True:   # the words are the proving copy's
+                    first.update({k: labelled[k] for k in ("title", "where", "notes", "people") if k in labelled})
+                if own is None:
+                    first.pop("own", None)
+                else:
+                    first["own"] = own
                 continue
             kept[key] = labelled
-            everything.append(labelled)
-        out = [e for e in everything if matches(terms, e["title"], e.get("where", ""), e.get("notes", ""))]
-        return out, len(everything), [a for a in read if a.id not in failed], [a for a in accts if not on(a)], [a for a in read if a.id in failed]
+            out.append(labelled)
+        complete = not capped
+        total = None
+        if terms and not out and complete and read:   # a search that kept nothing: the count of the span without it, from the same read
+            total = spanned
+        return Chosen(out, [a for a in read if a.id not in failed], [a for a in accts if not on(a)],
+                      [a for a in read if a.id in failed], [(a, partial[a.id]) for a in read if a.id in partial], complete, total)
 
     def calendar_tool(self, timezone_name: Callable[[], str | None]) -> Tool:
         async def calendar_events(args: dict[str, Any]) -> str:
@@ -317,58 +391,56 @@ class Sources:
                 start = parse_when(str(args["start"]), tz)[0] if args.get("start") else datetime.now(tz)
                 end = parse_when(str(args["end"]), tz, end_of_day=True)[0] if args.get("end") else start + timedelta(days=7)
             except Exception as e:  # noqa: BLE001 - the words say what was wrong
-                return f"error: {e}"
+                return ToolError(f"error: {e}")
             if end <= start:
-                return "error: end is before start"
+                return ToolError("error: end is before start")
+            try:
+                offset = int(args.get("offset") or 0)
+            except (TypeError, ValueError):
+                return ToolError("error: offset must be a whole number, the one the last answer gave for the next events")
+            if offset < 0:
+                return ToolError("error: offset must be a whole number, the one the last answer gave for the next events")
             terms = query_terms(args.get("query"))
-            if end - start > timedelta(days=SEARCH_DAYS if terms else LIST_DAYS):
-                return ("error: a search covers at most 18 months at a time" if terms else
-                        "error: list at most two months at a time; to find something over a longer span, give query")
-            evs, total, read, left, failed = await self.events_and_total(start, end, terms, pages=SEARCH_PAGES if end - start > timedelta(days=LIST_DAYS) else 1)
+            # the calendars are read only as far as the shown part needs (offset + one page) and one more, to know whether more follow
+            ch = await self.events_and_total(start, end, terms, limit=offset + MAX_SHOWN + 1)
+            evs, read, left, failed, partial = ch.events, ch.read, ch.left, ch.failed, ch.partial
             if not read and not failed:
                 return ("No calendar is read: " + ("the user left every calendar out of what Kelo reads (they can change it with "
                         "briefing_sources)." if left else "none is connected. They can share the phone's calendar or connect one with connect_service."))
             lines = ["Calendars read: " + ", ".join(_named(a) for a in read) + "."]
             if failed:
                 lines.append("Could not read now: " + ", ".join(_named(a) for a in failed) + " (the user sees why under the briefing settings).")
+            for a, detail in partial:
+                lines.append(f"Not read in full: {_named(a)}: " + data(detail))
             if left:
                 lines.append("Left out by the user's choice: " + ", ".join(_named(a) for a in left) + ".")
             zone = getattr(tz, "key", "UTC")
             span = f"between {start.strftime('%Y-%m-%d %H:%M')} and {end.strftime('%Y-%m-%d %H:%M')} ({zone})"
             if not evs:
-                lines.append(no_match_line(terms, span, total) if terms else f"No events {span}.")
-                return Ours("\n".join(lines))   # the app's own words: the calendars read and the span
-            lines.append(f"Events ({zone}), {len(evs)}" + (f", the first {MAX_SHOWN} shown" if len(evs) > MAX_SHOWN else "") + ":")
-            for e in evs[:MAX_SHOWN]:
-                a = datetime.fromtimestamp(e["start"], tz)
-                b = datetime.fromtimestamp(e["end"], tz) if e.get("end") else None
-                if e.get("all_day") and e.get("day"):
-                    a = datetime.fromisoformat(e["day"]).replace(tzinfo=tz)
-                    b = a + timedelta(days=1) if b is None or b <= a else b
-                when = when_text(a, b, bool(e.get("all_day")))
-                source = e.get("source", "") if len(read) > 1 else ""
-                if source and e.get("source_id") == "phone" and e.get("account") and e.get("account_type", "").lower() != "local":
-                    source += f" (account {e['account']})"
-                # an event the owner made on a calendar they own is their own data; any other event's title and place are others' text
-                title, where = e["title"] or "(no title)", e.get("where", "")
-                if not e.get("own"):
-                    title = data(title)
-                    where = data(where) if where else ""
-                lines.append(f"- {when} · {title}" + (f" · at {where}" if where else "")
-                             + (f" · {source}" if source else "")
-                             + (f", also in {', '.join(e['also'])}" if e.get("also") else "")
-                             )
-            text = "\n".join(lines)
-            return text if marked(text) else Ours(text)
+                lines.append(no_match_line(terms, span, ch.total) if terms else f"No events {span}.")
+                return _tool_text(lines)
+            if offset >= len(evs):
+                return _tool_text(lines + [f"Events ({zone}), {'' if ch.complete else 'at least '}{len(evs)} in all; there is nothing from offset {offset} on."])
+            candidates = evs[offset:offset + MAX_SHOWN]
+            event_lines = [_event_line(e, tz, len(read) > 1) for e in candidates]
+            # the count is what the fence keeps: the marked parts of the events within the calendar budget, the rest within the own words
+            shown = max(1, fits(event_lines, "calendar", reserved=len("\n".join(lines)) + 300))
+            last = offset + shown
+            more = f"; call again with offset={last} for more" if (last < len(evs) or not ch.complete) else ""
+            lines.append(f"Events ({zone}), {'' if ch.complete else 'at least '}{len(evs)} in all, showing {offset + 1}-{last}{more}:")
+            return _tool_text(lines + event_lines[:shown])
 
         when = "YYYY-MM-DD or YYYY-MM-DDTHH:MM, the user's time zone"
         return Tool("calendar_events",
                     "The user's events from every calendar they connected (the phone's and each connected account or package), in one list, "
                     "following their choice of which calendars Kelo reads. Use it for what is on a day and to find the day of something the "
-                    "user names (default: the next 7 days; at most 2 months, or 18 months with query). To find an event, search once: put "
+                    "user names (default: the next 7 days; any span). When there are more events than one answer shows, the answer gives the "
+                    "offset of the next ones (an event added or moved between two calls can shift the offsets). To find an event, search once: put "
                     "every spelling, language variant and short code of its name in query, matched as OR. Read only; to change an event use "
                     "the tools of its own calendar.",
                     {"type": "object", "properties": {"start": {"type": "string", "description": when}, "end": {"type": "string", "description": when},
+                                                      "offset": {"type": "integer", "minimum": 0,
+                                                                 "description": "the offset the last answer gave, to read the next events (default 0)"},
                                                       "query": {"type": "array", "items": {"type": "string"},
                                                                 "description": "words to look for; an event whose title, place or notes contains "
                                                                                "any one of them is shown (any case)"}}},
@@ -406,16 +478,16 @@ class Sources:
             if action == "show":
                 return self.describe()
             if action not in ("on", "off"):
-                return "error: action must be show, on or off"
+                return ToolError("error: action must be show, on or off")
             kind = str(args.get("kind") or "").strip().lower() or None
             if kind not in (None, "calendar", "mail", "both"):
-                return "error: kind must be calendar, mail or both (or left out when the accounts are only of one kind)"
+                return ToolError("error: kind must be calendar, mail or both (or left out when the accounts are only of one kind)")
             both = kind == "both"
             kind = None if both else kind
             refs = [str(x) for x in (args.get("accounts") or []) if str(x).strip()] if isinstance(args.get("accounts"), list) else \
                 ([str(args["accounts"])] if args.get("accounts") else [])
             if not refs:
-                return "error: say which accounts (an id, address or provider name from action=show, or \"all\")"
+                return ToolError("error: say which accounts (an id, address or provider name from action=show, or \"all\")")
             matched: dict[str, list[Acct]] = {}
             for ref in refs:
                 if ref.strip().lower() == "all":
@@ -423,16 +495,16 @@ class Sources:
                 else:
                     found = self._match(ref, kind)
                     if not found:
-                        return f"error: no connected account matches {ref!r}. Use action=show to see them, or ask the user which one they mean.\n" + self.describe()
+                        return ToolError(f"error: no connected account matches {ref!r}. Use action=show to see them, or ask the user which one they mean.\n" + self.describe())
                     if not both and kind is None and len({a.kind for a in found}) > 1:
-                        return (f"error: {ref!r} is both a calendar and a mailbox. Say kind=calendar, kind=mail or kind=both, "
-                                "whichever the user meant (ask them if it is not clear).\n" + self.describe())
+                        return (ToolError(f"error: {ref!r} is both a calendar and a mailbox. Say kind=calendar, kind=mail or kind=both, "
+                                "whichever the user meant (ask them if it is not clear).\n" + self.describe()))
                 for a in found:
                     matched.setdefault(a.kind, [])
                     if a not in matched[a.kind]:
                         matched[a.kind].append(a)
             if not matched:
-                return "error: no account is connected.\n" + self.describe()
+                return ToolError("error: no account is connected.\n" + self.describe())
             cfg = self.config()
             for k, accts in matched.items():
                 ids = [a.id for a in accts]

@@ -38,10 +38,16 @@ class ReportRulesTest {
         val ticked = ReportRules.body(d.copy(includeAsked = true, comment = " "), "답", "질문", "0.1.5")
         assertEquals(setOf("reason", "reply", "asked", "app_version"), ticked.keys)
         assertEquals("질문", ticked["asked"]!!.jsonPrimitive.content)
-        // long texts are cut to what the server takes
+        // a short comment is sent whole; a longer one, the reply and the asked text are cut to the part the server keeps, and the sheet says so
+        assertFalse(ReportRules.commentCut("전화번호가 나왔어요"))
         val long = ReportRules.body(d.copy(comment = "x".repeat(5000)), "y".repeat(20_000), null, "1")
+        assertTrue(ReportRules.commentCut("x".repeat(5000)))
         assertEquals(ReportRules.MAX_COMMENT, long["comment"]!!.jsonPrimitive.content.length)
         assertEquals(ReportRules.MAX_REPLY, long["reply"]!!.jsonPrimitive.content.length)
+        assertTrue(ReportRules.replyCut("y".repeat(20_000)))
+        val longAsked = ReportRules.body(d.copy(includeAsked = true), "답", "q".repeat(5000), "1")
+        assertTrue(ReportRules.askedCut("q".repeat(5000)))
+        assertEquals(ReportRules.MAX_ASKED, longAsked["asked"]!!.jsonPrimitive.content.length)
     }
 
     @Test fun aReasonMustBeChosen() {

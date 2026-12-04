@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from .agent import Tool, emit_ui
+from .tool_error import ToolError
 
 VIEW_IDLE_SECONDS = 600.0   # a view nobody touched this long is closed (owner rule 2026-11-17)
 CLOSE_REASONS = ("done", "owner", "idle", "gone", "cleared")
@@ -146,14 +147,14 @@ def chat_view_tool(views: ChatViews, ctl: ViewControl) -> Tool:
         action = str(args.get("action") or "")
         key = ctl.resolve(str(args.get("target") or "").strip())
         if key is None:
-            return "Error: no such browser tab or phone. Use 'browser' (this chat's tab), a job id (w...), or 'phone'."
+            return ToolError("Error: no such browser tab or phone. Use 'browser' (this chat's tab), a job id (w...), or 'phone'.")
         if action == "open":
             if not await ctl.can_open(key):
-                return "Error: nothing to show for that target: no browser tab is open for it and the phone is not set up."
+                return ToolError("Error: nothing to show for that target: no browser tab is open for it and the phone is not set up.")
             kind = "phone" if key == PHONE_KEY else "browser"
             asked = bool(args.get("owner_asked"))
             if kind == "browser" and not ctl.tab_shown(key):
-                return "Error: that browser tab is not open."
+                return ToolError("Error: that browser tab is not open.")
             was = views.get(key)
             views.open(key, kind, owner_asked=asked)
             if kind == "browser" and (was is None or asked):
@@ -163,7 +164,7 @@ def chat_view_tool(views: ChatViews, ctl: ViewControl) -> Tool:
         if action == "close":
             reason = str(args.get("reason") or "done")
             if reason not in ("done", "owner"):
-                return "Error: reason must be 'done' (the work is finished) or 'owner' (the owner asked to close it)."
+                return ToolError("Error: reason must be 'done' (the work is finished) or 'owner' (the owner asked to close it).")
             view = views.get(key)
             if view is None:
                 return "Not shown in the chat, nothing to close."
@@ -173,7 +174,7 @@ def chat_view_tool(views: ChatViews, ctl: ViewControl) -> Tool:
             await ctl.close_tab(key)
             await emit_ui({"type": "view", "key": key, "state": "closed", "reason": reason})
             return "Closed in the chat."
-        return "Error: action must be 'open' or 'close'."
+        return ToolError("Error: action must be 'open' or 'close'.")
 
     return Tool(
         name="chat_view",

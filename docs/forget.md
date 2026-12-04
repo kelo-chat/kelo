@@ -70,6 +70,7 @@ summary is a derived copy and is cleaned.
 | watchers, follow-ups, goals (with steps, facts, log, docs, metrics), offers, goal suggestions | their text columns | delete rows | reminders |
 | learned preference rules | rule, evidence | delete rows | memory |
 | tasks, approval log, notifications, journal, proactive ledger, schedule runs, reply log, data-trail labels | their text columns | delete rows | history |
+| the reply log's record of the model's reasoning (`turn_events` rows of type `reasoning`) | the reasoning text | delete rows on the owner's words alone: these rows are never shown to the model that judges the matches (they can quote what the owner wants forgotten) | history |
 | skills Kelo wrote | skill text | `Registry.remove_custom` | skills |
 | recall index (in memory) | - | refreshed (files by modified time, journal by count) | - |
 

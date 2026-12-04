@@ -750,10 +750,9 @@ class Updater:
                     var, default = LOCAL_PROFILE_IMAGES[prof]
                     steps.append(([*f, "--profile", prof, "build", service], [os.environ.get(var) or default]))
         wanted = clis or sorted({c for i in insts for c in CLIS if CLI_VAR[c] in self.used_vars(i)}, key=CLIS.index)
-        if wanted:
-            fresh = ["--pull", "--no-cache"] if clis else []
-            steps.append(([*f, *(a for c in wanted for a in ("--profile", c)), "build", *fresh, *(f"{c}-cli" for c in wanted)],
-                          [self.m.shared_image(CLI_VAR[c]) for c in wanted]))
+        fresh = ["--pull", "--no-cache"] if clis else []
+        for c in wanted:   # one build per sidecar, in order (a single parallel compose build pulled the big wheels all at once on a slow network)
+            steps.append(([*f, "--profile", c, "build", *fresh, f"{c}-cli"], [self.m.shared_image(CLI_VAR[c])]))   # its profile on, as before
         return steps
 
     def build(self, insts: list[Instance], clis: list[str] | None) -> None:

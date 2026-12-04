@@ -38,6 +38,7 @@ from .recheck import SourceRule
 from .reflection import find_quote
 from .situation import CONVERSATION_CHARS, MESSAGE_CHARS, RESEARCH_SECONDS, RESEARCH_STEPS, WINDOW_HOURS, prompts_dir
 from .tool_roles import research_tools
+from .tool_error import ToolError
 
 KEY = "correction:"
 SOURCE = "recheck"          # the turn's source and tool scope (see the docstring)
@@ -181,7 +182,7 @@ class CorrectionCheck:
                 mid = -1
             ans = by_id.get(mid)
             if ans is None:
-                return "Error: message is the number of one of the answers shown."
+                return ToolError("Error: message is the number of one of the answers shown.")
             if any(c.message_id == mid for c in found):
                 return f"Already kept: a correction for message {mid}."
             quote = find_quote(a.get("quote"), [ans["text"]])
@@ -189,13 +190,13 @@ class CorrectionCheck:
                 return "Refused: quote must be Kelo's own words, copied exactly from that answer."
             now_text = " ".join(str(a.get("now") or "").split())[:NOW_MAX]
             if not now_text:
-                return "Error: now (what is right now) is required."
+                return ToolError("Error: now (what is right now) is required.")
             judged = SourceRule("").judge(a.get("sources"))
             if not judged.ok:
                 return f"Refused: {judged.reason}. A correction needs one official source or two independent ones."
             meant = " ".join(str(a.get("meant") or "").split())[:MEANT_MAX]
             if not meant:
-                return "Error: meant (what Kelo's words meant, read in the frame they were said in) is required."
+                return ToolError("Error: meant (what Kelo's words meant, read in the frame they were said in) is required.")
             why = " ".join(str(a.get("why") or "").split())[:WHY_MAX]
             if not why:
                 return ("Refused: why must say what the owner may still do or rely on now because of those words; when nothing, there is "

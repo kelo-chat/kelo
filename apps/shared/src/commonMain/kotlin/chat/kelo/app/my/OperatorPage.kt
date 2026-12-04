@@ -250,17 +250,17 @@ private fun CloudflareCard(ui: CloudflareUiState, vm: OperatorViewModel) {
         KeloTextField(
             form.token, { vm.editCloudflare(form.copy(token = it)) },
             string(if (c.hasToken) Res.string.operator_cf_token_saved else Res.string.operator_cf_token),
-            password = true, maxLength = 200,
+            password = true,
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
         )
         OpFieldLabel(string(Res.string.operator_cf_account))
-        KeloTextField(form.accountId, { vm.editCloudflare(form.copy(accountId = it)) }, string(Res.string.operator_cf_account), maxLength = 32, keyboardOptions = ascii)
+        KeloTextField(form.accountId, { vm.editCloudflare(form.copy(accountId = it)) }, string(Res.string.operator_cf_account), keyboardOptions = ascii)
         OpFieldLabel(string(Res.string.operator_cf_zone_id))
-        KeloTextField(form.zoneId, { vm.editCloudflare(form.copy(zoneId = it)) }, string(Res.string.operator_cf_zone_id), maxLength = 32, keyboardOptions = ascii)
+        KeloTextField(form.zoneId, { vm.editCloudflare(form.copy(zoneId = it)) }, string(Res.string.operator_cf_zone_id), keyboardOptions = ascii)
         OpFieldLabel(string(Res.string.operator_cf_zone))
-        KeloTextField(form.zoneName, { vm.editCloudflare(form.copy(zoneName = it)) }, string(Res.string.operator_cf_zone), maxLength = 253, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri))
+        KeloTextField(form.zoneName, { vm.editCloudflare(form.copy(zoneName = it)) }, string(Res.string.operator_cf_zone), keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri))
         OpFieldLabel(string(Res.string.operator_cf_max))
-        KeloTextField(form.maxNames, { vm.editCloudflare(form.copy(maxNames = it.filter(Char::isDigit))) }, string(Res.string.operator_cf_max), maxLength = 6,
+        KeloTextField(form.maxNames, { vm.editCloudflare(form.copy(maxNames = it.filter(Char::isDigit))) }, string(Res.string.operator_cf_max),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
         PrimaryButton(string(if (busy) Res.string.operator_cf_checking else Res.string.save), enabled = !busy, onClick = vm::saveCloudflare)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {

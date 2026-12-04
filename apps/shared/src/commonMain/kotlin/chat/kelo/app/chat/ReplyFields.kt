@@ -30,7 +30,6 @@ object ReplyFields {
 
     /** The plain day codes, Monday first (ISO), as the server writes them. */
     val DAY_CODES = listOf("mon", "tue", "wed", "thu", "fri", "sat", "sun")
-    private const val ANSWER_MAX = 300
 
     /** The question's kind; one this app does not know yet (a newer server) is a choice when it has buttons, else a text box. */
     fun kind(q: ReplyQuestion): String {
@@ -48,7 +47,7 @@ object ReplyFields {
 
     /** The answer [value] in its plain form, or null when it does not fit the question (the server's check, mirrored). */
     fun check(q: ReplyQuestion, value: String?): String? {
-        val v = value?.trim()?.replace(Regex("\\s+"), " ")?.take(ANSWER_MAX).orEmpty()
+        val v = value?.trim()?.replace(Regex("\\s+"), " ").orEmpty()   // whole: never cut, the server keeps what it is sent
         if (v.isEmpty()) return null
         return when (kind(q)) {
             CHOICE, TEXT -> v

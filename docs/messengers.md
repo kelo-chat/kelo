@@ -55,6 +55,15 @@ Kelo or reply to it. Kelo adds no loop guard or reply cap for bots; keeping two 
   message and tells you to use the fill-in card in the app.
 - `/new` starts a new conversation, `/stop` stops the reply that is running.
 - Notifications: ask Kelo "send my notifications to Telegram" (off by default; ask again to turn it off).
+- A long reply goes out as several messages. When the messenger asks Kelo to wait (a rate limit) while the final parts of a reply
+  are sent (the reply is finished), Kelo waits up to 5 minutes and then sends the rest. During that wait the next message is answered,
+  and the rest of the earlier reply goes out after it. A card, a status line or a question sent while the reply is still running
+  (for example an approval card) waits in place and keeps the chat line: the next message waits for it, so the card still reaches you.
+  A longer wait is not waited: Kelo tells you once in the app that the rest is there, with the asked wait in minutes, hours or days
+  (whichever unit fits, rounded up), and the rest is not sent. A part that is still waiting when the server stops is not sent, and the server does not tell
+  you that at the next start (OPEN, p-caps-owner-texts: no source for the 5 minutes; the owner decides whether to keep or add a
+  notice). An update of a message already sent (a card's status line, such as "This question expired.") that is asked to wait longer
+  than 5 minutes is dropped without a notice: the card keeps the text it had (a status line, not content).
 
 ### What does not work
 

@@ -27,7 +27,7 @@ enum FollowRules {
 
     static func preps(_ item: FollowItem) -> [FollowPrep] { item.prep.isEmpty ? (item.plan?.prep ?? []) : item.prep }
 
-    /// "출발 하루 전 알림 · 체크인 열리면 준비": lead notice, then the preparation, else what is watched.
+    /// "출발 하루 전 알림 · 예약 확인서 준비": lead notice, then the preparation, else what is watched.
     @MainActor static func planSummary(_ item: FollowItem) -> String {
         var parts: [String] = []
         let tell = item.plan?.tell
@@ -38,9 +38,7 @@ enum FollowRules {
             parts.append(L(R.string.follow_summary_lead_hours, leadHours(h)))
         }
         let all = preps(item)
-        if all.contains(where: { $0.kind == "check_in" }) {
-            parts.append(L(R.string.follow_summary_prep_checkin))
-        } else if let first = all.first?.what, !first.isEmpty {
+        if let first = all.first?.what, !first.isEmpty {
             parts.append(L(R.string.follow_summary_prep_general, first))
         }
         if parts.isEmpty {

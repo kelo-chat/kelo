@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The trip card under a message (server trip_card.py; TripCardView, TripCardRules): one word, line or plural per key. -->
+<resources>
+    <plurals name="trip_card_next_day">
+        <item quantity="one">+%1$d dag</item>
+        <item quantity="other">+%1$d dagen</item>
+    </plurals>
+    <string name="trip_card_duration">%1$d u %2$d min</string>
+    <string name="trip_card_reference">Reservering %1$s</string>
+    <string name="trip_card_zone_unknown">tijdzone onbekend</string>
+    <string name="trip_card_status_scheduled">Gepland</string>
+    <string name="trip_card_status_delayed">Vertraagd</string>
+    <string name="trip_card_status_departed">Vertrokken</string>
+    <string name="trip_card_status_landed">Geland</string>
+    <string name="trip_card_status_cancelled">Geannuleerd</string>
+    <string name="trip_card_status_diverted">Omgeleid</string>
+    <string name="trip_card_gate">Gate %1$s</string>
+    <string name="trip_card_terminal">Terminal %1$s</string>
+    <string name="trip_card_expected">Verwacht %1$s</string>
+    <string name="trip_card_departed_at">Vertrokken om %1$s</string>
+    <string name="trip_card_checked_page">Statuspagina %1$s, gecontroleerd %2$s</string>
+    <string name="trip_card_checked">Status gecontroleerd %1$s</string>
+    <string name="trip_card_from_mail">Uit een mail van %1$s, %2$s</string>
+    <string name="trip_card_unconfirmed">Een mail zegt iets anders over deze reis; dit is niet bevestigd</string>
+    <string name="trip_card_kind_flight">Vlucht</string>
+    <string name="trip_card_kind_trip">Reis</string>
+    <string name="trip_card_kind_stay">Verblijf</string>
+    <string name="trip_card_kind_train">Trein</string>
+    <string name="trip_card_kind_parcel">Pakket</string>
+    <string name="trip_card_kind_other">Reservering</string>
+</resources>

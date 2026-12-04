@@ -46,12 +46,12 @@ object DeviceReaders {
         return byId.values.map { ContactRow(it.name, it.phones, it.emails, it.org, it.title, it.birthday) }
     }
 
-    private fun phoneLabel(type: Int, custom: String): String = when (type) {
+    internal fun phoneLabel(type: Int, custom: String): String = when (type) {
         ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE -> "mobile"
         ContactsContract.CommonDataKinds.Phone.TYPE_HOME -> "home"
         ContactsContract.CommonDataKinds.Phone.TYPE_WORK, ContactsContract.CommonDataKinds.Phone.TYPE_WORK_MOBILE -> "work"
         ContactsContract.CommonDataKinds.Phone.TYPE_MAIN -> "main"
-        ContactsContract.CommonDataKinds.Phone.TYPE_CUSTOM -> custom.take(30)
+        ContactsContract.CommonDataKinds.Phone.TYPE_CUSTOM -> custom
         else -> ""
     }
 

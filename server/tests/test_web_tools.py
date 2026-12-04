@@ -1,11 +1,12 @@
 """web_search / web_fetch: looking things up from the server, without the browser (tools/web.py)."""
 
+import re
 import httpx
 import pytest
 
 from assistant.agent.fence import inside, plain, render
 from assistant.netguard import NetGuardError
-from assistant.tools.web import MAX_TEXT, WebTools, _fetcher, parse_ddg, parse_rss, readable
+from assistant.tools.web import WebTools, _fetcher, parse_ddg, parse_rss, readable
 
 
 def resolver(ip="93.184.216.34"):
@@ -107,13 +108,15 @@ async def test_requests_to_one_engine_are_spaced():
 
 
 async def test_fetch_returns_readable_text_and_reads_on_with_start():
-    long = "<html><title>T</title><body><main>" + "<p>" + ("word " * 3000) + "</p></main></body></html>"
+    long = "<html><title>T</title><body><main>" + "<p>" + ("word " * 6000) + "</p></main></body></html>"
     w, _ = tools_with(lambda r: httpx.Response(200, text=long, headers={"content-type": "text/html"}))
     first = await w.web_fetch({"url": "https://example.com/a"})
-    assert plain(first).startswith("URL: https://example.com/a\nTitle: T\n") and f"start={MAX_TEXT}" in first
+    assert plain(first).startswith("URL: https://example.com/a\n") and "Title: T\n\nword" in plain(first)
+    nxt = int(re.search(r"start=(\d+)", first).group(1))                 # the cut note names where the next part starts
+    assert 0 < nxt < len("word " * 6000)
     assert inside(render(first, source="web")).startswith("Title: T\n") and "start=" not in inside(render(first, source="web"))   # the note is ours, outside
-    more = await w.web_fetch({"url": "https://example.com/a", "start": MAX_TEXT})
-    assert "text cut" not in more
+    more = await w.web_fetch({"url": "https://example.com/a", "start": nxt})
+    assert "[Cut:" not in more
 
 
 async def test_fetch_says_when_the_site_refuses_or_needs_javascript():

@@ -89,6 +89,8 @@
     <string name="chat_error_step_limit">Đã dừng vì đạt giới hạn số bước.</string>
     <string name="chat_error_pick_model">Bạn chưa chọn mô hình AI. Chạm vào nút mô hình bên dưới ô nhập, chọn một mô hình rồi gửi lại.</string>
     <string name="chat_error_network">Mất kết nối (lỗi mạng). Có thể màn hình đã tắt hoặc tín hiệu bị gián đoạn trong chốc lát. Vui lòng gửi lại.</string>
+    <string name="chat_error_maybe_sent">Không xác nhận được tin nhắn đã đến máy chủ Kelo chưa. Có thể tin nhắn đã ở đó, nên không gửi lại.</string>
+    <string name="chat_error_stored_no_reply">Kelo đã nhận tin nhắn của bạn, nhưng không thể bắt đầu trả lời. Nhấn Thử lại để bắt đầu.</string>
     <string name="chat_approval_deny">Từ chối</string>
     <string name="chat_approval_allow">Cho phép</string>
     <string name="chat_model_none">Chọn mô hình</string>
@@ -228,6 +230,7 @@
     <string name="key_note_checked">Kelo sẽ thử một lần trước và chỉ lưu nếu thành công. Giá trị được lưu dưới dạng mã hóa và ẩn khỏi trợ lý.</string>
     <string name="key_note_unchecked">Dịch vụ này tính phí cả với yêu cầu thử, nên bạn sẽ biết khóa có đúng không vào lần đầu sử dụng. Giá trị được lưu dưới dạng mã hóa và ẩn khỏi trợ lý.</string>
     <string name="key_file_failed">Không đọc được tệp.</string>
+    <string name="key_file_too_large">Tệp có dung lượng %1$d KB, quá lớn để làm tệp khóa.</string>
     <string name="browser_saved">Đã lưu thông tin đăng nhập vào Kho bảo mật · %1$s</string>
     <string name="browser_saved_default">Đã lưu</string>
     <string name="browser_ask">Gửi thông tin đăng nhập cho Kelo (không bắt buộc)</string>

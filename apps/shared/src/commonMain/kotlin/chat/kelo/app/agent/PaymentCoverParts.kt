@@ -46,7 +46,7 @@ import chat.kelo.app.ui.theme.Kelo
 private fun coverFor(forSchedule: Boolean, name: String): String = when {
     !forSchedule -> string(Res.string.paycover_for_task)
     name.isBlank() -> string(Res.string.paycover_for_a_schedule)
-    else -> string(Res.string.paycover_for_schedule, TokenText.fit(name, 30))
+    else -> string(Res.string.paycover_for_schedule, name)
 }
 
 /**
@@ -96,7 +96,7 @@ fun PaymentCoverSwitchRow(on: Boolean, onToggle: (Boolean) -> Unit) {
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = c.ink)
+            chat.kelo.app.chat.ApprovalValueText(label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = c.ink)
             Text(string(Res.string.paycover_switch_note), style = MaterialTheme.typography.bodySmall, color = c.muted)
         }
         Switch(
@@ -112,16 +112,16 @@ fun PaymentCoverSwitchRow(on: Boolean, onToggle: (Boolean) -> Unit) {
 fun PreapprovalRow(p: Preapproval, onRemove: () -> Unit) {
     val c = Kelo.colors
     var confirm by remember { mutableStateOf(false) }
-    val what = TokenText.fit(PaymentCoverRules.what(p.intent, p.items), 40)
+    val what = PaymentCoverRules.what(p.intent, p.items)
     Row(
         Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(what, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = c.ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            chat.kelo.app.chat.ApprovalValueText(what, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = c.ink)
             Text(string(Res.string.paycover_cap, chat.kelo.app.wallet.moneyText(p.maxTotal, p.currency)), style = MaterialTheme.typography.bodySmall, color = c.ink)
             if (p.expiresAt > 0) Text(string(Res.string.paycover_until, chat.kelo.app.my.dayTime(p.expiresAt * 1000)), style = MaterialTheme.typography.bodySmall, color = c.muted)
-            Text("${coverFor(p.forSchedule, p.ownerName)} · ${string(Res.string.paycover_one_order)}", style = MaterialTheme.typography.labelSmall, color = c.muted)
+            chat.kelo.app.chat.ApprovalValueText("${coverFor(p.forSchedule, p.ownerName)} · ${string(Res.string.paycover_one_order)}", style = MaterialTheme.typography.labelSmall, color = c.muted)
         }
         IconButton(onClick = { confirm = true }) {
             Icon(KeloIcons.Trash, contentDescription = string(Res.string.paycover_remove, what), tint = c.muted)
@@ -143,10 +143,10 @@ fun PayAllowRow(a: PayAllow, onRemove: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(TokenText.fit(name, 40), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            chat.kelo.app.chat.ApprovalValueText(name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = c.ink)
             val shop = a.merchantOrigin.removePrefix("https://").removePrefix("http://").trimEnd('/')
-            Text(listOf(shop, a.paymentLabel).filter { it.isNotBlank() }.joinToString(" · ") { TokenText.fit(it, 30) },
-                style = MaterialTheme.typography.bodySmall, color = c.ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            chat.kelo.app.chat.ApprovalValueText(listOf(shop, a.paymentLabel).filter { it.isNotBlank() }.joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall, color = c.ink)
             Text(string(Res.string.paycover_allow_scope), style = MaterialTheme.typography.labelSmall, color = c.muted)
         }
         IconButton(onClick = { confirm = true }) {
@@ -154,7 +154,7 @@ fun PayAllowRow(a: PayAllow, onRemove: () -> Unit) {
         }
     }
     if (confirm) {
-        ConfirmDialog(string(Res.string.paycover_remove_allow_confirm, TokenText.fit(name, 30)), string(Res.string.agent_rule_revoke_yes), onDismiss = { confirm = false }, onYes = onRemove)
+        ConfirmDialog(string(Res.string.paycover_remove_allow_confirm, name), string(Res.string.agent_rule_revoke_yes), onDismiss = { confirm = false }, onYes = onRemove)
     }
 }
 
@@ -169,14 +169,14 @@ fun PreapprovalFacts(p: PreapprovalAsk) {
         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(c.bubble).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        PreapprovalFact(string(Res.string.preapprove_what), PaymentCoverRules.whatLines(p).map { TokenText.fit(it, 40) })
+        PreapprovalFact(string(Res.string.preapprove_what), PaymentCoverRules.whatLines(p))
         PreapprovalFact(string(Res.string.preapprove_cap), listOf(string(Res.string.preapprove_cap_value, PaymentCoverRules.capText(p))), strong = true)
         if (p.expiresAt > 0) PreapprovalFact(string(Res.string.preapprove_until), listOf(chat.kelo.app.my.dayTime(p.expiresAt * 1000)))
         PreapprovalFact(string(Res.string.preapprove_covers), listOf(string(Res.string.preapprove_covers_value), coverFor(p.forSchedule, "")))
-        if (p.requirements.isNotEmpty()) PreapprovalFact(string(Res.string.preapprove_requirements), p.requirements.map { TokenText.fit(it, 40) })
-        if (p.shipping.isNotBlank()) PreapprovalFact(string(Res.string.preapprove_shipping), listOf(TokenText.fit(p.shipping, 40)))
-        if (p.merchantPolicy.isNotBlank()) PreapprovalFact(string(Res.string.preapprove_shops), listOf(TokenText.fit(p.merchantPolicy, 40)))
-        if (p.delegatedChoices.isNotEmpty()) PreapprovalFact(string(Res.string.preapprove_delegated), p.delegatedChoices.map { TokenText.fit(it, 40) })
+        if (p.requirements.isNotEmpty()) PreapprovalFact(string(Res.string.preapprove_requirements), p.requirements)
+        if (p.shipping.isNotBlank()) PreapprovalFact(string(Res.string.preapprove_shipping), listOf(p.shipping))
+        if (p.merchantPolicy.isNotBlank()) PreapprovalFact(string(Res.string.preapprove_shops), listOf(p.merchantPolicy))
+        if (p.delegatedChoices.isNotEmpty()) PreapprovalFact(string(Res.string.preapprove_delegated), p.delegatedChoices)
     }
 }
 
@@ -184,9 +184,9 @@ fun PreapprovalFacts(p: PreapprovalAsk) {
 private fun PreapprovalFact(label: String, lines: List<String>, strong: Boolean = false) {
     val c = Kelo.colors
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(label, style = MaterialTheme.typography.bodySmall, color = c.muted, modifier = Modifier.widthIn(min = 56.dp, max = 100.dp))
+        chat.kelo.app.chat.ApprovalValueText(label, style = MaterialTheme.typography.bodySmall, color = c.muted, modifier = Modifier.widthIn(min = 56.dp, max = 100.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            lines.forEach { Text(it, style = if (strong) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
+            lines.forEach { chat.kelo.app.chat.ApprovalValueText(it, style = if (strong) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
                 fontWeight = if (strong) FontWeight.SemiBold else null, color = c.ink) }
         }
     }

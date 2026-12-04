@@ -50,12 +50,73 @@ public struct NoApprovalSigner: ApprovalSigner {
 /// The bytes the phone signs, and whether the server checks a signature for an approval.
 public enum ApprovalSignRules {
     public static let messagePrefix = "kelo-approval v1\n"
+    public static let messagePrefixV2 = "kelo-approval v2\n"
+    public static let cardPrefix = "kelo-card v1\n"
+    public static let sigV2 = 2
     public static let signatureRequired = "signature_required"
     public static let badSignature = "bad_signature"
 
     /// UTF-8 of "kelo-approval v1\n" + approval_id + "\n" + ("approve" | "deny") + "\n" + issued_at (server approval_sign.approval_message).
     public static func message(approvalId: String, approve: Bool, issuedAt: Int64) -> Data {
         Data("\(messagePrefix)\(approvalId)\n\(approve ? "approve" : "deny")\n\(issuedAt)".utf8)
+    }
+
+    /// UTF-8 of "kelo-approval v2\n" + approval_id + "\n" + ("approve" | "deny") + "\n" + issued_at + "\n" + card_hash (approval_sign.approval_message_v2).
+    public static func messageV2(approvalId: String, approve: Bool, issuedAt: Int64, cardHash: String) -> Data {
+        Data("\(messagePrefixV2)\(approvalId)\n\(approve ? "approve" : "deny")\n\(issuedAt)\n\(cardHash)".utf8)
+    }
+
+    /// 2 only when the card says `"sig_v": 2` (a payment card of a server that checks the card hash), else 1.
+    public static func sigVersion(_ event: JSON) -> Int { cardText(event["sig_v"]) == "2" ? sigV2 : 1 }
+
+    /// approval_sign.card_text: a string as it is, an integral number below 2^53 as its digits, anything else "".
+    public static func cardText(_ e: JSON?) -> String {
+        switch e {
+        case .some(.string(let s)): return s
+        case .some(.number(let d)):
+            guard d.isFinite, d == d.rounded(.towardZero), abs(d) < 9007199254740992 else { return "" }
+            return String(Int64(d))
+        default: return ""
+        }
+    }
+
+    /// approval_sign.card_bytes: the fields the card draws, each as key, byte length, value (docs/approval-signing.md); from the raw event.
+    public static func cardBytes(_ event: JSON) -> Data {
+        var out = Data(cardPrefix.utf8)
+        func put(_ key: String, _ value: String) {
+            let raw = Data(value.utf8)
+            out.append(Data("\(key)\n\(raw.count)\n".utf8)); out.append(raw); out.append(0x0A)
+        }
+        func text(_ key: String, _ e: JSON?) { put(key, cardText(e)) }
+        func obj(_ e: JSON?) -> JSON { if case .some(.object) = e { return e! }; return .object([:]) }
+        func arr(_ e: JSON?) -> [JSON] { e?.arrayValue ?? [] }
+        for k in ["name", "site", "detail"] { text(k, event[k]) }
+        let lines = arr(event["lines"])
+        put("lines", String(lines.count))
+        for (i, l) in lines.enumerated() { text("lines.\(i).label", obj(l)["label"]); text("lines.\(i).value", obj(l)["value"]) }
+        let p = obj(event["payment"])
+        for k in ["site", "summary", "amount_text", "currency", "coupon"] { text("payment.\(k)", p[k]) }
+        let items = arr(p["items"])
+        put("payment.items", String(items.count))
+        for (i, item) in items.enumerated() {
+            let it = obj(item)
+            text("payment.items.\(i).name", it["name"])
+            let options = arr(it["options"])
+            put("payment.items.\(i).options", String(options.count))
+            for (j, o) in options.enumerated() { text("payment.items.\(i).options.\(j)", o) }
+            text("payment.items.\(i).quantity", it["quantity"])
+            text("payment.items.\(i).price_text", it["price_text"])
+        }
+        let s = obj(p["shipping"])
+        for k in ["label", "name", "phone", "formatted"] { text("payment.shipping.\(k)", s[k]) }
+        text("payment.order.what", obj(p["order"])["what"])
+        let c = obj(event["card"])
+        for k in ["label", "brand", "last4"] { text("card.\(k)", c[k]) }
+        return out
+    }
+
+    public static func cardHash(_ event: JSON) -> String {
+        SHA256.hash(data: cardBytes(event)).map { String(format: "%02x", $0) }.joined()
     }
 
     /// The server's approval_sign.is_payment on the approval_request event: `bool(event.get("payment"))`, or the purchase card (name
@@ -88,7 +149,7 @@ public enum ApprovalSignRules {
 /// What the Allow of a payment came to on this phone.
 public enum ApprovalSignOutcome: Equatable, Sendable {
     /// `sig` is nil when this phone cannot sign (the server then decides, as before)
-    case ready(String?)
+    case ready(String?, sigV: Int)
     /// The owner backed out: the card stays open, nothing is sent
     case cancelled
     /// The card stays open and says why
@@ -100,11 +161,14 @@ public enum ApprovalSignOutcome: Equatable, Sendable {
 public enum ApprovalSigning {
     /// The owner's check and the signature of an Allow of a payment. `title` / `subtitle` are the system prompt's words.
     public static func signPaymentAllow(_ signer: ApprovalSigner, approvalId: String, issuedAt: Int64,
-                                        title: String, subtitle: String) async -> ApprovalSignOutcome {
-        guard signer.available else { return .ready(nil) }
-        let done = await signer.sign(ApprovalSignRules.message(approvalId: approvalId, approve: true, issuedAt: issuedAt), title: title, subtitle: subtitle)
+                                        sigV: Int = 1, cardHash: String = "", title: String, subtitle: String) async -> ApprovalSignOutcome {
+        guard signer.available else { return .ready(nil, sigV: 1) }
+        let v2 = sigV == ApprovalSignRules.sigV2 && !cardHash.isEmpty   // the card offers v2 and its hash was made from the raw card
+        let message = v2 ? ApprovalSignRules.messageV2(approvalId: approvalId, approve: true, issuedAt: issuedAt, cardHash: cardHash)
+                         : ApprovalSignRules.message(approvalId: approvalId, approve: true, issuedAt: issuedAt)
+        let done = await signer.sign(message, title: title, subtitle: subtitle)
         switch done {
-        case .ok(let sig): return .ready(sig)
+        case .ok(let sig): return .ready(sig, sigV: v2 ? ApprovalSignRules.sigV2 : 1)
         case .cancelled: return .cancelled
         case .noLock: return .failed(.noLock)
         case .keyLost: return .failed(.keyLost)
@@ -122,17 +186,47 @@ public enum ApprovalSigning {
     }
 }
 
-/// Registers this phone's approval key with the server once per key (POST /api/devices/approval-key).
+/// What registering this phone's approval key with one server came to.
+public enum ApprovalKeyState: Equatable, Sendable {
+    /// Not tried yet, or only passing failures so far (no network, a server error): nothing is said.
+    case unknown
+    case registered
+    /// 404: a server that does not know approval keys takes payment approvals without a signature: nothing is said.
+    case serverTooOld
+    /// 403 signature_required / bad_signature: the server keeps another key for this phone (its keys were lost): remove it and pair again.
+    case pairAgain
+    /// The server refused the key some other way (not a P-256 key, the master token): payments may not be approvable from this phone.
+    case refused
+}
+
+/// Registers this phone's approval key with the server once per key (POST /api/devices/approval-key) and says what came of it.
 public enum ApprovalKeyRegistrar {
-    public static func refresh(_ signer: ApprovalSigner, api: KeloApi) async {
-        guard signer.available, let pub = signer.publicKey(), !signer.registered(serverUrl: api.baseUrl, publicKey: pub) else { return }
+    /// The state a failed registration means; nil = a passing failure or one another screen handles (401, 426): no change, tried again.
+    /// The server answers 200 to the key it already holds (no signature needed), so a 403 signature_required / bad_signature always means ANOTHER key.
+    public static func classify(_ e: ApiError) -> ApprovalKeyState? {
+        if e.isTransient || e.isUnauthorized || e.status == 426 || e.code == "app_too_old" { return nil }
+        if e.status == 404 { return .serverTooOld }
+        if e.status == 403 && (e.code == ApprovalSignRules.signatureRequired || e.code == ApprovalSignRules.badSignature) { return .pairAgain }
+        return .refused
+    }
+
+    /// An answer that asking again will not change (until the session or the key changes): the loop does not ask again every minute.
+    public static func isDefinite(_ state: ApprovalKeyState) -> Bool { state == .pairAgain || state == .refused || state == .serverTooOld }
+
+    /// The state reached, or nil when it did not change (no signer, no key, or a passing failure).
+    @discardableResult
+    public static func refresh(_ signer: ApprovalSigner, api: KeloApi) async -> ApprovalKeyState? {
+        guard signer.available, let pub = signer.publicKey() else { return nil }
+        if signer.registered(serverUrl: api.baseUrl, publicKey: pub) { return .registered }
         do {
             let body: JSON = .object(["alg": .string(approvalAlg), "public_key": .string(pub)])
             _ = try await api.request("POST", "/api/devices/approval-key", body: body)
             signer.markRegistered(serverUrl: api.baseUrl, publicKey: pub)
+            return .registered
+        } catch let e as ApiError {
+            return classify(e)   // 404 an older server; 403 another key (a wiped keystore): pair again; the rest is tried again
         } catch {
-            // 404: an older server, asked again on the next start. 403 signature_required: the server keeps another key for this
-            // phone (its keys were lost); the phone must be removed and paired again. Nothing else to do here.
+            return nil
         }
     }
 }

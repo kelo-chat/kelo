@@ -59,6 +59,7 @@ struct ChatPage: View {
     @Environment(\.accessibilityReduceMotion) private var reduce
     @Environment(\.openURL) private var openURL
     @State private var sheet: ChatSheet?
+    @State private var showEarlierSteps = false   // the folded earlier payment steps were opened by a tap
     @State private var atBottom = true
     /// The floating composer's height (with its scrim): when it grows or shrinks, a list that holds on to the newest row follows.
     @State private var composerHeight: CGFloat = 0
@@ -197,10 +198,13 @@ struct ChatPage: View {
         }
         .environment(\.readAloud, reader)
         .onChange(of: scenePhase) { _, p in
+            model.setVisible(p == .active)
             if p != .active { model.saveDraftNow(); composerFocused = false }
-            // back in the app: the open follow-ups, a waiting question and a fill-in card still open (Android ON_RESUME)
-            if p == .active { model.loadFollowups(); model.refreshSecrets(); model.refreshAsks(force: true); takeShared() }
+            // back in the app: the open follow-ups, a waiting question and a fill-in card still open (Android ON_RESUME), and the
+            // user-is-back entry (the line is picked up, news fetched at once, nothing resent)
+            if p == .active { model.loadFollowups(); model.refreshSecrets(); model.refreshAsks(force: true); takeShared(); model.resumed() }
         }
+        .onAppear { model.setVisible(scenePhase == .active) }
         .task(id: app.router.chatFollowTurn) {
             guard let turnId = app.router.chatFollowTurn else { return }
             app.router.chatFollowTurn = nil
@@ -210,6 +214,7 @@ struct ChatPage: View {
         // another phone may have talked to the same agent: keep in step while idle and in view
         .task(id: scenePhase == .active && app.router.shows(.chat)) {
             guard scenePhase == .active, app.router.shows(.chat) else { return }
+            model.resumed()   // the chat is in view (a notification may have opened it): the line is picked up, news fetched at once
             while !Task.isCancelled {
                 await model.checkForNews()
                 try? await Task.sleep(nanoseconds: 4_000_000_000)
@@ -373,12 +378,16 @@ struct ChatPage: View {
                             }
                         }
                         LazyVStack(alignment: .leading, spacing: 8) {
-                            if let p = model.phase { StatusLine(phase: p) }
+                            if let p = model.phase { StatusLine(phase: p, reconnecting: model.reconnecting) }
                             // payment steps that need the owner, and PINs waiting for this phone: time-critical, near the very bottom
-                            ForEach(PaymentStepRules.visible(model.paymentSteps)) { step in
+                            if PaymentStepRules.hiddenEnded(model.paymentSteps) > 0 && !showEarlierSteps {
+                                // tapping it opens every earlier ended step (they would otherwise be unreachable)
+                                LinkButton(L(R.string.pay_steps_earlier, PaymentStepRules.hiddenEnded(model.paymentSteps))) { showEarlierSteps = true }
+                            }
+                            ForEach(PaymentStepRules.visible(model.paymentSteps, showEnded: showEarlierSteps)) { step in
                                 PaymentStepCard(step: step, model: model).id("step:" + step.stepId)
                             }
-                            ForEach(model.pinNeeds.suffix(2)) { row in
+                            ForEach(model.pinNeeds) { row in
                                 PinNeedCard(row: row) { Haptics.tick(); model.releasePin(row.need.slotId) }.id("pin:" + row.need.slotId)
                             }
                             // questions from work the chat is not following (a background job, a scheduled run), live at the bottom
@@ -562,6 +571,9 @@ struct ChatPage: View {
                     if let card = m.comparison {
                         ComparisonCardView(card: card) { text in Haptics.tick(); model.send(text) }
                     }
+                    if let trip = m.trip {
+                        TripCardView(card: trip)
+                    }
                     if let r = m.replies, !model.busy, QuickReplyRules.isOpen(model.items, key: m.key) {
                         QuickReplies(set: r) { text, answers in Haptics.tick(); model.send(text, answers: answers) }
                     }
@@ -736,6 +748,8 @@ private struct JumpPill: View {
 /// The line under the messages while a reply is in progress: three dots, what is going on, and the seconds.
 struct StatusLine: View {
     let phase: Phase
+    /// The line is down while the app is on screen: the reconnect words replace the phase words (ReconnectRules)
+    var reconnecting = false
     @Environment(\.kelo) private var c
 
     var body: some View {
@@ -743,7 +757,8 @@ struct StatusLine: View {
             let seconds = max(0, Int(tl.date.timeIntervalSince1970 - phase.since))
             HStack(spacing: 8) {
                 Dots()
-                Text(ChatWords.phase(phase, now: tl.date.timeIntervalSince1970)).font(KeloFont.small).foregroundStyle(c.muted).lineLimit(2)
+                Text(reconnecting ? L(R.string.chat_notice_reconnecting) : ChatWords.phase(phase, now: tl.date.timeIntervalSince1970))
+                    .font(KeloFont.small).foregroundStyle(c.muted).lineLimit(2)
                 Text(L(R.string.chat_seconds, seconds)).font(KeloFont.small).foregroundStyle(c.muted).fixedSize()
             }
             .padding(.horizontal, 4).padding(.vertical, 4)

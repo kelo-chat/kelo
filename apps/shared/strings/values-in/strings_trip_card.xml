@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The trip card under a message (server trip_card.py; TripCardView, TripCardRules): one word, line or plural per key. -->
+<resources>
+    <plurals name="trip_card_next_day">
+        <item quantity="other">+%1$d hari</item>
+    </plurals>
+    <string name="trip_card_duration">%1$d j %2$d mnt</string>
+    <string name="trip_card_reference">Pemesanan %1$s</string>
+    <string name="trip_card_zone_unknown">zona waktu tidak diketahui</string>
+    <string name="trip_card_status_scheduled">Terjadwal</string>
+    <string name="trip_card_status_delayed">Tertunda</string>
+    <string name="trip_card_status_departed">Berangkat</string>
+    <string name="trip_card_status_landed">Mendarat</string>
+    <string name="trip_card_status_cancelled">Dibatalkan</string>
+    <string name="trip_card_status_diverted">Dialihkan</string>
+    <string name="trip_card_gate">Gerbang %1$s</string>
+    <string name="trip_card_terminal">Terminal %1$s</string>
+    <string name="trip_card_expected">Diperkirakan %1$s</string>
+    <string name="trip_card_departed_at">Berangkat pukul %1$s</string>
+    <string name="trip_card_checked_page">Halaman status %1$s, dicek %2$s</string>
+    <string name="trip_card_checked">Status dicek %1$s</string>
+    <string name="trip_card_from_mail">Dari surel %1$s, %2$s</string>
+    <string name="trip_card_unconfirmed">Sebuah surel menyebut hal lain tentang perjalanan ini; belum dikonfirmasi</string>
+    <string name="trip_card_kind_flight">Penerbangan</string>
+    <string name="trip_card_kind_trip">Perjalanan</string>
+    <string name="trip_card_kind_stay">Penginapan</string>
+    <string name="trip_card_kind_train">Kereta</string>
+    <string name="trip_card_kind_parcel">Paket</string>
+    <string name="trip_card_kind_other">Pemesanan</string>
+</resources>

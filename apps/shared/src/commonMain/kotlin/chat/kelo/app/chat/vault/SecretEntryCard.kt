@@ -460,7 +460,7 @@ internal fun SecretField(
         Text(label, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = c.ink)
         // no placeholder: the label is right above, and the same words inside the empty field showed them twice ("키 또는 토큰")
         KeloTextField(
-            value, onChange, "", modifier = fieldModifier.semantics { contentDescription = label }, maxLength = 4096, password = masked && !shown,
+            value, onChange, "", modifier = fieldModifier.semantics { contentDescription = label }, password = masked && !shown,
             keyboardOptions = KeyboardOptions(
                 autoCorrectEnabled = false,
                 keyboardType = if (shown && masked) KeyboardType.Ascii else keyboard,

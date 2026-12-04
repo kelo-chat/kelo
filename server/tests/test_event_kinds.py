@@ -1,5 +1,5 @@
-"""The model's reading of what structure leaves (event_kinds.py): single-day trips and stays named only by words, and the booking
-reference of a mail as a field of the structured answer. A scripted `ask` stands for the main model."""
+"""The model's judgement of calendar events (event_kinds.py): a kind and whether the event needs care, for every event in the window, and
+the booking reference of a mail as a field of the structured answer. A scripted `ask` stands for the main model."""
 
 from zoneinfo import ZoneInfo
 
@@ -27,9 +27,9 @@ async def test_one_batched_request_gives_kinds_and_is_cached_per_event_and_updat
     calls = []
     trip = ev("Tokyo trip", ts(2026, 11, 12, 9), ts(2026, 11, 12, 20))
     dentist = ev("Dentist", ts(2026, 11, 12, 10), ts(2026, 11, 12, 11))
-    k = EventKinds(asker({"kinds": {"0": "trip", "1": "appointment"}}, calls))
+    k = EventKinds(asker({"events": {"0": {"kind": "trip", "care": True}, "1": {"kind": "appointment", "care": False}}}, calls))
     got = await k.classify([trip, dentist], SEOUL)
-    assert got == {big_events.event_key(trip): "trip", big_events.event_key(dentist): "appointment"} and len(calls) == 1
+    assert got == {big_events.event_key(trip): "trip", big_events.event_key(dentist): ""} and len(calls) == 1   # "" = judged, needs nothing
     await k.classify([trip, dentist], SEOUL)
     assert len(calls) == 1                                                       # cached
     edited = {**trip, "updated": "2026-11-09T10:00:00Z"}
@@ -39,27 +39,30 @@ async def test_one_batched_request_gives_kinds_and_is_cached_per_event_and_updat
 
 async def test_a_failure_or_a_wrong_shape_is_an_empty_answer_structure_only():
     e = ev("Tokyo trip", ts(2026, 11, 12, 9), ts(2026, 11, 12, 20))
-    for bad in (None, {"kinds": {"0": "vacation"}}, {"kinds": "x"}, RuntimeError("down")):
+    for bad in (None, {"events": {"0": {"kind": "vacation", "care": True}}}, {"events": {"0": {"kind": "trip"}}}, {"events": "x"},
+                {"kinds": {"0": "trip"}}, RuntimeError("down")):
         assert await EventKinds(asker(bad)).classify([e], SEOUL) == {}
     assert big_events.kind(e, SEOUL) is None and big_events.kind(e, SEOUL, {}) is None
 
 
-def test_the_model_kind_adds_single_day_stays_and_trips_after_structure():
+def test_the_judge_decides_and_a_span_is_only_a_fact():
     e = ev("Tokyo trip", ts(2026, 11, 12, 9), ts(2026, 11, 12, 20))
     key = big_events.event_key(e)
     assert big_events.kind(e, SEOUL, {key: "trip"}) == "trip" and big_events.kind(e, SEOUL, {key: "stay"}) == "stay"
-    assert big_events.kind(e, SEOUL, {key: "appointment"}) is None and big_events.kind(e, SEOUL, {key: "other"}) is None
+    assert big_events.kind(e, SEOUL, {key: "appointment"}) == "appointment" and big_events.kind(e, SEOUL, {key: "other"}) == "other"
+    assert big_events.kind(e, SEOUL, {key: ""}) is None and big_events.kind(e, SEOUL, {}) is None   # needs nothing, or not judged
     multi = ev("Camp", ts(2026, 11, 13, 18), ts(2026, 11, 15, 12))
-    assert big_events.kind(multi, SEOUL, {big_events.event_key(multi): "other"}) == "days"      # structure wins
-    assert big_events.unclassified([e, multi], ts(2026, 11, 9, 9), SEOUL) == [e]
+    assert big_events.kind(multi, SEOUL, {big_events.event_key(multi): ""}) is None               # a span decides nothing: the judge said no
+    assert big_events.kind(multi, SEOUL) is None
+    assert big_events.to_judge([e, multi], ts(2026, 11, 9, 9), SEOUL) == [e, multi]                 # both are shown to the judge
 
 
 async def test_follow_through_picks_up_a_single_day_trip_the_model_named():
     now = ts(2026, 11, 9, 9)
-    e = ev("Trip to Jeju", ts(2026, 11, 12, 9), ts(2026, 11, 12, 20))
+    e = {**ev("Trip to Jeju", ts(2026, 11, 12, 9), ts(2026, 11, 12, 20)), "own": True}   # the owner's own event keeps its title
     plain = await ItemFinder(calendar=lambda: [e], tz=UTC).find(now)
-    assert plain == []                                                           # no model: structure only
-    finder = ItemFinder(calendar=lambda: [e], tz=UTC, kinds=EventKinds(asker({"kinds": {"0": "trip"}})))
+    assert plain == []                                                           # no model: nothing is followed
+    finder = ItemFinder(calendar=lambda: [e], tz=UTC, kinds=EventKinds(asker({"events": {"0": {"kind": "trip", "care": True}}})))
     items = await finder.find(now)
     assert [(i.kind, i.title) for i in items] == [("trip", "Trip to Jeju")]
 
@@ -68,7 +71,7 @@ async def test_proactive_tells_a_single_day_trip_at_its_lead_time_when_the_model
     judge = Judge(lambda items: [{"n": n, "urgency": "보통", "reason": "x", "message": f"m{n}"} for n, _ in items])
     trip = ev("Tokyo trip", ts(2026, 11, 16, 9), ts(2026, 11, 16, 20))
     store, home, clock, p, sent = setup(tmp_path, judge, t=ts(2026, 11, 9, 9), calendar=calendar([trip]))
-    p.kinds = EventKinds(asker({"kinds": {"0": "trip"}}))
+    p.kinds = EventKinds(asker({"events": {"0": {"kind": "trip", "care": True}}}))
     assert (await p.run())["sent"] == 1
     assert "coming up: a trip, in 7 days" in judge.requests[-1].messages[-1]["content"]
 

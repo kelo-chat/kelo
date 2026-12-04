@@ -195,14 +195,16 @@ public struct StoredMessage: Codable, Equatable, Hashable, Sendable {
     public var createdAt: Double
     public var images: [ChatImage]
     public var via: String
+    public var clientMessageId: String?
 
-    public init(id: Int64, role: String = "", content: String = "", createdAt: Double = 0, images: [ChatImage] = [], via: String = "") {
+    public init(id: Int64, role: String = "", content: String = "", createdAt: Double = 0, images: [ChatImage] = [], via: String = "", clientMessageId: String? = nil) {
         self.id = id
         self.role = role
         self.content = content
         self.createdAt = createdAt
         self.images = images
         self.via = via
+        self.clientMessageId = clientMessageId
     }
 
     public init(from decoder: Decoder) throws {
@@ -213,6 +215,7 @@ public struct StoredMessage: Codable, Equatable, Hashable, Sendable {
         createdAt = j.double("created_at", 0)
         images = j.list("images", of: ChatImage.self)
         via = j.str("via", "")
+        clientMessageId = j.optStr("client_message_id")
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -223,6 +226,7 @@ public struct StoredMessage: Codable, Equatable, Hashable, Sendable {
         try c.encode(createdAt, forKey: AnyKey("created_at"))
         try c.encode(images, forKey: AnyKey("images"))
         if !via.isEmpty { try c.encode(via, forKey: AnyKey("via")) }
+        try c.encodeIfPresent(clientMessageId, forKey: AnyKey("client_message_id"))
     }
 }
 
@@ -3471,8 +3475,10 @@ public struct ServerNotification: Codable, Equatable, Hashable, Sendable {
     public var seen: Bool
     public var provider: String
     public var urgent: Bool
+    /// The source of the task the card is about ("chat" for a chat reply; "" from an older server): a chat reply's card opens the chat
+    public var taskSource: String
 
-    public init(id: Int64, type: String = "", title: String = "", body: String = "", taskId: Int64? = nil, approvalId: String? = nil, scheduleId: Int64? = nil, paymentId: Int64? = nil, followupId: Int64? = nil, messageId: Int64? = nil, createdAt: Double = 0, seen: Bool = false, provider: String = "", urgent: Bool = false) {
+    public init(id: Int64, type: String = "", title: String = "", body: String = "", taskId: Int64? = nil, approvalId: String? = nil, scheduleId: Int64? = nil, paymentId: Int64? = nil, followupId: Int64? = nil, messageId: Int64? = nil, createdAt: Double = 0, seen: Bool = false, provider: String = "", urgent: Bool = false, taskSource: String = "") {
         self.id = id
         self.type = type
         self.title = title
@@ -3487,6 +3493,7 @@ public struct ServerNotification: Codable, Equatable, Hashable, Sendable {
         self.seen = seen
         self.provider = provider
         self.urgent = urgent
+        self.taskSource = taskSource
     }
 
     public init(from decoder: Decoder) throws {
@@ -3505,6 +3512,7 @@ public struct ServerNotification: Codable, Equatable, Hashable, Sendable {
         seen = j.bool("seen", false)
         provider = j.str("provider", "")
         urgent = j.bool("urgent", false)
+        taskSource = j.str("task_source", "")
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -3523,10 +3531,11 @@ public struct ServerNotification: Codable, Equatable, Hashable, Sendable {
         try c.encode(seen, forKey: AnyKey("seen"))
         try c.encode(provider, forKey: AnyKey("provider"))
         try c.encode(urgent, forKey: AnyKey("urgent"))
+        try c.encode(taskSource, forKey: AnyKey("task_source"))
     }
 }
 
-/// GET /api/notifications?after=<id>&limit=50.
+/// GET /api/notifications?after=<id>&limit=50[&order=asc] (newest first; order=asc oldest first).
 public struct NotificationPage: Codable, Equatable, Hashable, Sendable {
     public var items: [ServerNotification]
     public var unseen: Int
@@ -5785,18 +5794,16 @@ public struct FollowCheck: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// One preparation Kelo runs ahead of time. state: later | running | done | failed. kind: check_in | other (the plan's own mark; empty from an older server).
+/// One preparation shown for a followed item. state: later | running | done | failed.
 public struct FollowPrep: Codable, Equatable, Hashable, Sendable {
     public var what: String
     public var when: String
     public var state: String
-    public var kind: String
 
-    public init(what: String = "", when: String = "", state: String = "later", kind: String = "") {
+    public init(what: String = "", when: String = "", state: String = "later") {
         self.what = what
         self.when = when
         self.state = state
-        self.kind = kind
     }
 
     public init(from decoder: Decoder) throws {
@@ -5804,7 +5811,6 @@ public struct FollowPrep: Codable, Equatable, Hashable, Sendable {
         what = j.str("what", "")
         when = j.str("when", "")
         state = j.str("state", "later")
-        kind = j.str("kind", "")
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -5812,7 +5818,6 @@ public struct FollowPrep: Codable, Equatable, Hashable, Sendable {
         try c.encode(what, forKey: AnyKey("what"))
         try c.encode(when, forKey: AnyKey("when"))
         try c.encode(state, forKey: AnyKey("state"))
-        try c.encode(kind, forKey: AnyKey("kind"))
     }
 }
 

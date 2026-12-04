@@ -28,6 +28,12 @@ HOST = "graph.microsoft.com"
 ONE, TWO = "one@outlook.test", "two@outlook.test"
 
 
+async def vd(tool, args):
+    """A tool's validate may be async (email_send checks the files' size against the mailbox first)."""
+    got = tool.validate(args)
+    return await got if hasattr(got, "__await__") else got
+
+
 @pytest.fixture(autouse=True)
 def quick_polling(monkeypatch):
     import assistant.oauth_connect as oauth
@@ -380,8 +386,9 @@ async def test_a_reply_without_its_account_is_stopped_before_any_card(tmp_path):
     send = mail_tool(boxes, "email_send")
     assert send.validate is not None
     base = {"to": ["x@example.com"], "subject": "s", "body": "b", "reply_to_uid": "1"}
-    assert send.validate(dict(base)) and "reply_to_uid" in send.validate(dict(base))
-    assert send.validate({**base, "account": "outlook"}) is None
+    refusal = await vd(send, dict(base))
+    assert refusal and "reply_to_uid" in refusal
+    assert await vd(send, {**base, "account": "outlook"}) is None
 
 
 async def test_a_named_account_is_made_canonical_before_the_card(tmp_path):
@@ -520,7 +527,7 @@ async def test_a_send_naming_no_account_with_two_connected_asks_which_before_any
     boxes = boxes_for(st, g)
     send = mail_tool(boxes, "email_send")
     args = {"to": ["x@example.com"], "subject": "s", "body": "b"}
-    refusal = send.validate(args)
+    refusal = await vd(send, args)
     assert refusal and ONE in refusal and TWO in refusal and "ask the user" in refusal
     assert args.get("account", "") == ""
     # through the agent loop: the model's send is refused before any approval card, and Graph sees no send
@@ -536,7 +543,7 @@ async def test_with_one_mailbox_the_send_names_it_and_the_card_shows_it(tmp_path
     boxes = boxes_for(st, FakeOutlook())
     send = mail_tool(boxes, "email_send")
     args = {"to": ["x@example.com"], "subject": "s", "body": "b"}
-    assert send.validate(args) is None and args["account"] == "outlook"
+    assert await vd(send, args) is None and args["account"] == "outlook"
     assert send.approval_extra("ap-1", args)["lines"][0] == {"label": "From", "value": ONE}
     assert (await send.describe(args)).startswith(f"From: {ONE} · ")
     tok = i18n.use("ko")
@@ -558,10 +565,10 @@ async def test_a_reply_uid_from_another_account_is_refused_before_any_card(tmp_p
     assert n1 != n2                                           # numbers are never shared between Outlook accounts
     send = mail_tool(boxes, "email_send")
     base = {"to": ["x@example.com"], "subject": "s", "body": "b", "account": "outlook-2"}
-    refused = send.validate({**base, "reply_to_uid": n1})
+    refused = await vd(send, {**base, "reply_to_uid": n1})
     assert refused and "outlook-2" in refused
     g.sent.clear()
-    assert send.validate({**base, "reply_to_uid": n2}) is None
+    assert await vd(send, {**base, "reply_to_uid": n2}) is None
 
 
 def test_outlook_message_numbers_are_never_shared_between_accounts(tmp_path):
@@ -802,7 +809,7 @@ async def test_a_send_whose_account_was_swapped_while_the_card_waited_is_refused
     boxes = boxes_for(st, g)
     send = mail_tool(boxes, "email_send")
     args = {"account": "outlook-2", "to": ["x@example.com"], "subject": "s", "body": "b"}
-    assert send.validate(args) is None
+    assert await vd(send, args) is None
     assert send.approval_extra("ap-1", args)["lines"][0] == {"label": "From", "value": TWO}
     # while the card waits: account 2 is disconnected and another address is connected, which gets the freed name
     st.delete_credential("microsoft-api-2")
@@ -821,7 +828,7 @@ async def test_a_forged_pin_from_the_model_is_replaced(tmp_path):
     send = mail_tool(boxes_for(st, FakeOutlook()), "email_send")
     args = {"account": "outlook-2", "to": ["x@example.com"], "subject": "s", "body": "b",
             "sender_pin": "graph\x1fmicrosoft-api\x1f\x1fa@x.test"}
-    assert send.validate(args) is None
+    assert await vd(send, args) is None
     # the pin is kept on the server for this call, not in the arguments: the card names the account the name means
     assert "sender_pin" not in args and not isinstance(args.get("sender_pin"), SenderPin)
     assert send.approval_extra("ap-1", args)["lines"][0] == {"label": "From", "value": TWO}
@@ -834,12 +841,12 @@ async def test_an_edit_in_the_card_keeps_the_first_pin(tmp_path):
     g = FakeOutlook()
     send = mail_tool(boxes_for(st, g), "email_send")
     args = {"account": "outlook-2", "to": ["x@example.com"], "subject": "s", "body": "b"}
-    assert send.validate(args) is None
+    assert await vd(send, args) is None
     st.delete_credential("microsoft-api-2")
     MicrosoftAccounts(st).forget_state("microsoft-api-2")
     fake = FakeMicrosoft()
     await sign_in(DeviceFlows(st, post_form=fake.post, get_json=fake.get), fake, "c@x.test", "token-3")
-    assert send.validate(args) is None                 # the edit path: judged again, the first pin stays
+    assert await vd(send, args) is None                 # the edit path: judged again, the first pin stays
     out = await refused_text(send, args)
     assert "no longer" in out and g.sent == []
 
@@ -850,7 +857,7 @@ async def test_a_legacy_account_that_got_its_id_during_the_wait_still_sends(tmp_
     g = FakeOutlook()
     send = mail_tool(boxes_for(st, g), "email_send")
     args = {"account": "outlook-2", "to": ["x@example.com"], "subject": "s", "body": "b"}
-    assert send.validate(args) is None
+    assert await vd(send, args) is None
     MicrosoftAccounts(st).set_identity("microsoft-api-2", {"id": "u-2", "userPrincipalName": TWO})
     out = await send.handler(args)
     assert out.startswith("sent to") and len(g.sent) == 1
@@ -880,7 +887,7 @@ async def test_a_gmail_box_named_by_its_provider_gets_the_from_line(tmp_path):
     imap_box(st, "mail-gmail", "g@x.test", "Gmail · g@x.test")
     send = mail_tool(Mailboxes(Mail(st)), "email_send")
     args = {"account": "gmail", "to": ["x@example.com"], "subject": "s", "body": "b"}
-    assert send.validate(args) is None and args["account"] == "mail-gmail"
+    assert await vd(send, args) is None and args["account"] == "mail-gmail"
     assert send.approval_extra("ap-1", args)["lines"][0] == {"label": "From", "value": "g@x.test"}
     assert (await send.describe(args)).startswith("From: g@x.test · ")
 
@@ -890,7 +897,7 @@ async def test_an_imap_box_named_by_its_address_in_capitals_gets_the_from_line(t
     imap_box(st, "mail-naver", "n@x.test", "Naver · n@x.test")
     send = mail_tool(Mailboxes(Mail(st)), "email_send")
     args = {"account": "N@X.TEST", "to": ["x@example.com"], "subject": "s", "body": "b"}
-    assert send.validate(args) is None and args["account"] == "mail-naver"
+    assert await vd(send, args) is None and args["account"] == "mail-naver"
     assert send.approval_extra("ap-1", args)["lines"][0] == {"label": "From", "value": "n@x.test"}
     assert (await send.describe(args)).startswith("From: n@x.test · ")
 
@@ -899,7 +906,7 @@ async def test_an_unknown_mailbox_name_is_refused_before_any_card(tmp_path):
     st = Store(tmp_path / "s.db")
     imap_box(st, "mail-gmail", "g@x.test", "Gmail · g@x.test")
     send = mail_tool(Mailboxes(Mail(st)), "email_send")
-    refused = send.validate({"account": "yahoo", "to": ["x@example.com"], "subject": "s", "body": "b"})
+    refused = await vd(send, {"account": "yahoo", "to": ["x@example.com"], "subject": "s", "body": "b"})
     assert refused and "yahoo" in refused and "mail-gmail (g@x.test)" in refused
 
 
@@ -1043,7 +1050,7 @@ async def test_the_hourly_pass_reads_a_new_account_at_once(tmp_path):
     later = (datetime.now(timezone.utc) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     g.rows["token-2"] = [{**mail_rows("B", 1)[0], "id": "B-new", "receivedDateTime": later}]
     cands, _note = await p.gather_mail(clock())         # the hourly pass again: the new mail of account 2 is a candidate
-    assert [c.extra.get("account") for c in cands] == ["outlook-2"] and cands[0].title == "B mail 1"
+    assert [c.extra.get("account") for c in cands] == ["outlook-2"] and cands[0].outside_title == "B mail 1"
 
 
 # ----------------------------------------------------------------------- review 2 (coordinator 2026-11-25 20:20), points 1-4
@@ -1133,7 +1140,7 @@ async def test_the_same_microsoft_id_reconnected_with_new_tokens_still_sends(tmp
     g = FakeOutlook()
     send = mail_tool(boxes_for(st, g), "email_send")
     args = {"account": "outlook-2", "to": ["x@example.com"], "subject": "s", "body": "b"}
-    assert send.validate(args) is None
+    assert await vd(send, args) is None
     fake = FakeMicrosoft()
     fake.profiles["token-5"] = {"id": "u-2", "userPrincipalName": TWO}
     g.rows["token-5"] = g.rows["token-2"]
@@ -1149,14 +1156,14 @@ async def test_an_imap_pin_is_refused_when_its_box_is_replaced_or_disconnected(t
     imap_box(st, "mail-gmail", "g@x.test", "Gmail · g@x.test")
     send = mail_tool(Mailboxes(Mail(st)), "email_send")
     args = {"account": "gmail", "to": ["x@example.com"], "subject": "s", "body": "b"}
-    assert send.validate(args) is None
+    assert await vd(send, args) is None
     st.delete_credential("mail-gmail")
     imap_box(st, "mail-gmail", "other@x.test", "Gmail · other@x.test")
-    assert send.validate(args) is None                 # judged again on the edit path: the first pin stays
+    assert await vd(send, args) is None                 # judged again on the edit path: the first pin stays
     out = await refused_text(send, args)
     assert "no longer" in out and "g@x.test" in out and "nothing was sent" in out
     st.delete_credential("mail-gmail")
-    assert send.validate(dict(args)) is not None         # disconnected: refused before any card
+    assert await vd(send, dict(args)) is not None         # disconnected: refused before any card
 
 
 # P2: the card shows the address that really sends: the login in the secret (read on the server), never the editable label.
@@ -1167,7 +1174,7 @@ async def test_the_imap_card_shows_the_login_that_sends_not_the_label(tmp_path):
     assert Mail(st).accounts()[0]["address"] == "g@x.test"
     send = mail_tool(Mailboxes(Mail(st)), "email_send")
     args = {"account": "gmail", "to": ["x@example.com"], "subject": "s", "body": "b"}
-    assert send.validate(args) is None
+    assert await vd(send, args) is None
     lines = send.approval_extra("ap-1", args)["lines"]
     assert lines[0] == {"label": "From", "value": "g@x.test"} and "app-password" not in json.dumps(lines)
     st.set_credential_label("mail-gmail", "Gmail")          # a label without " · " is never the address either
@@ -1178,15 +1185,15 @@ async def test_the_imap_card_shows_the_login_that_sends_not_the_label(tmp_path):
 # P3: a calendar that could not be read, or is left out, is named with its address too (two Outlook calendars are both "Outlook Calendar").
 
 async def test_a_failed_or_left_out_outlook_calendar_is_named_with_its_address(tmp_path, monkeypatch):
-    from assistant.briefing_sources import Sources
+    from assistant.briefing_sources import Chosen, Sources
     from assistant.calendars import CalAccount
     st = two_accounts(tmp_path)
     src = Sources(st, None, None)
     one = CalAccount(id="outlook:microsoft-api", provider="outlook", name="Outlook Calendar", address=ONE, item="microsoft-api")
     two = CalAccount(id="outlook:microsoft-api-2", provider="outlook", name="Outlook Calendar", address=TWO, item="microsoft-api-2")
 
-    async def read_one(*_a, **_k):
-        return [], 0, [one], [two], [two]    # evs, total, read, left, failed
+    async def read_one(*_a, **_k):   # the real shape events_and_total returns (briefing_sources.Chosen)
+        return Chosen([], [one], [two], [two], [], True, None)
 
     monkeypatch.setattr(src, "events_and_total", read_one)
     tool = src.calendar_tool(lambda: "UTC")
@@ -1303,7 +1310,7 @@ async def test_the_send_card_shows_the_mail_address_and_still_sends(tmp_path):
     g = FakeOutlook()
     send = mail_tool(boxes_for(st, g), "email_send")
     args = {"account": WORK_UPN, "to": ["x@example.com"], "subject": "s", "body": "b"}
-    assert send.validate(args) is None and args["account"] == "outlook-2"
+    assert await vd(send, args) is None and args["account"] == "outlook-2"
     assert send.approval_extra("ap-1", args)["lines"][0] == {"label": "From", "value": WORK_MAIL}
     out = await send.handler(args)
     assert out.startswith("sent to") and len(g.sent) == 1
@@ -1319,7 +1326,7 @@ async def test_a_legacy_work_account_whose_mail_arrives_during_the_wait_still_se
     g = FakeOutlook()
     send = mail_tool(boxes_for(st, g), "email_send")
     args = {"account": "outlook-2", "to": ["x@example.com"], "subject": "s", "body": "b"}
-    assert send.validate(args) is None
+    assert await vd(send, args) is None
     MicrosoftAccounts(st).set_identity("microsoft-api-2", {"id": "u-2", "userPrincipalName": WORK_UPN, "mail": WORK_MAIL})
     out = await send.handler(args)
     assert out.startswith("sent to") and len(g.sent) == 1

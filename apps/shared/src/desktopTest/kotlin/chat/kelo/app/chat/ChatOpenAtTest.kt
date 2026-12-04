@@ -94,19 +94,19 @@ class ChatOpenAtTest {
 
     @Test fun aMessageAlreadyShownNeedsNoFetch() {
         val vm = loadedVm()
-        var found: Boolean? = null
+        var found: OpenAt? = null
         vm.openAt(40L) { found = it }
-        assertEquals(true, found)
+        assertEquals(OpenAt.Shown, found)
         assertTrue(requests.none { it.path.orEmpty().startsWith("/api/messages/around") })
         assertFalse(vm.state.value.hasNewer)
     }
 
     @Test fun aMessageFurtherBackLoadsItsWindowInPlace() {
         val vm = loadedVm()
-        var found: Boolean? = null
+        var found: OpenAt? = null
         vm.openAt(31L) { found = it }
         until("answer") { found != null }
-        assertEquals(true, found)
+        assertEquals(OpenAt.Shown, found)
         assertEquals(listOf(30L, 31L, 32L), vm.state.value.items.mapNotNull { (it as? ChatItem.Msg)?.id })
         assertTrue(vm.state.value.hasNewer)   // the newest page is one tap away
         assertTrue(vm.state.value.hasOlder)
@@ -114,10 +114,10 @@ class ChatOpenAtTest {
 
     @Test fun anUnknownOrHiddenMessageLeavesTheListAsItWas() {
         val vm = loadedVm()
-        var found: Boolean? = null
+        var found: OpenAt? = null
         vm.openAt(99L) { found = it }
         until("answer") { found != null }
-        assertEquals(false, found)
+        assertEquals(OpenAt.Missing, found)
         assertEquals(listOf(40L, 41L), vm.state.value.items.mapNotNull { (it as? ChatItem.Msg)?.id })
         assertFalse(vm.state.value.hasNewer)
     }

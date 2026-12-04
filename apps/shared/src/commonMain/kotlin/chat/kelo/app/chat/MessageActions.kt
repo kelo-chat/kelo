@@ -41,7 +41,7 @@ object MessageActions {
         if (later.any { it is ChatItem.Msg && it.mine }) return null
         when (item) {
             is ChatItem.Msg -> if (item.mine || later.any { it is ChatItem.Msg }) return null
-            is ChatItem.Error -> {}
+            is ChatItem.Error -> if (item.error is ChatError.MaybeSent) return null   // it may already be there: no second send
             else -> return null
         }
         val asked = items.subList(0, at).lastOrNull { it is ChatItem.Msg && it.mine } as? ChatItem.Msg ?: return null

@@ -968,3 +968,27 @@ async def test_a_cards_history_over_http_newest_first_paged_with_the_chat_or_job
         assert [p["summary"] for p in rest["items"]] == ["order 1", "order 0"] and rest["next_before_id"] is None
         r = await c.delete(f"/api/wallet/cards/{card['id']}")
         assert r.status_code == 200 and (await c.get(f"/api/wallet/cards/{other['id']}")).json()["default"]
+
+
+def test_a_refused_card_field_is_named_in_the_owners_words(monkeypatch):
+    """Card p-caps-app-fields, revision 4 (review should-fix): the refusal of a too-long card field names the field the way the owner sees it
+    (Cardholder name, Postal code, Nickname), in the owner's language, not the field's raw key."""
+    _, wallet = new_wallet()
+    m, y = future()
+    base = {"exp_month": m, "exp_year": y, "auto_pay": False, "last4": "4444", "e2e": {"blob": "QUJD"}}
+    with pytest.raises(WalletError) as e:
+        wallet.add_card({**base, "holder": "A" * 81})
+    assert str(e.value) == "Cardholder name must be text of at most 80 characters"
+    with pytest.raises(WalletError) as e:
+        wallet.add_card({**base, "postal_code": "1" * 17})
+    assert str(e.value) == "Postal code must be text of at most 16 characters"
+    with pytest.raises(WalletError) as e:
+        wallet.add_card({**base, "label": "N" * 61})
+    assert str(e.value) == "Nickname must be text of at most 60 characters"
+    tok = i18n.use("ko")
+    try:
+        with pytest.raises(WalletError) as e:
+            wallet.add_card({**base, "holder": "A" * 81})
+        assert "카드 소유자 이름" in str(e.value) and "holder" not in str(e.value)
+    finally:
+        i18n.reset(tok)

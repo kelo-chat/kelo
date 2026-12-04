@@ -46,6 +46,7 @@ class FakeImap:
             self.next_uid[spam_name] = 500
             self.flags[spam_name] = "\\Junk" if spam_flag else ""
         self.log: list[tuple] = []
+        self.selects: list[str] = []   # every folder SELECTed (a read of a folder, PEEK or not)
 
     def add(self, subject="hello", folder="INBOX", **kw) -> int:
         uid = self.next_uid[folder]
@@ -71,6 +72,7 @@ class FakeImap:
                 if name not in server.boxes:
                     return "NO", [b"no such folder"]
                 self.selected = name
+                server.selects.append(name)
                 return "OK", [str(len(server.boxes[name])).encode()]
 
             def response(self, code):

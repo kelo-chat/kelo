@@ -17,9 +17,9 @@ struct ProfilePage: View {
         SubPage(L(R.string.profile_title), onBack: { dismiss() }) {
             MyCard {
                 FieldLabel(L(R.string.profile_user_name))
-                KeloTextField(L(R.string.profile_user_name), text: $user, maxLength: 60)
+                KeloTextField(L(R.string.profile_user_name), text: $user)
                 FieldLabel(L(R.string.profile_agent_name))
-                KeloTextField(L(R.string.profile_agent_name), text: $agent, maxLength: 60)
+                KeloTextField(L(R.string.profile_agent_name), text: $agent)
                 PrimaryButton(model.saved ? L(R.string.saved_check) : L(R.string.save), enabled: !agent.trimmingCharacters(in: .whitespaces).isEmpty) {
                     model.save(user: user, agent: agent)
                 }
@@ -72,11 +72,19 @@ struct LanguagePage: View {
     }
 }
 
-/// The agent's picture limits (Android AgentAvatar.MAX_BYTES).
+/// The agent's picture limits. The picture goes up whole when its JPEG fits the server limit; otherwise its sides are halved until it
+/// fits (the same as Android AgentAvatar, which halves its photo).
 enum AvatarRules {
-    static let maxBytes = 2_000_000
-    /// The longest side a picked picture is scaled down to before upload.
-    static let maxSide: CGFloat = 1024
+    static let maxBytes = 2_000_000   // OPEN: code constant server avatar.py MAX_BYTES, not a provable source kind
+    /// The first candidate (the whole picture, then halved) whose encoded size is within `maxBytes`; nil when none fits.
+    static func firstFitting<T>(_ make: (Double) -> T?, byteCount: (T) -> Int) -> T? {
+        var scale = 1.0
+        while scale >= 1.0 / 64 {
+            if let candidate = make(scale), byteCount(candidate) <= maxBytes { return candidate }
+            scale /= 2
+        }
+        return nil
+    }
 }
 
 /// 마이 → 에이전트: the agent's picture (pick one, or go back to Kelo's character), its name, its tone (친근 / 공손, each with an
@@ -208,11 +216,12 @@ enum AvatarImage {
     static func jpeg(_ img: PlatformImage) -> Data? {
         #if os(iOS)
         let size = img.size
-        let scale = min(1, AvatarRules.maxSide / max(size.width, size.height))
-        let target = CGSize(width: size.width * scale, height: size.height * scale)
-        let r = UIGraphicsImageRenderer(size: target)
-        let scaled = r.image { _ in img.draw(in: CGRect(origin: .zero, size: target)) }
-        return scaled.jpegData(compressionQuality: 0.85)
+        return AvatarRules.firstFitting({ scale in
+            let target = CGSize(width: size.width * CGFloat(scale), height: size.height * CGFloat(scale))
+            let r = UIGraphicsImageRenderer(size: target)
+            let scaled = r.image { _ in img.draw(in: CGRect(origin: .zero, size: target)) }
+            return scaled.jpegData(compressionQuality: 0.85)
+        }, byteCount: { $0.count })
         #else
         return img.keloJPEG()
         #endif

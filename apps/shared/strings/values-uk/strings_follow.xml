@@ -25,7 +25,6 @@
     <string name="follow_summary_lead_flight">Сповіщення за день до вильоту</string>
     <string name="follow_summary_lead_general">Сповіщення за день</string>
     <string name="follow_summary_lead_hours">Сповіщення за %1$d год.</string>
-    <string name="follow_summary_prep_checkin">Підготувати реєстрацію, коли відкриється</string>
     <string name="follow_summary_prep_general">Підготувати %1$s</string>
     <string name="follow_summary_watch_changes">Перевіряти зміни</string>
     <string name="follow_summary_default">Супровід події</string>

@@ -2475,6 +2475,33 @@
    "status": null
   },
   {
+   "body": [],
+   "deps": [
+    "require_auth"
+   ],
+   "headers": [],
+   "kind": "APIRoute",
+   "methods": [
+    "GET"
+   ],
+   "name": "by_client_id",
+   "path": "/api/messages/by-client-id/{client_message_id}",
+   "path_params": [
+    {
+     "alias": "client_message_id",
+     "default": null,
+     "kind": "Path",
+     "name": "client_message_id",
+     "required": true,
+     "type": "str"
+    }
+   ],
+   "query": [],
+   "response_class": "JSONResponse",
+   "schema": true,
+   "status": null
+  },
+  {
    "body": [
     {
      "alias": "body",
@@ -6509,6 +6536,31 @@
    ],
    "name": "broker_exchange",
    "path": "/broker/github/exchange",
+   "path_params": [],
+   "query": [],
+   "response_class": "JSONResponse",
+   "schema": false,
+   "status": null
+  },
+  {
+   "body": [
+    {
+     "alias": "body",
+     "default": null,
+     "kind": "Body",
+     "name": "body",
+     "required": true,
+     "type": "GitHubRefreshIn"
+    }
+   ],
+   "deps": [],
+   "headers": [],
+   "kind": "APIRoute",
+   "methods": [
+    "POST"
+   ],
+   "name": "broker_refresh",
+   "path": "/broker/github/refresh",
    "path_params": [],
    "query": [],
    "response_class": "JSONResponse",
@@ -11412,6 +11464,14 @@
      "name": "limit",
      "required": false,
      "type": "int"
+    },
+    {
+     "alias": "order",
+     "default": "desc",
+     "kind": "Query",
+     "name": "order",
+     "required": false,
+     "type": "Literal"
     }
    ],
    "response_class": "JSONResponse",
@@ -14506,6 +14566,33 @@
    "status": null
   },
   {
+   "body": [],
+   "deps": [
+    "require_auth"
+   ],
+   "headers": [],
+   "kind": "APIRoute",
+   "methods": [
+    "GET"
+   ],
+   "name": "by_client_id",
+   "path": "/api/messages/by-client-id/{client_message_id}",
+   "path_params": [
+    {
+     "alias": "client_message_id",
+     "default": null,
+     "kind": "Path",
+     "name": "client_message_id",
+     "required": true,
+     "type": "str"
+    }
+   ],
+   "query": [],
+   "response_class": "JSONResponse",
+   "schema": true,
+   "status": null
+  },
+  {
    "body": [
     {
      "alias": "body",
@@ -18540,6 +18627,31 @@
    ],
    "name": "broker_exchange",
    "path": "/broker/github/exchange",
+   "path_params": [],
+   "query": [],
+   "response_class": "JSONResponse",
+   "schema": false,
+   "status": null
+  },
+  {
+   "body": [
+    {
+     "alias": "body",
+     "default": null,
+     "kind": "Body",
+     "name": "body",
+     "required": true,
+     "type": "GitHubRefreshIn"
+    }
+   ],
+   "deps": [],
+   "headers": [],
+   "kind": "APIRoute",
+   "methods": [
+    "POST"
+   ],
+   "name": "broker_refresh",
+   "path": "/broker/github/refresh",
    "path_params": [],
    "query": [],
    "response_class": "JSONResponse",
@@ -23443,6 +23555,14 @@
      "name": "limit",
      "required": false,
      "type": "int"
+    },
+    {
+     "alias": "order",
+     "default": "desc",
+     "kind": "Query",
+     "name": "order",
+     "required": false,
+     "type": "Literal"
     }
    ],
    "response_class": "JSONResponse",

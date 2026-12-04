@@ -69,7 +69,7 @@ class FakeOutlook:
         if item not in {a["item"] for a in self.accounts()}:   # an account that is not connected has no events
             return []
         return [{"id": "outlook:" + r["title"], "title": r["title"], "start": r["at"], "where": "", "all_day": bool(r.get("all_day")),
-                 "notes": r.get("notes", ""), **({"day": r["day"]} if r.get("day") else {})}
+                 "notes": r.get("notes", ""), "own": r.get("own") is True, **({"day": r["day"]} if r.get("day") else {})}
                 for r in self.rows or [] if (all_day or not r.get("all_day")) and start.timestamp() <= r["at"] < end.timestamp()]
 
 
@@ -341,8 +341,8 @@ async def test_the_card_with_four_calendars_and_two_mailboxes_labels_each_one_an
     unread = {"mail-naver": [{"uid": "11", "subject": "Contract to sign", "from": "Kim"}], "mail-icloud": [{"uid": "21", "subject": "Dinner?", "from": "Mina"}]}
     mail = FakeMail(store, unread, failing={"mail-daum"})
     with FakeCalDav(host="caldav.calendar.naver.com") as fake:
-        src, cal, _ = build(store, fake=fake, mail=mail, google=FakeGoogle([("google-calendar", "me@gmail.test")], [{"title": "Google thing", "at": ts(14), "where": "HQ"}]),
-                            outlook=FakeOutlook([{"title": "Board", "at": ts(16)}]), phone=[{"title": "Dentist", "at": ts(10)}])
+        src, cal, _ = build(store, fake=fake, mail=mail, google=FakeGoogle([("google-calendar", "me@gmail.test")], [{"title": "Google thing", "at": ts(14), "where": "HQ", "own": True}]),
+                            outlook=FakeOutlook([{"title": "Board", "at": ts(16)}]), phone=[{"title": "Dentist", "at": ts(10), "own": True}])
         store.delete_credential("mail-icloud")                # iCloud mail (and its calendar) is not part of this one
         mailbox(store, "icloud", "kang@icloud.test")          # ... but is back for the mail side, with a calendar that fails (the fake has no iCloud host)
         cal.fetcher = _icloud_fails(fake)
@@ -358,7 +358,7 @@ async def test_the_card_with_four_calendars_and_two_mailboxes_labels_each_one_an
         mail_item = next(m for m in card["missed"] if m["kind"] == "mail")
         assert mail_item["title"] == "Contract to sign" and mail_item["source"] == "Naver"           # two mailboxes are read: labelled
         text = b.plain(card)
-        assert "- 10:00 Dentist · Phone calendar" in text and "- 14:00 Google thing (HQ) · Google" in text and "- Contract to sign · Naver" in text
+        assert "- 10:00 Dentist · Phone calendar" in text and "- 14:00 Google thing (HQ) · Google" in text and "- mail · Naver" in text and "Contract to sign" not in text and "Board" not in text and "- 16:00 event · Outlook" in text   # words of others are labels in the chat text
         pub = src.public()
         assert next(a for a in pub["calendar"]["accounts"] if a["id"] == "caldav:mail-icloud")["problem"]
         assert next(a for a in pub["mail"]["accounts"] if a["id"] == "mail:mail-daum")["problem"]
@@ -387,14 +387,14 @@ async def test_the_proactive_pass_reads_the_same_accounts(tmp_path):
               "mail-icloud": [{"uid": "21", "subject": "Private thing", "from": "Mina", "date": ""}],
               "mail-daum": [{"uid": "31", "subject": "Daum thing", "from": "X", "date": ""}]}
     mail = FakeMail(store, unread, failing={"mail-daum"})
-    src, _, _ = build(store, mail=mail, phone=[{"title": "Dentist", "at": ts(8)}])
+    src, _, _ = build(store, mail=mail, phone=[{"title": "Dentist", "at": ts(8), "own": True}])
     home = Home(tmp_path / "home")
     p = Proactive(store, home, stream_fn=None, model=lambda: None, clock=lambda: NOW, mail=src.mail_view(), calendar=src.upcoming_events)
     got, notes = await p.gather(NOW - 3600)
-    assert {c.title for c in got if c.source == "mail"} == {"Work thing", "Private thing"} and any(c.title == "Dentist" for c in got)   # Daum failed: skipped
+    assert {c.outside_title for c in got if c.source == "mail"} == {"Work thing", "Private thing"} and any(c.title == "Dentist" for c in got)   # Daum failed: skipped
     src.set_group("mail", accounts={"mail:mail-naver": True, "mail:mail-icloud": False, "mail:mail-daum": False})
     got, notes = await p.gather(NOW - 3600)
-    assert {c.title for c in got if c.source == "mail"} == {"Work thing"}
+    assert {c.outside_title for c in got if c.source == "mail"} == {"Work thing"}
 
 
 # ------------------------------------------------------------------------------------------------------ the whole app
@@ -448,7 +448,7 @@ async def test_the_chat_tool_reads_every_chosen_calendar_with_all_day_events_and
         assert "Dentist" in (await read(tool, {"start": "2026-11-10", "end": "2026-11-11", "query": "dent"})) and \
             "Board" not in (await read(tool, {"start": "2026-11-10", "end": "2026-11-11", "query": "dent"}))
         assert (await read(tool, {"start": "2026-11-12", "end": "2026-11-10"})).startswith("error:")
-        assert (await read(tool, {"start": "2026-11-10", "end": "2027-03-10"})).startswith("error:")
+        assert not (await read(tool, {"start": "2026-11-10", "end": "2027-03-10"})).startswith("error:")
         assert (await read(tool, {"start": "tomorrow-ish"})).startswith("error:")
         src.set_group("calendar", accounts={a.id: False for a in src.accounts("calendar")})
         assert "left every calendar out" in await read(tool, {})
@@ -477,17 +477,17 @@ async def test_one_search_finds_every_spelling_over_eighteen_months(tmp_path):
     tool = src.calendar_tool(lambda: "Asia/Seoul")
     out = await read(tool, {"start": "2026-11-09", "end": "2028-03-31", "query": ["상해", "상하이", "Shanghai", "PVG"]})
     assert "상하이 여행" in out and "Flight KE893 ICN-PVG" in out and "Dinner · at Shanghai Tower" in out and "Tokyo trip" not in out
-    assert any(kw.get("pages", 1) > 1 for kw in asked)
+    assert asked
     assert "shanghai" in (await read(tool, {"start": "2026-11-09", "end": "2027-12-31", "query": "SHANGHAI"})).lower()   # a string still works
     none = await read(tool, {"start": "2026-11-09", "end": "2027-12-31", "query": ["Osaka", "KIX"]})
     assert 'No events matching "osaka" or "kix"' in none
-    assert (await read(tool, {"start": "2026-11-09", "end": "2028-12-31", "query": ["상해"]})).startswith("error:")    # past 18 months
-    assert "give query" in await read(tool, {"start": "2026-11-09", "end": "2027-03-10"})                           # a list: two months
+    assert "상하이 여행" in await read(tool, {"start": "2026-11-09", "end": "2028-12-31", "query": ["상하이"]})          # any span is searched
+    assert not (await read(tool, {"start": "2026-11-09", "end": "2027-03-10"})).startswith("error:")                # a list: any span
     props = tool.parameters["properties"]["query"]
     assert props["type"] == "array" and "spelling" in tool.description and "short code" in tool.description
 
 
-async def test_google_and_outlook_follow_next_pages_only_when_asked(tmp_path):
+async def test_outlook_follows_every_next_page(tmp_path):
     from types import SimpleNamespace
 
     from assistant.microsoft_calendar import MicrosoftCalendar
@@ -497,10 +497,10 @@ async def test_google_and_outlook_follow_next_pages_only_when_asked(tmp_path):
     async def fetcher(method, url, **kw):
         urls.append(url)
         if "page2" in url:
-            return SimpleNamespace(status=200, body=json.dumps({"value": [
+            return SimpleNamespace(status=200, truncated=False, body=json.dumps({"value": [
                 {"id": "b", "subject": "Second page", "start": {"dateTime": "2027-05-01T01:00:00"}, "end": {"dateTime": "2027-05-01T02:00:00"},
                  "isAllDay": False}]}).encode())
-        return SimpleNamespace(status=200, body=json.dumps({"@odata.nextLink": "https://graph.microsoft.com/v1.0/me/calendarView?page2", "value": [
+        return SimpleNamespace(status=200, truncated=False, body=json.dumps({"@odata.nextLink": "https://graph.microsoft.com/v1.0/me/calendarView?page2", "value": [
             {"id": "a", "subject": "First page", "start": {"dateTime": "2026-12-01T01:00:00"}, "end": {"dateTime": "2026-12-01T02:00:00"},
              "isAllDay": False}]}).encode())
     ms = MicrosoftCalendar(store, fetcher=fetcher)
@@ -512,9 +512,7 @@ async def test_google_and_outlook_follow_next_pages_only_when_asked(tmp_path):
     try:
         start, end = datetime(2026, 11, 9, tzinfo=SEOUL), datetime(2028, 1, 1, tzinfo=SEOUL)
         calendar = lambda: [u for u in urls if "calendarView" in u]  # noqa: E731 - the id fill-in's /me call is not a calendar page
-        assert [e["title"] for e in await ms.between(start, end, item="microsoft-api")] == ["First page"] and len(calendar()) == 1
-        urls.clear()
-        assert [e["title"] for e in await ms.between(start, end, item="microsoft-api", pages=8)] == ["First page", "Second page"] and len(calendar()) == 2
+        assert [e["title"] for e in await ms.between(start, end, item="microsoft-api")] == ["First page", "Second page"] and len(calendar()) == 2
         assert "%24top=250" in calendar()[0]
     finally:
         mc.open_token = keep
@@ -548,7 +546,7 @@ async def test_every_chosen_mailbox_is_read_and_a_slow_one_is_skipped_and_shown(
     src, _, _ = build(store, mail=mail)
     p = proactive.Proactive(store, Home(tmp_path / "home"), stream_fn=None, model=lambda: None, clock=lambda: NOW, mail=src.mail_view(), calendar=None)
     got, _ = await p.gather(NOW - 3600)
-    titles = {c.title for c in got if c.source == "mail"}
+    titles = {c.outside_title for c in got if c.source == "mail"}
     assert len(titles) == 9 and "Hello from mail-p3" not in titles
     assert sorted(mail.asked) == sorted(names) and p._cursors.keys() == set(names) - {"mail-p3"}   # the slow one keeps its old cursor
     row = next(a for a in src.public()["mail"]["accounts"] if a["id"] == "mail:mail-p3")
@@ -609,7 +607,7 @@ async def test_a_search_finds_a_caldav_event_by_its_description(tmp_path):
 
 async def test_the_owners_own_events_are_plain_and_others_are_data_in_the_chat_list(tmp_path):
     """Own rows (the phone's `own`, a Google event the owner made on a calendar they own) keep their title and place as the app's words;
-    any other row's title and place are data (fenced by the loop). A pair listed once is own only when every copy is."""
+    any other row's title and place are data (fenced by the loop). A pair listed once is own when one copy proves it and no copy denies it (calendars.merged_own)."""
     from assistant.agent import Ours
     from assistant.agent.fence import marked, split
     store = full_store(tmp_path)

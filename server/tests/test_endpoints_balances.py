@@ -2,18 +2,29 @@
 
 import json
 import socket
+from datetime import datetime, timezone
 
 import httpx
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from assistant import balances
 from assistant.providers import get_provider
 from assistant.providers.registry import clear_stored_base_urls, normalize_base_url, set_stored_base_url
 from assistant.server import create_app
 from assistant.store import Store
 
 from test_server import AUTH, Running, read_events, scripted, settings
+
+# The day the balances are read on is fixed: mid-month, so the fake's "1st of the month" bucket is never today, and the fake's day and the
+# server's day are the same at any hour (datetime.now made the test fail on the 1st of every UTC month, and near midnight).
+BALANCE_DAY = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def balance_day(monkeypatch):
+    monkeypatch.setattr(balances, "_today", lambda: BALANCE_DAY)
 
 
 # ---------- normalizing what the user types ----------
@@ -352,10 +363,8 @@ class FakeMore:
         return httpx.Response(404)
 
 
-async def test_more_providers_report_balance_and_spend_with_the_chat_key():
-    from datetime import datetime, timezone
-    from assistant import balances
-    fake = FakeMore(datetime.now(timezone.utc))
+async def test_more_providers_report_balance_and_spend_with_the_chat_key(balance_day):
+    fake = FakeMore(BALANCE_DAY)
     tr = httpx.MockTransport(fake)
     key = "sk-SECRET-CHATKEY-4242"
 
@@ -385,10 +394,8 @@ async def test_more_providers_report_balance_and_spend_with_the_chat_key():
     assert len([c for c in fake.calls if c[1] == "/v1/accounts"]) == n   # the account id is remembered per key
 
 
-async def test_more_providers_errors_are_short_and_honest():
-    from datetime import datetime, timezone
-    from assistant import balances
-    fake = FakeMore(datetime.now(timezone.utc))
+async def test_more_providers_errors_are_short_and_honest(balance_day):
+    fake = FakeMore(BALANCE_DAY)
     tr = httpx.MockTransport(fake)
     fake.status[("api.deepinfra.com", "/payment/usage")] = 403      # a new DeepInfra key has no billing:read scope
     r = await balances.account(get_provider("deepinfra"), "k-1", transport=tr, resolver=public_resolver)
@@ -406,10 +413,8 @@ async def test_more_providers_errors_are_short_and_honest():
     assert r["error"] == "This service doesn't report its balance." and r["currency"] is None
 
 
-async def test_more_providers_never_use_a_stored_base_url():
-    from datetime import datetime, timezone
-    from assistant import balances
-    fake = FakeMore(datetime.now(timezone.utc))
+async def test_more_providers_never_use_a_stored_base_url(balance_day):
+    fake = FakeMore(BALANCE_DAY)
     set_stored_base_url("together", "https://evil.example/v1")
     try:
         await balances.account(get_provider("together"), "k-1", transport=httpx.MockTransport(fake), resolver=public_resolver)

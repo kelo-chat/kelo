@@ -31,7 +31,8 @@ You are free to fork Kelo under the AGPL. The rules below are the ones the proje
    closed product or a vendor's client.
 3. **Same features on every app.** Android is the reference. A user-visible change to one app should come with the same
    change on the others, or an issue that tracks the gap.
-4. **Text in every language.** UI text lives in the Android string resources and is shared with desktop and iOS. Add the
+4. **Text in every language.** UI text lives in `apps/shared/strings` (Android resource format, 20 languages), read by the
+   Android and desktop apps; the iOS strings are generated from it (`python3 apps/ios/tools/gen_strings.py`). Add the
    English string, then the translations; layouts must wrap cleanly at narrow widths (check 320 and 412 dp) and with long
    or space-less languages (German, Russian, Thai, Arabic).
 5. **Changelog.** Add a line to `CHANGELOG.md` for every user-visible change.
@@ -48,14 +49,16 @@ You need Python 3.12+ and [uv](https://docs.astral.sh/uv/). Docker is needed onl
 uv sync                     # create .venv with the server and its test tools
 uv run pytest               # all server tests
 uv run pytest server/tests/test_vault.py -q    # one file
-uvx ruff check server/src server/tests    # lint
+uvx ruff@0.17.6 check server/src server/tests   # lint (errors only; rules in pyproject.toml)
 ```
 
 ### Android
 
+The Android and desktop tests need JDK 21 (CI uses Temurin 21). The release build scripts in `tools/build` use JDK 17; see `tools/build/README.md`.
+
 ```sh
 cd apps/android/kelo
-./gradlew testDebugUnitTest         # unit tests (JDK 17)
+./gradlew testFullDebugUnitTest       # unit tests (JDK 21, as CI)
 python3 ../tools/strings_check.py   # every language has every string, placeholders match
 ```
 
@@ -63,8 +66,8 @@ python3 ../tools/strings_check.py   # every language has every string, placehold
 
 ```sh
 # the text of all apps is apps/shared/strings (check: python3 apps/android/tools/strings_check.py); the desktop reads it as Compose resources, built with the app
-cd desktop && ./gradlew test            # shared Android tests + desktop tests
-./gradlew run                           # start the app
+cd apps/desktop && ./gradlew test       # shared tests + desktop tests (JDK 21)
+./gradlew run                           # start the app (JDK 17, see apps/desktop/README.md)
 ```
 
 `apps/desktop/tools/mock_server.py` is a pretend server for trying the apps without a real one.
@@ -79,7 +82,7 @@ cd apps/ios/KeloUI   && swift build && ./test.sh
 ### Web
 
 ```sh
-cd web && npm ci && npm run build
+cd server/web && npm ci && npm run build
 ```
 
 ### Whole stack (Docker)

@@ -555,3 +555,29 @@ async def test_a_touch_with_no_open_question_writes_nothing_to_the_store():
     hub.touched("owner", "1")
     hub.touched("owner", "1")
     assert writes == []                 # no question was open: the store is not written on each tap
+
+
+async def test_a_browser_step_is_refused_when_the_wait_for_the_owner_breaks():
+    """BrowserSession.hold_for_user is a tool's `hold`: if its wait raises, the step is refused (the loop rule), not run as if nobody held the tab."""
+    from assistant.agent import Tool, ToolResult, run_agent
+    from assistant.agent.loop import HOLD_FAILED
+    from assistant.providers import Done, TextDelta, ToolCall
+    from assistant.tools.browser import BrowserSession
+
+    class Stub:
+        async def wait_for_agent_turn(self, key, timeout=None):
+            raise RuntimeError("the wait broke")
+    ran: list = []
+
+    async def click(args):
+        ran.append(args)
+        return "clicked"
+    tool = Tool("browser_click", "click", {"type": "object"}, click, hold=BrowserSession.hold_for_user.__get__(Stub()))
+    turns = iter([[ToolCall("c1", "browser_click", "{}"), Done("tool_calls")], [TextDelta("ok"), Done("stop")]])
+
+    async def fn(provider, request, **kw):
+        for ev in next(turns):
+            yield ev
+    events = [e async for e in run_agent("p", "m", [{"role": "user", "content": "go"}], [tool], stream_fn=fn)]
+    result = next(e for e in events if isinstance(e, ToolResult))
+    assert ran == [] and result.is_error and result.output == HOLD_FAILED.format(name="browser_click", error="RuntimeError")

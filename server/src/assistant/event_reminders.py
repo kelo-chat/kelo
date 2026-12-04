@@ -46,6 +46,7 @@ from .checklist import item_key
 from .follow.runner import NOW_WINDOW, format_reminder
 from .i18n import t
 from .tools.connect_tools import asked_in_chat
+from .tool_error import ToolError
 
 log = logging.getLogger("assistant.event_reminders")
 
@@ -288,7 +289,7 @@ class EventReminders:
         if job["note"]:
             body += "\n" + job["note"]
         try:
-            self.notify("follow_reminder", title[:120], body)
+            self.notify("follow_reminder", title, body)
         except Exception:  # noqa: BLE001 - one notification failing never stops the others
             log.exception("event reminders: notifying")
 
@@ -344,22 +345,22 @@ def event_reminder_tools(reminders: EventReminders, checklist: Callable[[], Any]
     async def set_(a: dict[str, Any]) -> str:
         ck = checklist()
         if ck is None:
-            return "error: the checklist is not available on this server"
+            return ToolError("error: the checklist is not available on this server")
         item, on_list = listed_item(a)
         if item is None:
-            return (f"error: {str(a.get('item') or '')[:80]!r} is not on the checklist. Add it as a line of CHECKLIST.md first. "
-                    f"On the list: {on_list}")
+            return (ToolError(f"error: {str(a.get('item') or '')[:80]!r} is not on the checklist. Add it as a line of CHECKLIST.md first. "
+                    f"On the list: {on_list}"))
         try:
             if a.get("id") not in (None, ""):
                 j = reminders.update(jid(a), item=item, lead_minutes=a.get("lead_minutes"), words=a.get("words"),
                                      calendars=a.get("calendars"), note=a.get("note"), name=a.get("name"))
                 if j is None:
-                    return f"error: there is no event reminder #{a.get('id')}"
+                    return ToolError(f"error: there is no event reminder #{a.get('id')}")
             else:
                 j = reminders.create(item, a.get("lead_minutes"), words=a.get("words"), calendars=a.get("calendars"),
                                      note=a.get("note") or "", name=a.get("name") or "")
         except ReminderError as e:
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
         ck.link(item, f"{KIND}:{j['id']}")   # no await between the save and the link: the tick never sees it unlinked
         return (f"Saved event reminder #{j['id']} '{reminders.name_of(j)}' for the checklist item '{item}': one reminder per event, "
                 f"{', '.join(str(m) for m in j['leads'])} minutes before it. It follows the calendars by itself (new, moved and "

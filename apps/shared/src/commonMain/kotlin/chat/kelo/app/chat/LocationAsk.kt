@@ -116,13 +116,13 @@ fun LocationAskCard(item: ChatItem.LocationAsk, vm: ChatViewModel) {
             }
             if (phone == null) {
                 // this computer cannot read a place (the phone app shares it)
-                if (item.reason.isNotBlank()) Text(item.reason, style = MaterialTheme.typography.bodyMedium, color = c.ink)
+                if (item.reason.isNotBlank()) ApprovalValueText(item.reason, style = MaterialTheme.typography.bodyMedium, color = c.ink)
                 Text(string(Res.string.desktop_location_on_phone), style = MaterialTheme.typography.bodySmall, color = c.muted)
                 SecondaryButton(string(Res.string.location_ask_not_now), enabled = item.state == ChatItem.LocationAsk.WAITING,
                     onClick = { vm.answerLocation(item.approvalId, null) }, modifier = Modifier.fillMaxWidth())
                 return@Column
             }
-            Text(item.reason.ifBlank { string(Res.string.location_ask_body) }, style = MaterialTheme.typography.bodyMedium, color = c.ink)
+            ApprovalValueText(item.reason.ifBlank { string(Res.string.location_ask_body) }, style = MaterialTheme.typography.bodyMedium, color = c.ink)
             Text(string(Res.string.location_ask_private), style = MaterialTheme.typography.bodySmall, color = c.muted)
             if (item.state == ChatItem.LocationAsk.SENDING) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

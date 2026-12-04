@@ -25,8 +25,6 @@ from html import escape
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
-MAX_CHARS = 50_000   # the same cap as a plain body: the input is cut here before it is read
-
 BLOCK = frozenset({"p", "div", "br", "tr", "li", "ul", "ol", "table", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "section",
                    "article", "header", "footer", "main", "hr", "caption"})
 VOID = frozenset({"br", "hr", "col"})
@@ -146,7 +144,7 @@ class _Cleaner(HTMLParser):
 
 def _sanitize(html: str) -> _Cleaner:
     parser = _Cleaner()
-    parser.feed((html or "")[:MAX_CHARS])
+    parser.feed(html or "")
     parser.close()
     return parser
 
@@ -194,7 +192,7 @@ class _Text(HTMLParser):
 def to_text(html: str) -> str:
     """The words of an HTML mail as plain text: one line per block, the code and the hidden parts left out."""
     parser = _Text()
-    parser.feed((html or "")[:MAX_CHARS])
+    parser.feed(html or "")
     parser.close()
     lines = [re.sub(r"[ \r\f\v\u00a0]+", " ", line).strip(" \t") for line in "".join(parser.parts).split("\n")]
     return "\n".join(line for line in lines if line.strip()).strip()
@@ -202,7 +200,6 @@ def to_text(html: str) -> str:
 
 # ---- the preview: what the owner sees before a designed mail goes out (api/approvals.py serves it) -----------------------------
 
-PREVIEW_MAX_BYTES = 256 * 1024   # the preview document, UTF-8; 50,000 input characters fit (Korean is 3 bytes a character)
 PREVIEW_CSP = ("default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; font-src 'none'; media-src 'none'; "
                "frame-src 'none'; child-src 'none'; object-src 'none'; script-src 'none'; connect-src 'none'; "
                "form-action 'none'; base-uri 'none'")
@@ -214,7 +211,6 @@ PREVIEW_HEAD = ('<head><meta charset="utf-8">'
                 'font-family:-apple-system,system-ui,Roboto,"Segoe UI",sans-serif;font-size:15px;line-height:1.45;'
                 'overflow-wrap:anywhere;word-break:keep-all}table{max-width:100%!important;border-collapse:collapse}'
                 'td,th{overflow-wrap:anywhere}a{color:#0b57d0;text-decoration:underline}</style></head>')
-BLOCK_MAX = 600   # blocks in one preview; beyond that the blocks stop (cut) but the document is whole
 SPAN_MAX = 300    # text pieces in one block (or one table cell)
 HEADINGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 PARAGRAPHS = frozenset({"p", "div", "section", "article", "header", "footer", "main", "center", "caption"})
@@ -321,10 +317,7 @@ class _Blocks(HTMLParser):
         return {"kind": kind, "level": level, "ordinal": ordinal, "depth": depth, "align": align or "start", "bg": bg, "spans": []}
 
     def _emit(self, block: dict) -> None:
-        if len(self.blocks) >= BLOCK_MAX:
-            self.cut = self.stopped = True
-            return
-        self.blocks.append(block)
+        self.blocks.append(block)   # every block: the owner sees all of the mail that will be sent
 
     def _flush(self) -> None:
         if self.cur is None:
@@ -511,4 +504,4 @@ def preview(html: str) -> Preview | None:
     return Preview(html=doc, blocks=walk.blocks, cut=walk.cut, pictures=parser.pictures, links=walk.links)
 
 
-__all__ = ["BLOCK_MAX", "MAX_CHARS", "PREVIEW_CSP", "PREVIEW_HEAD", "PREVIEW_MAX_BYTES", "Preview", "clean", "preview", "to_text"]
+__all__ = ["PREVIEW_CSP", "PREVIEW_HEAD", "Preview", "clean", "preview", "to_text"]

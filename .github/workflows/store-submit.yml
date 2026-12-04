@@ -45,7 +45,7 @@ jobs:
     env:
       PRODUCT_ID: 9P54HX2TX361
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: ${{ !inputs.check }}
         with:
           name: kelo-windows-${{ inputs.version }}
@@ -64,7 +64,7 @@ jobs:
           Write-Host "MSIX: $($f.Name) ($([math]::Round($f.Length / 1MB, 1)) MB)"
 
       - name: Store CLI
-        uses: microsoft/microsoft-store-apppublisher@v1.1
+        uses: microsoft/microsoft-store-apppublisher@15abd1c50fcc164b19cb240fb04ef3c49bf715a2 # v1.1
 
       - name: Sign in to Partner Center
         shell: pwsh

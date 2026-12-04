@@ -146,10 +146,26 @@ import KeloShared
 
     init(api: KeloApi) { self.api = api }
 
-    func load() async {
-        do { items = try await api.get("/api/wallet/payments?limit=100", as: WalletPayments.self).items }
-        catch { message = ApiMessage.text(error); items = [] }
+    /// The older page (before_id = the last id shown); nil when the page before was the end.
+    private(set) var next: Int64?
+    private(set) var loading = false
+    @ObservationIgnored private let jobs = Jobs()
+
+    func load(before: Int64? = nil) async {
+        loading = true
+        defer { loading = false }
+        var path = "/api/wallet/payments?limit=100"   // OPEN: page size, no provable source (listed for the guard)
+        if let before { path += "&before_id=\(before)" }
+        do {
+            let page = try await api.get(path, as: WalletPayments.self).items
+            let shown = before == nil ? [] : (items ?? [])
+            let ids = Set(shown.map(\.id))
+            items = shown + page.filter { !ids.contains($0.id) }
+            next = ListPaging.nextBefore(asked: 100, ids: page.map(\.id))   // OPEN: page size, no provable source (listed for the guard)
+        } catch { message = ApiMessage.text(error); if items == nil { items = [] } }
     }
+
+    func loadMore() { jobs.run { [self] in await load(before: next) } }
 }
 
 /// 자동결제 한도: the limits per currency and the pause.

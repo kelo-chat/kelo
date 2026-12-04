@@ -37,9 +37,9 @@ class ShareParseTest {
         assertEquals(ShareRequest.None, send("application/pdf"))
     }
 
-    @Test fun longTextIsCut() {
-        val t = (send("text/plain", "가".repeat(ShareParse.MAX_TEXT + 50)) as ShareRequest.Text).text
-        assertEquals(ShareParse.MAX_TEXT, t.length)
+    @Test fun longTextArrivesWhole() {
+        val t = (send("text/plain", "가".repeat(20_050)) as ShareRequest.Text).text
+        assertEquals(20_050, t.length)
     }
 
     @Test fun uploadNamesFollowTheServersTypes() {

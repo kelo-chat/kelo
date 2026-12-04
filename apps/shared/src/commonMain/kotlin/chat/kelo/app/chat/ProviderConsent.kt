@@ -137,7 +137,7 @@ fun ConsentDialog(gate: ConsentGate, displayName: (ProviderInfo) -> String = { i
         title = { Text(string(Res.string.consent_title, service), color = c.ink) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
+                ApprovalValueText(
                     string(Res.string.consent_body, service, vendor + ProviderConsentRules.subjectParticle(vendor), vendor),
                     color = c.ink, style = MaterialTheme.typography.bodyMedium,
                 )

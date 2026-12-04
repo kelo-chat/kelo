@@ -14,6 +14,10 @@ class GitHubAppIn(BaseModel):
     client_secret: str | None = Field(default=None, max_length=200)
 
 
+class GitHubRefreshIn(BaseModel):
+    refresh_token: str = Field(min_length=10, max_length=600)
+
+
 class ExchangeIn(BaseModel):
     code: str = Field(min_length=4, max_length=200)
     redirect_uri: str = Field(max_length=300)

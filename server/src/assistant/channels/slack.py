@@ -28,7 +28,8 @@ from websockets.exceptions import ConnectionClosed, WebSocketException
 from .. import netguard
 from ..i18n import t
 from ..netguard import NetGuardError
-from .base import Button, Callback, Channel, ChannelAuthError, ChannelRefused, ChannelRetry, Incoming, IncomingFile, Membership
+from .base import (Button, Callback, Channel, retry_seconds, ChannelAuthError, ChannelPartFailed, ChannelRefused, ChannelRetry, Incoming, IncomingFile,
+                   Membership)
 from .markup import chunks, slack_mrkdwn
 
 API = "https://slack.com/api/"
@@ -113,7 +114,7 @@ class Slack(Channel):
         except NetGuardError:
             raise ChannelRetry(5) from None
         if r.status == 429:
-            raise ChannelRetry(float((r.headers or {}).get("retry-after") or 5))
+            raise ChannelRetry(retry_seconds((r.headers or {}).get("retry-after")))
         if r.status >= 500:
             raise ChannelRetry(5)
         try:
@@ -187,7 +188,7 @@ class Slack(Channel):
                 if cb is not None:
                     yield cb
 
-    async def send(self, chat_id: str, text: str, buttons: list[list[Button]] | None = None, reply_to: str = "") -> str:
+    async def send(self, chat_id: str, text: str, buttons: list[list[Button]] | None = None, reply_to: str = "", *, start: int = 0) -> str:
         """Markdown in, mrkdwn out; long text goes out as several messages, the buttons under the last. In a channel the answer goes
         into the thread of the message it answers."""
         if not ID_OK.match(chat_id):
@@ -198,6 +199,8 @@ class Slack(Channel):
             thread = self._threads.get(reply_to, reply_to)
         last = ""
         for n, part in enumerate(parts):
+            if n < start:
+                continue
             md = slack_mrkdwn(part)
             body: dict[str, Any] = {"channel": chat_id, "text": md, "unfurl_links": False, "unfurl_media": False}
             if thread:
@@ -205,7 +208,12 @@ class Slack(Channel):
             with_buttons = bool(buttons) and n == len(parts) - 1
             if with_buttons:
                 body["blocks"] = [{"type": "section", "text": {"type": "mrkdwn", "text": md}}, *self._rows(buttons or [])]
-            r = await self._call("chat.postMessage", body)
+            try:
+                r = await self._call("chat.postMessage", body)
+            except ChannelRetry as e:
+                raise ChannelRetry(e.after, done=n) from None
+            except ValueError as e:
+                raise ChannelPartFailed(str(e), done=n) from e
             last = str(r.get("ts") or "")
             if last and thread:
                 self._threads.put(last, thread)

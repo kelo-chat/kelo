@@ -223,3 +223,44 @@ def test_the_key_goes_only_into_auth_headers_and_a_key_parameter(tmp_path):
     assert fwd(c, params={"key": "x KELO_KEYRING_SECRET"}).json()["code"] == "bad_placement"
     assert fwd(c, path="v1/KELO_KEYRING_SECRET").json()["code"] == "bad_placement"
     assert len(up.seen) == n
+
+
+def test_every_refusal_of_the_key_container_names_its_host_and_code_and_nothing_secret(tmp_path, caplog):
+    import logging
+    import socket as sock
+
+    state = {"ip": None}
+
+    def res(host, port, *a):
+        if state["ip"] is None:
+            raise sock.gaierror(sock.EAI_NONAME, "Name or service not known")
+        return [(sock.AF_INET, sock.SOCK_STREAM, 6, "", (state["ip"], port))]
+
+    up = Up()
+    app = create_app(str(tmp_path), TOKEN, resolver=res, transport=httpx.MockTransport(up))
+    c = TestClient(app)
+    assert c.post("/unlock", json={"key": K1}, headers=H).status_code == 200
+    assert c.put("/entries/openai", json=entry(), headers=H).status_code == 200
+    caplog.set_level(logging.WARNING, logger="keyring")
+    secret_path = "/v1/chat?key=" + SECRET
+
+    r = fwd(c, path="v1/chat?x=1")
+    assert r.status_code == 502 and r.json() == {"code": "name_unresolved"}
+    state["ip"] = "10.0.0.5"
+    r = fwd(c)
+    assert r.status_code == 403 and r.json() == {"code": "address_refused"}
+    state["ip"] = "93.184.216.34"
+    assert fwd(c, up="https://evil.example.com/v1").json()["code"] == "host_not_allowed"
+    assert fwd(c, path="v1/KELO_KEYRING_SECRET").json() == {"code": "bad_placement"}
+    assert fwd(c, name="nope").json() == {"code": "no_key"}
+    assert fwd(c).status_code == 200 and len(up.seen) == 1
+
+    lines = [r.getMessage() for r in caplog.records if r.name == "keyring" and r.levelno == logging.WARNING]
+    assert len(lines) == 5, lines
+    assert lines[0] == "openai host=api.openai.com refused name_unresolved (502)"
+    assert lines[1] == "openai host=api.openai.com refused address_refused (403)"
+    assert lines[2] == "openai host=evil.example.com refused host_not_allowed (403)"
+    assert lines[3] == "openai host=api.openai.com refused bad_placement (400)"
+    assert lines[4] == "nope host=- refused no_key (404)"
+    text = "\n".join(lines) + caplog.text
+    assert SECRET not in text and secret_path not in text and "x=1" not in text and "Authorization" not in text

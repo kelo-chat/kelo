@@ -33,13 +33,8 @@ from .packages import SKILL_FILE
 
 log = logging.getLogger(__name__)
 
-LESSONS_PER_DAY = 3                       # new proposals a local day from lessons (the rest are dropped); also the most a night lists
+LESSONS_PER_DAY = 3                       # OPEN p-caps-memory-reads: Q-C22 (owner 11-29 recommendation was to drop; kept, no guard covers a new call each night)
 BUDGET_FILE = "skill_lesson_budget.json"  # next to the proposals file; {"day": "YYYY-MM-DD", "count": n}
-KNOWN_LINES = 60                          # skills and waiting proposals the model is shown, to judge "already known"
-RUNS_MAX = 12                             # finished runs with tool steps a night is shown (the newest)
-RUN_ANSWER_CHARS = 300                    # the start of a run's answer, as the night sees it
-STEPS_MAX = 40                            # tool steps kept per run (run_steps)
-STEPS_SHOWN = 15                          # tool steps of a run the night is shown
 
 LESSON_PART = f"""
 Lessons (the same answer, under "lessons"): the section "Finished runs that used tools" lists the day's finished runs that used tools,
@@ -89,10 +84,7 @@ class LessonBudget:
 def append_note(home: Home, skill: str, text: str) -> None:
     """Add an approved note to notes/skills/<skill>.md (kept under SKILL_NOTES_MAX bytes). Raises HomeError when it would not fit."""
     rel = f"{SKILL_NOTES_DIR}/{skill}.md"
-    try:
-        old = home.read(rel)
-    except (HomeError, OSError):
-        old = ""
+    old = home.read_for_update(rel)
     new = (old.rstrip() + "\n\n" if old.strip() else "") + text.strip() + "\n"
     if len(new.encode("utf-8")) > SKILL_NOTES_MAX:
         raise HomeError(f"the notes on {skill} are full ({SKILL_NOTES_MAX} bytes); keep only what helps next time")
@@ -106,7 +98,7 @@ def run_steps(events: list[Mapping[str, Any]]) -> str:
     where: dict[str, int] = {}
     outside = False
     for ev in events:
-        if ev.get("type") == "tool_started" and len(steps) < STEPS_MAX:
+        if ev.get("type") == "tool_started":
             where[str(ev.get("id") or len(steps))] = len(steps)
             steps.append({"tool": str(ev.get("name") or "")[:60], "ok": None})
         elif ev.get("type") == "tool_result":
@@ -132,10 +124,10 @@ def _known_block(proposals: SkillProposals) -> tuple[str, set[str]]:
     for p in proposals.registry.skills():
         if p.source == "builtin":
             builtin.add(p.id)
-        lines.append(f"- {p.id} ({p.source}): {p.description}"[:200])
+        lines.append(f"- {p.id} ({p.source}): {p.description}")
     for x in proposals._read():
-        lines.append(f"- {x.get('skill')} (waiting proposal): {x.get('description') or x.get('body') or ''}"[:200])
-    return "Skills and waiting proposals:\n" + ("\n".join(lines[:KNOWN_LINES]) or "(none)"), builtin
+        lines.append(f"- {x.get('skill')} (waiting proposal): {x.get('description') or x.get('body') or ''}")
+    return "Skills and waiting proposals:\n" + ("\n".join(lines) or "(none)"), builtin
 
 
 def keep_lesson(proposals: SkillProposals, lesson: Mapping[str, Any], builtin: set[str], *, title: str, origin: Mapping[str, Any],
@@ -190,8 +182,8 @@ class LessonExtractor:
         except ValueError:
             seen = 0.0
         rows = self.store._all("SELECT id, title, status, answer, worker_id, steps FROM tasks WHERE finished_at > ? AND finished_at <= ? "
-                               "AND steps != '' AND status IN ('done', 'failed') ORDER BY id DESC LIMIT ?",
-                               (max(since, seen), until, RUNS_MAX))
+                               "AND steps != '' AND status IN ('done', 'failed') ORDER BY id DESC",
+                               (max(since, seen), until))
         out: list[dict[str, Any]] = []
         patterns = list(self.proposals.key_patterns() or ())
         for r in rows:
@@ -201,23 +193,27 @@ class LessonExtractor:
                 continue
             if not isinstance(steps, dict) or not isinstance(steps.get("steps"), list) or not steps["steps"]:
                 continue
-            answer, _n = scrub(str(r["answer"] or "")[:RUN_ANSWER_CHARS], patterns)
+            answer, _n = scrub(str(r["answer"] or ""), patterns)
             origin = {"type": "job", "worker_id": r["worker_id"]} if r["worker_id"] else {"type": "chat", "task_id": int(r["id"])}
             out.append({"id": int(r["id"]), "title": str(r["title"] or ""), "status": str(r["status"]), "answer": answer,
-                        "steps": steps["steps"][:STEPS_SHOWN], "outside": bool(steps.get("outside")), "origin": origin})
+                        "steps": steps["steps"], "outside": bool(steps.get("outside")), "origin": origin})
         return out
 
-    def runs_block(self, runs: list[dict[str, Any]]) -> str:
-        """The runs as the night reads them: one block each, the answer fenced when the run read outside text."""
-        if not runs:
-            return ""
+    def run_items(self, runs: list[dict[str, Any]]) -> list[str]:
+        """Each run formatted as one block, the answer fenced when the run read outside text."""
         blocks = []
         for r in runs:
             steps = "; ".join(f"{s.get('tool')} {'ok' if s.get('ok') else 'failed'}" for s in r["steps"]) or "none"
             answer = fence(r["answer"], source="") if r["outside"] else r["answer"]
             blocks.append(f"[run {r['id']}] {r['title']} · {r['status']} · steps: {steps}"
                           + (" · outside text" if r["outside"] else "") + f"\n  answer: {answer}")
-        return "Finished runs that used tools:\n" + "\n".join(blocks)
+        return blocks
+
+    def runs_block(self, runs: list[dict[str, Any]]) -> str:
+        """The runs as the night reads them: one block each, the answer fenced when the run read outside text."""
+        if not runs:
+            return ""
+        return "Finished runs that used tools:\n" + "\n".join(self.run_items(runs))
 
     def apply(self, out: dict[str, Any], runs: list[dict[str, Any]]) -> int:
         """The model's "lessons" -> proposals kept (at most LESSONS_PER_DAY a day). Only a lesson that names a run shown tonight is

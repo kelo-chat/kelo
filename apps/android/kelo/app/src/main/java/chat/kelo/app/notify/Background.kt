@@ -52,7 +52,7 @@ class NotifyPrefs(context: Context) {
 }
 
 /**
- * Asks the server what is new (GET /api/notifications?after=<last>) and posts what nobody has seen yet. The first check on a phone
+ * Asks the server what is new (GET /api/notifications?after=<last>&order=asc) and posts what nobody has seen yet. The first check on a phone
  * only notes where the list stands (old notifications are not replayed). Used by the 15-minute [PollJobService] and by pushes.
  */
 class NotificationPoller(private val prefs: NotifyPrefs, private val notifier: Notifier, private val visible: () -> Boolean) {
@@ -60,17 +60,23 @@ class NotificationPoller(private val prefs: NotifyPrefs, private val notifier: N
 
     suspend fun check(api: KeloApi) = lock.withLock {
         val last = prefs.lastNote(api.baseUrl)
-        val page = api.get<NotificationPage>("/api/notifications?after=${last ?: 0}&limit=50")
-        if (last != null && !visible()) {
-            NotifyRules.fresh(page.items, last).forEach { n ->
-                if (NotifyRules.shouldPost(foreground = visible(), seen = n.seen, alreadyPosted = n.id <= last)) {
-                    // an approval's notification gets the buttons its waiting item allows (none when the item cannot be read)
-                    val offered = if (n.type == NoteTypes.APPROVAL_WAITING) n.approvalId?.let { pendingActions(api, it) }.orEmpty() else emptyList()
-                    notifier.post(n, offered)
+        val cursor = if (last == null) {
+            val page = api.get<NotificationPage>("/api/notifications?after=0&limit=${NotePolling.PAGE_SIZE}")
+            NotifyRules.nextCursor(0, page.items)
+        } else {
+            NotePolling.fetchAll(api, last, onCursor = { prefs.setLastNote(api.baseUrl, it) }) { items ->
+                if (!visible()) {
+                    NotifyRules.fresh(items, last).forEach { n ->
+                        if (NotifyRules.shouldPost(foreground = visible(), seen = n.seen, alreadyPosted = n.id <= last)) {
+                            // an approval's notification gets the buttons its waiting item allows (none when the item cannot be read)
+                            val offered = if (n.type == NoteTypes.APPROVAL_WAITING) n.approvalId?.let { pendingActions(api, it) }.orEmpty() else emptyList()
+                            notifier.post(n, offered)
+                        }
+                    }
                 }
             }
         }
-        prefs.setLastNote(api.baseUrl, NotifyRules.nextCursor(last ?: 0, page.lastId, page.items))
+        prefs.setLastNote(api.baseUrl, cursor)
         dropSettled(api)
     }
 
@@ -83,9 +89,10 @@ class NotificationPoller(private val prefs: NotifyPrefs, private val notifier: N
      * the server about the item ids that are up. Used on every check, so it also runs when the app opens. A failed ask changes nothing.
      */
     suspend fun dropSettled(api: KeloApi) {
-        val path = ItemIds.settledPath(notifier.shownItems()) ?: return
-        val gone = runCatching { api.get<SettledItems>(path).ids }.getOrNull().orEmpty()
-        notifier.settle(gone)
+        for (path in ItemIds.settledPaths(notifier.shownItems())) {
+            val gone = runCatching { api.get<SettledItems>(path).ids }.getOrNull() ?: return
+            notifier.settle(gone)
+        }
     }
 }
 
@@ -217,8 +224,11 @@ class KeloMessagingService : FirebaseMessagingService() {
             kotlinx.coroutines.runBlocking { runCatching { kotlinx.coroutines.withTimeout(70_000) { chat.kelo.app.device.DeviceTasks.check(applicationContext) } } }
             return
         }
-        if (push.type == PushData.SETTLED) {   // item ids only: take those notifications down; nothing is shown or fetched
+        if (push.type == PushData.SETTLED) {   // item ids only: take those notifications down; if the push hit its page size, ask for the rest
             c.notifier.settle(push.ids)
+            if (push.ids.size >= PushData.MAX_IDS) {
+                kotlinx.coroutines.runBlocking { runCatching { c.poller.dropSettled(api) } }
+            }
             return
         }
         kotlinx.coroutines.runBlocking {   // onMessageReceived runs on a worker thread and may take a few seconds

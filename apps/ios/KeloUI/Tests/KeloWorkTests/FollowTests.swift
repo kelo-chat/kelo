@@ -29,13 +29,11 @@ private let followJson = """
         #expect(FollowRules.planSummary(list.items[1]) == L(R.string.follow_summary_default))
     }
 
-    @Test func checkInSummaryComesFromThePrepKindNotItsWords() throws {
-        func item(_ what: String, _ kind: String) throws -> FollowItem {
-            let j = #"{"items":[{"key":"k","kind":"event","title":"t","starts_at":1794744000.0,"state":"watching","prep":[{"what":"\#(what)","when":"-24h","state":"later","kind":"\#(kind)"}]}]}"#
-            return try JSONDecoder().decode(FollowItemList.self, from: Data(j.utf8)).items[0]
-        }
-        #expect(FollowRules.planSummary(try item("보딩패스 준비", "check_in")).contains(L(R.string.follow_summary_prep_checkin)))
-        #expect(!FollowRules.planSummary(try item("online check-in", "other")).contains(L(R.string.follow_summary_prep_checkin)))
+    @Test func aCheckInKindFromAnOldServerReadsAsAPlainPreparation() throws {
+        // an old server still sends "kind": "check_in": the app ignores it and shows the preparation's own words
+        let j = #"{"items":[{"key":"k","kind":"flight","title":"t","starts_at":1794744000.0,"state":"watching","prep":[{"what":"보딩패스","when":"-24h","state":"later","kind":"check_in"}],"plan":{"tell":{"lead":["-1d"]}}}]}"#
+        let item = try JSONDecoder().decode(FollowItemList.self, from: Data(j.utf8)).items[0]
+        #expect(FollowRules.planSummary(item) == "\(L(R.string.follow_summary_lead_flight)) · \(L(R.string.follow_summary_prep_general, "보딩패스"))")
     }
 
     @Test func prepStatesMapToTheirWords() {

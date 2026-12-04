@@ -3,6 +3,7 @@ package chat.kelo.app.wallet
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import chat.kelo.app.core.ApiError
+import chat.kelo.app.core.ListPaging
 import chat.kelo.app.core.Sessions
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -89,8 +90,11 @@ class LimitsViewModel(private val sessions: Sessions, paused: Boolean) : ViewMod
     }
 }
 
-/** 결제 내역: every payment that went ahead, newest first, automatic or allowed on the phone. [items] is null while loading. */
-data class PaymentsUiState(val items: List<WalletPayment>? = null, val msg: String = "")
+/**
+ * 결제 내역: every payment that went ahead, newest first, automatic or allowed on the phone. [items] is null while loading;
+ * [next] is the id to ask the older page from (null: the end).
+ */
+data class PaymentsUiState(val items: List<WalletPayment>? = null, val msg: String = "", val next: Long? = null, val loadingMore: Boolean = false)
 
 class PaymentsViewModel(private val sessions: Sessions) : ViewModel() {
     private val _state = MutableStateFlow(PaymentsUiState())
@@ -99,9 +103,29 @@ class PaymentsViewModel(private val sessions: Sessions) : ViewModel() {
     init {
         viewModelScope.launch {
             try {
-                _state.value = PaymentsUiState(WalletCalls(sessions.requireApi()).payments().items)
+                val page = WalletCalls(sessions.requireApi()).payments().items
+                _state.value = PaymentsUiState(page, next = ListPaging.nextBefore(PAYMENT_PAGE, page.map { it.id }))
             } catch (e: ApiError) {
                 _state.value = PaymentsUiState(emptyList(), e.detail)
+            }
+        }
+    }
+
+    /** The older page, after the last payment shown. */
+    fun loadMore() {
+        val before = _state.value.next ?: return
+        if (_state.value.loadingMore) return
+        _state.update { it.copy(loadingMore = true) }
+        viewModelScope.launch {
+            try {
+                val page = WalletCalls(sessions.requireApi()).payments(beforeId = before).items
+                _state.update { s ->
+                    val shown = s.items.orEmpty()
+                    val seen = shown.map { it.id }.toSet()
+                    PaymentsUiState(shown + page.filter { it.id !in seen }, next = ListPaging.nextBefore(PAYMENT_PAGE, page.map { it.id }))
+                }
+            } catch (e: ApiError) {
+                _state.update { it.copy(msg = e.detail, loadingMore = false) }
             }
         }
     }

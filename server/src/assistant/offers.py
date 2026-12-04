@@ -72,6 +72,7 @@ from .agent import Tool
 from .i18n import N_, t
 from .recheck import SourceRule, TopicKey
 from .reflection import find_quote, quoted
+from .tool_error import ToolError
 
 log = logging.getLogger(__name__)
 
@@ -499,12 +500,12 @@ class OfferTools:
                         "taps it, so it may not come from what you read; tell the user in your reply instead.")
             sentence, request, topic = _line(a.get("sentence"), 1_000), _line(a.get("request"), 1_000), _line(a.get("topic"), 200)
             if not sentence or not request or not topic:
-                return "Error: sentence, request and topic are needed."
+                return ToolError("Error: sentence, request and topic are needed.")
             if len(sentence) > SENTENCE_MAX or len(request) > REQUEST_MAX:
-                return f"Error: the sentence is at most {SENTENCE_MAX} characters and the request at most {REQUEST_MAX}; shorten them."
+                return ToolError(f"Error: the sentence is at most {SENTENCE_MAX} characters and the request at most {REQUEST_MAX}; shorten them.")
             steps, needs = _list(a.get("steps"), STEPS_MAX, STEP_MAX), _list(a.get("needs"), NEEDS_MAX, NEED_MAX)
             if not steps:
-                return f"Error: give the steps you will take (1 to {STEPS_MAX} short ones)."
+                return ToolError(f"Error: give the steps you will take (1 to {STEPS_MAX} short ones).")
             key = TopicKey.slug(topic)
             if self.repo.by_topic(key) is None and (why := self.repo.quiet(key)):
                 return f"Not posted: {why}. Do not offer it again now."

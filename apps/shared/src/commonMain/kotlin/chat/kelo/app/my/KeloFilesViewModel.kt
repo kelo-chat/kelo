@@ -40,6 +40,8 @@ data class KeloFilesUiState(
     val skills: List<CustomSkillRow> = emptyList(),
     val skill: CustomSkill? = null,
     val note: StringResource? = null,
+    /** The server's own words for a refused open (a file that is not UTF-8 text, or no such file), shown as they are. */
+    val noteWords: String? = null,
 )
 
 /** 마이 → Kelo의 파일: browse, read, edit and delete the files Kelo keeps for itself; a 30-day trash (api/files.py FILE MANAGER). */
@@ -48,7 +50,7 @@ class KeloFilesViewModel(private val sessions: Sessions) : ViewModel() {
     val state: StateFlow<KeloFilesUiState> = _state.asStateFlow()
 
     private fun api(p: String) = KeloFileRules.apiPath(p) { KeloApi.segment(it) }
-    private fun note(n: StringResource?) = _state.update { it.copy(note = n) }
+    private fun note(n: StringResource?) = _state.update { it.copy(note = n, noteWords = null) }
 
     /** Runs [block] on the view model's scope; an ApiError goes to [onError] (cancellation is rethrown). */
     private fun run(onError: (ApiError) -> Unit, block: suspend () -> Unit) {
@@ -96,7 +98,8 @@ class KeloFilesViewModel(private val sessions: Sessions) : ViewModel() {
 
     fun openFile(path: String) {
         _state.update { it.copy(open = null, draft = null) }
-        run({ note(Res.string.files_load_failed) }) {
+        // the server's words only for its own refusal (4xx); a server failure or no connection gets the app's own line
+        run({ e -> _state.update { if (e.status !in 400..499 || e.detail.isBlank()) it.copy(note = Res.string.files_load_failed, noteWords = null) else it.copy(noteWords = e.detail, note = null) } }) {
             val f = sessions.requireApi().get<HomeFile>("/api/files/${api(path)}")
             _state.update { it.copy(open = f, draft = null) }
         }

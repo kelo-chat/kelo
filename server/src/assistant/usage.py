@@ -2,7 +2,8 @@
 
 Every model call of the app goes through one stream function (server.create_app wraps the one it is given): each `Usage` event a
 transport reports is kept as one record (store.add_usage_event) with the time, the kind of job, the task it belongs to (when it has
-one), the provider and model that ran it, and its input / output / cache-read / cache-write tokens. The daily totals (store `usage`)
+one), the provider and model that ran it, and its input / output / cache-read / cache-write tokens, and the reasoning tokens of the
+output (where the provider reports them; they are part of the output, 0 when none is reported). The daily totals (store `usage`)
 grow with every record, so GET /api/usage keeps its `today` / `total` numbers.
 
 Kinds (KINDS): the user's own replies (chat), schedule runs, the recurring check, tasks handed over to run unattended, delegated jobs
@@ -24,6 +25,8 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from typing import Any
 
+from . import reach
+from .providers.registry import KEYLESS_OK, USER_ENDPOINT_PREFIX
 from .providers.types import ChatRequest, Usage
 
 log = logging.getLogger(__name__)
@@ -70,6 +73,11 @@ def _timing_note(clock: dict[str, float | None] | None) -> str:
     return (f"first {first:.1f}s, " if first is not None else "") + f"done {done:.1f}s"
 
 
+def _owner_typed(name: str) -> bool:
+    """A local model or a custom endpoint the owner typed in (registry.KEYLESS_OK, "custom-<name>")."""
+    return name in KEYLESS_OK or name.startswith(USER_ENDPOINT_PREFIX)
+
+
 def metered(stream_fn: StreamFn, record: Callable[[dict[str, Any]], None], turn: Callable[[], dict[str, Any] | None],
             guard: Any = None) -> Callable[..., StreamFn]:
     """counted(kind=None, note="") -> a stream function that passes every event on and records each Usage event.
@@ -112,12 +120,16 @@ def metered(stream_fn: StreamFn, record: Callable[[dict[str, Any]], None], turn:
             # one timing line per model call (2026-11-12, agy felt slow): when the first event came and how long the call took, so the
             # owner's logs show where a slow reply spends its time; never the text, only sizes and times
             began, first, tokens = time.monotonic(), None, [0, 0]
+            name = provider if isinstance(provider, str) else getattr(provider, "name", str(provider))
+            signal = not _owner_typed(name)   # an address the owner typed may be on his own network: it does not prove the internet is back
             clock: dict[str, float | None] = {"began": began, "first": None}   # also written with the usage record (it outlives the log)
             try:
                 async for ev in _counted(stream_fn(provider, request, **kw), provider, request, clock):
                     if first is None and not isinstance(ev, Usage):
                         first = time.monotonic() - began
                         clock["first"] = first
+                        if signal:
+                            reach.reached()   # the model answered: Kelo reaches the outside world (reach.py)
                     if isinstance(ev, Usage):
                         tokens[0] += ev.input_tokens or 0
                         tokens[1] += ev.output_tokens or 0
@@ -139,6 +151,7 @@ def metered(stream_fn: StreamFn, record: Callable[[dict[str, Any]], None], turn:
                                 "model": request.model, "input_tokens": ev.input_tokens, "output_tokens": ev.output_tokens,
                                 "cache_read_tokens": getattr(ev, "cache_read_tokens", 0) or 0,
                                 "cache_write_tokens": getattr(ev, "cache_write_tokens", 0) or 0,
+                                "reasoning_tokens": getattr(ev, "reasoning_tokens", 0) or 0,
                                 "note": "; ".join(x for x in (note, f"agy session {ev.session}, {_timing_note(clock)}"
                                                                if getattr(ev, "session", "") else "") if x)})
                     except Exception:  # noqa: BLE001 - counting never breaks a reply

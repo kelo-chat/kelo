@@ -35,6 +35,11 @@ class OwnerMessages:
     def is_owner(self, message_id: int) -> bool:
         return bool(self.store._all("SELECT 1 FROM messages WHERE id = ? AND author = ?", (int(message_id or 0), OWNER)))
 
+    def author(self, message_id: int) -> str:
+        """The author a stored message was written with (owner, forwarded, tapped); "" for a server-written row or an unknown id."""
+        rows = self.store._all("SELECT author FROM messages WHERE id = ?", (int(message_id or 0),))
+        return str(rows[0]["author"] or "") if rows else ""
+
     def text(self, message_id: int) -> str | None:
         """The text of one owner message (secrets the owner marked are removed); None unless it is the owner's own."""
         rows = self.store._all("SELECT id, content FROM messages WHERE id = ? AND author = ?", (int(message_id or 0), OWNER))

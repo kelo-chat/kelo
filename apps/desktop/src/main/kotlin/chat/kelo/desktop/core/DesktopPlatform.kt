@@ -66,5 +66,5 @@ object DesktopPlatform {
     }
 
     /** The name this device gets in 마이 → 내 기기: the computer's model, e.g. "MacBook Pro" (never the host name). */
-    fun deviceName(): String = ComputerModel.current(os).take(30)
+    fun deviceName(): String = ComputerModel.current(os)
 }

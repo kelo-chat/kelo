@@ -5,6 +5,7 @@
     <string name="pay_step_title_otp">인증번호를 입력해 주세요</string>
     <string name="pay_step_title_passkey">패스키로 확인해 주세요</string>
     <string name="pay_step_title_pin">결제 비밀번호를 입력해 주세요</string>
+    <string name="pay_steps_earlier">이미 끝난 이전 결제 단계: %1$d개</string>
     <string name="pay_step_copy">코드 복사</string>
     <string name="pay_step_tap_copy">코드를 누르면 복사돼요</string>
     <string name="pay_step_copied">복사했어요</string>

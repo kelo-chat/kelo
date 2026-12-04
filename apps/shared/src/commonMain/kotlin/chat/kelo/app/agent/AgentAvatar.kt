@@ -88,6 +88,6 @@ class AgentAvatar(private val sessions: Sessions) {
     }
 
     companion object {
-        const val MAX_BYTES = 2_000_000L
+        const val MAX_BYTES = 2_000_000L   // OPEN: code constant server avatar.py MAX_BYTES, not a provable source kind
     }
 }

@@ -220,7 +220,7 @@ object PhoneCalendarSync {
         )
         val rows = mutableListOf<PhoneEvent>()
         cr.query(uri, cols, "${CalendarContract.Instances.VISIBLE} = 1", null, "${CalendarContract.Instances.BEGIN} ASC")?.use { c ->
-            while (c.moveToNext() && rows.size < PhoneCalendarRules.MAX_EVENTS * 2) {
+            while (c.moveToNext()) {
                 rows += PhoneEvent(
                     eventId = c.getLong(0), title = c.getString(1).orEmpty(), beginMs = c.getLong(2), endMs = c.getLong(3),
                     allDay = c.getInt(4) == 1, location = c.getString(5).orEmpty(), calendar = c.getString(6).orEmpty(),

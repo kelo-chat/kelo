@@ -1153,6 +1153,8 @@ SRC = REPO / "server" / "src" / "assistant"
 UPDATER_NEVER_RUNS = {
     ("cli.py", "ensure_secret_key", "cryptography.fernet"),   # Instances.create (a new copy): the updater never creates copies
     ("cli.py", "_choose_resources", "assistant.limits"),       # `assistant setup` on the server machine
+    ("cli.py", "setup", "assistant.host_locale"),              # `assistant setup` on the server machine: the updater never runs setup
+    ("instances.py", "create", "assistant.host_locale"),       # Instances.create (a new copy): the updater never creates copies
     ("cli.py", "_create_ui", "assistant.wizard"),              # the setup wizard
     *(("cli.py", "main", f"assistant.{m}") for m in (          # the terminal CLI's commands (the updater's entrypoint is updater_service)
         "wizard", "nest_cli", "review_cli", "eval_cli", "version", "app_releases", "downloads", "notices", "updater_setup", "manage",

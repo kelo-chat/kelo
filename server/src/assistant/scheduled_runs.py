@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from collections.abc import Callable, Iterable
 from typing import Any
 
+from .compaction import is_context_error
 from .i18n import N_, t
 from .reflection import find_quote
 from .run_blocks import Block
@@ -28,17 +29,12 @@ from .run_blocks import Block
 log = logging.getLogger("uvicorn.error")
 
 NO_REPLY = "NO_REPLY"
-REPORT_MAX = 4000       # characters of the working report the closing request reads
-TEXT_MAX = 1500         # characters of the text told to the owner
-PROMPT_MAX = 1500       # characters of the schedule's own instructions the closing request reads
-REPLY_MAX = 3000        # characters of a reply the promise check reads
-USER_MAX = 1000         # ...and of the user's last message it is shown with
 PROMISE_CHECK = True    # the promise check after an attended reply (one short model request); the test conftest turns it off
 
 
 # The tools that put something in front of the owner, and the tools whose success makes a later action real. Declared here, by name,
 # once; `declare(tools)` sets the two flags on the tool objects the app assembled.
-REACHES_OWNER = frozenset({"quick_replies", "await_reply", "compare_options", "react", "offer_post"})
+REACHES_OWNER = frozenset({"quick_replies", "await_reply", "compare_options", "show_trip", "react", "offer_post"})
 KEEPS_PROMISE = frozenset({"schedule_create", "schedule_update", "watch_add", "watch_enable", "watch_update", "event_reminders_set", "delegate", "worker_message"})
 
 
@@ -131,18 +127,18 @@ def parse_decision(raw: Any) -> Decision | None:
         return Decision(False)
     text = raw.get("text")
     if raw.get("outcome") == "tell" and isinstance(text, str) and text.strip():
-        return Decision(True, text.strip()[:TEXT_MAX])
+        return Decision(True, text.strip())
     if raw.get("outcome") == "blocked" and isinstance(text, str) and text.strip():
         block = Block.parse({"reason": raw.get("reason"), "on": raw.get("on")})
         if block is not None:
-            return Decision(True, text.strip()[:TEXT_MAX], block=block)
+            return Decision(True, text.strip(), block=block)
     return None
 
 
 def from_report(report: str) -> Decision:
     """The decision when no model could decide: the working report itself (NO_REPLY or nothing written = nothing to tell)."""
     text = (report or "").strip()
-    return Decision(False, by="report") if not text or text == NO_REPLY else Decision(True, text[:TEXT_MAX], by="report")
+    return Decision(False, by="report") if not text or text == NO_REPLY else Decision(True, text, by="report")
 
 
 class Closer:
@@ -153,24 +149,31 @@ class Closer:
 
     async def close(self, name: str, prompt: str, report: str, evidence: RunEvidence) -> Decision:
         report = (report or "").strip()
-        user = json.dumps({"job_name": name, "job_instructions": (prompt or "")[:PROMPT_MAX],
-                           "report": "" if report == NO_REPLY else report[:REPORT_MAX], "evidence": evidence.as_dict()},
+        user = json.dumps({"job_name": name, "job_instructions": prompt or "",
+                           "report": "" if report == NO_REPLY else report, "evidence": evidence.as_dict()},
                           ensure_ascii=False)
+        too_big = False
         try:
             got = parse_decision(await self.ask(CLOSE_SYSTEM, user))
         except Exception as e:  # noqa: BLE001 - the report decides
             log.debug("closing request failed: %s: %s", type(e).__name__, str(e)[:160])
             got = None
-        decision = got or from_report(report)
+            too_big = is_context_error(e)   # the closing request itself does not fit: the report is not read here (the task keeps it)
+        if too_big and report and report != NO_REPLY:
+            decision = Decision(True, "", by=TOO_BIG)   # a line that the report is in the task (finish_closed words it)
+        else:
+            decision = got or from_report(report)
         if decision.block is not None and decision.block not in evidence.blocks:   # a blocker the tools did not report is never recorded
             decision = Decision(decision.tell, decision.text, by="guard")
         if not decision.tell and not evidence.clean:   # guard: a failed or skipped step is never closed as "nothing"
-            text = report[:TEXT_MAX] if report and report != NO_REPLY else ""
+            text = report if report and report != NO_REPLY else ""
             return Decision(True, text, by="guard")
         return decision
 
 
 # ------------------------------------------------------------------------------------------------ a run that handed its work on
+TOO_BIG = "too_big"   # Decision.by of a closing request that did not fit: the report is kept in the task, the owner is told that
+TOO_BIG_LINE = N_("The report is too long to send here. It is in the task: {title}")
 HANDED_LINE = N_("Background job")   # the run's history line while its work goes on in a job (the same words as task_permission.HANDED_LABEL)
 STOPPED_LINE = N_("Stopped")
 
@@ -376,7 +379,7 @@ class PromiseJudge:
         text = (reply or "").strip()
         if not PROMISE_CHECK or not text or text == NO_REPLY or ends_with_question(text):
             return Verdict()
-        asked_in = {"user_message": (user_message or "").strip()[-USER_MAX:], "reply": text[-REPLY_MAX:]}
+        asked_in = {"user_message": (user_message or "").strip(), "reply": text}
         if steps is not None:
             asked_in["in_order"] = steps
         try:
@@ -390,13 +393,3 @@ class PromiseJudge:
     async def promised(self, reply: str, user_message: str = "", steps: list[dict[str, str]] | None = None) -> str:
         """The reply's own words that promised to do something later on its own ("" when nothing): judge().promise."""
         return (await self.judge(reply, user_message, steps)).promise
-        asked_in = {"user_message": (user_message or "").strip()[-USER_MAX:], "reply": text[-REPLY_MAX:]}
-        if steps is not None:   # the reply's sentences and the steps it took, in order (reply_text.ReplyText.timeline)
-            asked_in["in_order"] = steps
-        asked = json.dumps(asked_in, ensure_ascii=False)
-        try:
-            quote = parse_promise(await self.ask(PROMISE_SYSTEM, asked)) or ""
-            return (find_quote(quote, [text]) or "") if quote else ""
-        except Exception as e:  # noqa: BLE001 - a check never breaks a reply
-            log.debug("promise check failed: %s: %s", type(e).__name__, str(e)[:160])
-            return ""

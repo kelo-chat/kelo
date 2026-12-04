@@ -449,6 +449,22 @@ async def test_secret_in_message_is_not_kept(rig):
         assert not [m for m in r.app_messages() if "sk-ant" in m[1]] and not r.seen
 
 
+async def test_a_too_long_messenger_message_gets_the_too_long_sentence(rig):
+    from fastapi import HTTPException
+
+    async with rig() as r:
+        await r.pair()
+
+        async def refuse(*_a, **_kw):
+            raise HTTPException(413, {"code": "message_too_long", "tokens": 9, "window": 10,
+                                     "message": "This message is too long for this model (9 of 5 tokens)."})
+        r.mgr.prepare_talk = refuse
+        r.fake.push(msg("hello", update_id=3))
+        await until(lambda: len(r.sent()) >= 2)
+        assert r.sent()[-1] == "This message is too long for this model (9 of 5 tokens)."
+        assert not [m for m in r.app_messages() if m[1] == "hello"]
+
+
 async def test_consent_missing_line(rig):
     async with rig(provider="anthropic", consent=False) as r:
         await r.pair()

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The trip card under a message (server trip_card.py; TripCardView, TripCardRules): one word, line or plural per key. -->
+<resources>
+    <plurals name="trip_card_next_day">
+        <item quantity="other">+%1$d일</item>
+    </plurals>
+    <string name="trip_card_duration">%1$d시간 %2$d분</string>
+    <string name="trip_card_reference">예약 번호 %1$s</string>
+    <string name="trip_card_zone_unknown">시간대를 알 수 없음</string>
+    <string name="trip_card_status_scheduled">예정</string>
+    <string name="trip_card_status_delayed">지연</string>
+    <string name="trip_card_status_departed">출발함</string>
+    <string name="trip_card_status_landed">도착함</string>
+    <string name="trip_card_status_cancelled">취소됨</string>
+    <string name="trip_card_status_diverted">회항</string>
+    <string name="trip_card_gate">게이트 %1$s</string>
+    <string name="trip_card_terminal">터미널 %1$s</string>
+    <string name="trip_card_expected">예상 %1$s</string>
+    <string name="trip_card_departed_at">%1$s 출발</string>
+    <string name="trip_card_checked_page">상태 페이지 %1$s, %2$s 확인</string>
+    <string name="trip_card_checked">%1$s 상태 확인</string>
+    <string name="trip_card_from_mail">%1$s에서 온 메일, %2$s</string>
+    <string name="trip_card_unconfirmed">메일에 이 여행과 다른 내용이 있으며, 아직 확인되지 않았습니다</string>
+    <string name="trip_card_kind_flight">항공편</string>
+    <string name="trip_card_kind_trip">여행</string>
+    <string name="trip_card_kind_stay">숙소</string>
+    <string name="trip_card_kind_train">기차</string>
+    <string name="trip_card_kind_parcel">택배</string>
+    <string name="trip_card_kind_other">예약</string>
+</resources>

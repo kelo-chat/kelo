@@ -63,7 +63,7 @@ struct ChatAskCard: View {
         let text = !title.isEmpty && origin != .chat ? L(R.string.chat_ask_titled, head, title) : head
         return HStack(alignment: .firstTextBaseline, spacing: 6) {
             KeloIconView(origin == .schedule ? .calendar : .work, size: 14, tint: c.muted)
-            Text(text).font(KeloFont.label).foregroundStyle(c.muted).lineLimit(2)
+            ApprovalValueText(text).font(KeloFont.label).foregroundStyle(c.muted)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .accessibilityElement(children: .combine)
@@ -84,11 +84,11 @@ struct ChatAskCard: View {
     @ViewBuilder private func deviceCheck(_ a: PendingApproval) -> some View {
         HStack(alignment: .top, spacing: 8) {
             KeloIconView(.user, size: 22, tint: c.accent)
-            Text(a.event.ask.isEmpty ? L(R.string.handover_device_open) : a.event.ask).font(KeloFont.titleMedium).foregroundStyle(c.ink)
+            ApprovalValueText(a.event.ask.isEmpty ? L(R.string.handover_device_open) : a.event.ask).font(KeloFont.titleMedium).foregroundStyle(c.ink)
                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
         }
         if let detail = a.event.detail, !detail.isEmpty {
-            Text(detail).font(KeloFont.body).foregroundStyle(c.muted).fixedSize(horizontal: false, vertical: true)
+            ApprovalValueText(detail).font(KeloFont.body).foregroundStyle(c.muted).fixedSize(horizontal: false, vertical: true)
         }
         if a.askedAt > 0 { asked(a) }
         PrimaryButton(L(R.string.handover_device_open), enabled: !ask.working, action: onSolve)
@@ -101,12 +101,12 @@ struct ChatAskCard: View {
         let approveStep = a.event.check?.isApproveStep == true
         HStack(alignment: .top, spacing: 8) {
             KeloIconView(verify ? .shield : .user, size: 22, tint: c.accent)
-            Text(L(verify ? R.string.handover_verify_title : R.string.handover_title, site)).font(KeloFont.titleMedium).foregroundStyle(c.ink)
+            ApprovalValueText(L(verify ? R.string.handover_verify_title : R.string.handover_title, site)).font(KeloFont.titleMedium).foregroundStyle(c.ink)
                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
         }
         let step = a.event.check?.name ?? ""
         if verify && !step.isEmpty {
-            Text(step).font(KeloFont.body).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
+            ApprovalValueText(step).font(KeloFont.body).foregroundStyle(c.ink).fixedSize(horizontal: false, vertical: true)
         }
         Text(L(approveStep ? R.string.handover_verify_approve_body : (verify ? R.string.handover_verify_body : R.string.handover_body))).font(KeloFont.body).foregroundStyle(c.muted)
             .fixedSize(horizontal: false, vertical: true)
@@ -135,12 +135,12 @@ struct ChatAskCard: View {
             HStack(alignment: .top, spacing: 8) {
                 KeloIconView(.shield, size: 22, tint: c.accent)
                 let w = a.event.label.isEmpty ? a.event.name : a.event.label
-                Text(TurnEvent.ApprovalRequest.question(a.event.ask) ?? L(R.string.chat_approval_ask,
+                ApprovalValueText(TurnEvent.ApprovalRequest.question(a.event.ask) ?? L(R.string.chat_approval_ask,
                        AskWords.askWord(w, language: appLanguageCode()), AskWords.objectParticle(w)))
                     .font(KeloFont.titleMedium).foregroundStyle(c.ink)
                     .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
             }
-            if !a.site.isEmpty && a.event.lines.isEmpty { MutedText(a.site, small: true) }
+            if !a.site.isEmpty && a.event.lines.isEmpty { ApprovalValueText(a.site).font(KeloFont.small).foregroundStyle(c.muted) }
             if let pre = a.event.preapproval { PreapprovalFacts(pre) } else if let e = a.event.editable {
                 ApprovalFacts(lines: ApprovalEditRules.withoutMessage(a.event.lines, e), detail: nil)
                 EditableMessageBlock(approvalId: a.id, editable: e, enabled: !ask.working)

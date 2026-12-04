@@ -5,6 +5,7 @@
     <string name="pay_step_title_otp">Saisis le code à usage unique</string>
     <string name="pay_step_title_passkey">Confirme avec ta clé d\'accès</string>
     <string name="pay_step_title_pin">Saisis ton code de paiement</string>
+    <string name="pay_steps_earlier">Étapes de paiement précédentes terminées : %1$d</string>
     <string name="pay_step_copy">Copier le code</string>
     <string name="pay_step_tap_copy">Touche le code pour le copier</string>
     <string name="pay_step_copied">Copié</string>

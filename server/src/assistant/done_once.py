@@ -50,6 +50,7 @@ from .agent.fence import split
 from .effects import Effect, effect_of
 from .i18n import N_
 from .outside_rule import OWNER_SOURCES
+from .tool_error import ToolError
 
 log = logging.getLogger(__name__)
 
@@ -184,7 +185,8 @@ class ActionFingerprint:
     def _body(cls, effect: Effect, tool: str, args: dict[str, Any], page: PageStep | None) -> Any:
         if tool == "email_send":   # the subject, the body and the attachments by name
             return {"subject": squash(args.get("subject")), "text": squash(effect.text or args.get("body")),
-                    "files": sorted(cls._names(args.get("attachments")))}
+                    "files": sorted(cls._names(args.get("attachments"))),
+                    **cls._content(args.get("attachments"))}
         if page is not None or tool in BROWSER_STEPS:   # the site is a target; the class, the page's path and the typed or clicked words
             page = page or PageStep("")
             body = {"commit": page.commit, "path": page.path.rstrip("/"),
@@ -196,6 +198,15 @@ class ActionFingerprint:
         if tool == "phone_send_text":
             return {"text": squash(effect.text or args.get("text"))}
         return cls.normalise(args)
+
+    @staticmethod
+    def _content(value: Any) -> dict[str, Any]:
+        """What the attached files hold (their hashes): the same send with another file is another send. Empty (no key) without files, so
+        an earlier fingerprint of a mail without attachments stays the same."""
+        if not value:
+            return {}
+        from .mail_attachments import content_digests
+        return {"content": [list(x) for x in content_digests(value)]}
 
     @staticmethod
     def _names(value: Any) -> list[str]:
@@ -414,7 +425,7 @@ class TurnAsks:
             return self._cache[key]
         got = Asks()
         try:
-            answer = await self.ask(ASK_SYSTEM, json.dumps({"message": text[:2000]}, ensure_ascii=False)) if self.ask is not None else None
+            answer = await self.ask(ASK_SYSTEM, json.dumps({"message": text}, ensure_ascii=False)) if self.ask is not None else None
         except Exception:  # noqa: BLE001 - unavailable: fail closed
             answer = None
         if isinstance(answer, dict) and set(answer) == {"count", "kinds"}:
@@ -645,6 +656,7 @@ class Attempt:
     def __init__(self, once: DoneOnce, tool: str, record_id: int = 0, block: str = "", note: str = "", *, run: str = "", watch: int = 0):
         self.once, self.tool, self.record_id, self.block, self.note = once, tool, record_id, block, note
         self.run, self.watch = run, watch   # watch: the record of this run's click that opened a pop-up (a plain click after it may decline it)
+        self.state = ""   # what settle read the result as (done | unknown | failed); "" until then
 
     def release(self) -> None:
         """Called when the handler's call is over, however it ended (a cancel included): the step is no longer in flight."""
@@ -667,6 +679,7 @@ class Attempt:
         try:
             outcome = self.once.reader.of(self.tool, result)
             detail = outcome.detail or ("" if outcome.state == "done" else self.once.reader.detail(result))
+            self.state = outcome.state
             note = self.once.after(self.record_id, outcome, detail)
             if outcome.detail == OPENED_DETAIL:   # a committing step's pop-up: a plain click after it may decline it (watch)
                 self.once.opened[self.run] = self.record_id
@@ -836,16 +849,16 @@ class DoneOnce:
             try:
                 rid = int(args.get("id"))
             except (TypeError, ValueError):
-                return "Error: id is the number from the unknown-result line."
+                return ToolError("Error: id is the number from the unknown-result line.")
             outcome = str(args.get("outcome") or "").strip().lower()
             if outcome not in ("done", "not_done"):
-                return "Error: outcome is done (it went out) or not_done (it did not)."
+                return ToolError("Error: outcome is done (it went out) or not_done (it did not).")
             rec = self.ledger.get(rid)
             if rec is None:
                 open_ids = ", ".join(str(r.id) for r in self.ledger.open_unknown(within_s=DAY)) or "none"
-                return f"Error: no record {rid}. Open unknown results: {open_ids}."
+                return ToolError(f"Error: no record {rid}. Open unknown results: {open_ids}.")
             if rec.state != "unknown":
-                return f"Error: record {rid} is already {rec.state}; only an unknown result is marked."
+                return ToolError(f"Error: record {rid} is already {rec.state}; only an unknown result is marked.")
             if outcome == "done":
                 self.ledger.mark(rid, "done", outside_id=str(args.get("outside_id") or "").strip(), detail="checked: it went through", checked=True)
                 return f"Noted: record {rid} is done. Do not do it again."

@@ -121,8 +121,6 @@ public enum StepResult: Equatable, Sendable { case done, gone, failed }
 public enum FollowupRules {
     /// Snooze when the server names no time.
     public static let defaultSnoozeMinutes = 60
-    /// The most buttons under one message or card.
-    public static let maxButtons = 4
 
     /// What an action does, or nil when it lacks what it needs (an approve without an approval, a login without a name) or is a kind
     /// this app does not know. A follow-up's own id stands in when the action names none (`ownId`).
@@ -141,7 +139,7 @@ public enum FollowupRules {
         }
     }
 
-    /// The buttons to show: the usable actions, each step once, at most `maxButtons`.
+    /// The buttons to show: the usable actions, each step once; every one the server sent is shown.
     public static func buttons(_ actions: [FollowupAction], ownId: String = "") -> [(action: FollowupAction, step: FollowupStep)] {
         var seen = Set<FollowupStep>()
         var out: [(action: FollowupAction, step: FollowupStep)] = []
@@ -149,7 +147,6 @@ public enum FollowupRules {
             guard let s = step(a, ownId: ownId), !seen.contains(s) else { continue }
             seen.insert(s)
             out.append((a, s))
-            if out.count == maxButtons { break }
         }
         return out
     }

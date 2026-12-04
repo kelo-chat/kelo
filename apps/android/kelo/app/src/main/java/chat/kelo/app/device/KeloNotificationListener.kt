@@ -32,6 +32,7 @@ class KeloNotificationListener : NotificationListenerService() {
         )
         if (sbn.packageName != packageName && !seen.ongoing) prefs.noteSeen(sbn.packageName, label)
         if (!DeviceRules.forward(seen, packageName, prefs.excluded)) return
+        NoteBuffer.init(applicationContext)
         NoteBuffer.add(seen)
         DeviceSync.noteArrived(applicationContext)
     }

@@ -495,7 +495,7 @@ fun MessageSheet(onSend: (String) -> Unit, onClose: () -> Unit) {
         Column(Modifier.fillMaxWidth().imePadding().padding(start = 20.dp, end = 20.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(string(Res.string.work_job_answer), style = MaterialTheme.typography.titleMedium, color = c.ink)
             Text(string(Res.string.work_job_answer_hint), style = MaterialTheme.typography.bodySmall, color = c.muted)
-            KeloTextField(text, { text = it }, string(Res.string.work_job_answer_placeholder), singleLine = false, maxLength = 4000)
+            KeloTextField(text, { text = it }, string(Res.string.work_job_answer_placeholder), singleLine = false)
             PrimaryButton(string(Res.string.work_job_answer_send), enabled = text.isNotBlank(), onClick = { onSend(text); onClose() })
         }
     }

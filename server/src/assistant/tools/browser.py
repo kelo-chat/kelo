@@ -53,7 +53,8 @@ from ..browser_devices import accept_language
 from ..browser_identity import identity_for as _chrome_override
 from .child_targets import FRAME_TYPE, ChildTargets
 from ..agent.loop import ToolStopped, ToolTimeout
-from ..agent.fence import data
+from ..agent.fence import MAX_TOOL_OUTPUT_CHARS, data, label, text_window
+from ..button_text import button_text
 from ..data_trail import USES_PARAM
 from ..effects import ALWAYS_ASKS
 from ..i18n import N_, t
@@ -61,7 +62,7 @@ from ..signin_state import CLEAN_READINGS, still_signing_in
 from .challenge import (CHECK_TRIES, PROBE_JS, Challenge, blocked, blocked_again_note, blocked_note, check_boxes, detect, handover_note,
                         note_for, signed_out_note, try_note)
 from . import humanize as human
-from .checkout import ANOTHER_PURCHASE, PRESS_WITH_SUBMIT, REFUSAL, PageControls, after_press, frame_key, guarded, page_of, path_stopped
+from .checkout import after_press, ANOTHER_PURCHASE, CONTINUE_WITH_SUBMIT, FRAME_CAP, frame_key, FRAME_SECONDS, guarded, MIN_FRAME, ONE_PAYMENT, opened_by_press, page_of, PageControls, path_stopped, PRESS_WITH_SUBMIT, REFUSAL, shown_frames
 from .holds import HANDS_WAIT_SECONDS
 from .commits import TARGET_JS, click_route, judge_type, kind_of_verdict, label_of, pressable
 from .downloads import DownloadArea
@@ -77,12 +78,15 @@ from .page_paths import NO_ELEMENT, PATH_OF_JS, with_path
 from .page_tree import controls_only, for_reading, frame_hosts, frame_of, interactive_refs, ref_boxes, ref_name, ref_of, ref_selector, ref_words
 from .page_tree import tree_find, tree_part_of, tree_parts
 from .page_dialogs import DIALOG_ONLY_NOTE, TabDialogs, answer_for, dialog_note, live_view
+from ..tool_error import ToolError
 
 log = logging.getLogger("assistant.browser")
 
 BLOCKED_HOSTNAMES = {"localhost", "host.docker.internal", "gateway.docker.internal", "metadata.google.internal"}
-MAX_TEXT_CHARS = 12_000
+MAX_TEXT_CHARS = MAX_TOOL_OUTPUT_CHARS   # a page's plain text: one tool result (read on by start)
 MAX_TREE_CHARS = 20_000           # a page reading as its accessibility tree with refs (page_tree.py): longer than plain text
+
+
 SNAPSHOT_MS = 4_000               # how long reading that tree may take before the page's plain text is shown instead
 LOOK_WIDTH = 1024                 # browser_look: a picture of the visible page with a box and its ref on each control
 LOOK_BYTES = 400_000
@@ -102,6 +106,8 @@ SITE_TAB_PREFIX = "task:watch-site:"   # a watcher's background tab for one site
 SITE_TAB_IDLE_SECONDS = 600.0    # a site tab a crash left behind: the tab sweeper closes it when unused this long (backstop only)
 SITE_FETCH_TIMEOUT_MS = 20_000
 TAB_SWEEP_SECONDS = 60.0         # how often the server's sweeper looks for tabs to close (the count of tabs is not limited)
+# OPEN: no source found for these two values (reviews/kelo-self-imposed-limits.md:645-646; first commit 337a01b4). The window below covers the steps that
+# finish an allowed purchase and do not pay for a checkout_review payment (those are checkout_submit's). Value unchanged; not decided by this card.
 PURCHASE_WINDOW_SECONDS = 180.0   # after an allowed purchase: how long the clicks that finish it need no second card...
 PURCHASE_WINDOW_ACTIONS = 4       # ...and how many of them
 CARD_MIN_INTERVAL = 2.0           # seconds between two browser cards of one tab
@@ -138,6 +144,14 @@ POPUP_WAIT_SECONDS = 0.4          # after a click: how long a new window may tak
 POPUP_NOTE = "[The click opened a new window ({url}); you are in it now (same sign-ins). When it closes you are back on the page that opened it.]"
 TIMEOUT_NOTE = ("[The owner's control of this tab timed out (their screen went away), so it came back to you; they may not have finished "
                 "what they were doing.]")
+# Any action that changes this task's tab set lists the tabs and the way back, and every reading names the tab it read (the 2026-11-30 incident: a
+# run followed a link into a third tab and never found its way back to the page it left). General words: no site is named.
+# The ids, the active mark and the opener are the app's own words; each tab's title and address are what its page gives, so they are one fenced block.
+TABS_NOTE = ("[Open tabs (* = the one you act in):\n{ids}\nEach tab's title and address as its page gives them, one tab per line:\n{rows}\n"
+             "To go to another tab: browser_tabs with action switch and its tab id (browser_tabs list shows them again).]")
+# the facts of a repeated reading (observed, no threshold): how often this page text was read, and which tabs are open: no advice, no switch
+SAME_READING_NOTE = "[This page's text (address and content) is the same as in an earlier reading of it in this task's window: it has been read {n} times.]"
+TABS_FACTS = ("[Open tabs (* = the one you act in):\n{ids}\nEach tab's title and address as its page gives them, one tab per line:\n{rows}]")
 TAB_CLOSED_NOTE = "[The tab you were in closed; you are now in tab {id}: {title}. browser_tabs lists this task's tabs.]"
 # a browser that restarted (or crashed) under a job: its tab is a new blank page; the first acting step waits until the page is read (job_cuts.py)
 BROWSER_LOST_NOTE = ("[The browser restarted and this tab's page was lost; this is a new blank tab. Your last page was {url}. Sign-ins are "
@@ -336,6 +350,11 @@ SITE_FETCH_JS = r"""async (a) => {
     return { status: r.status, contentType: r.headers.get('content-type') || '', text: text.slice(0, a.cap), headers: h, url: r.url };
   } finally { clearTimeout(timer); }
 }"""
+
+
+async def _accept_pop_up(message: str, url: str) -> tuple[str, str]:
+    """A native pop-up of a press with no approved payment behind it: accepted as before (purchase.answer_press_dialog judges one that pays)."""
+    return "ok", ""
 
 
 class BrowserPolicyError(Exception):
@@ -908,7 +927,7 @@ def changed_lines(old: str, new: str, *, context: int = CHANGE_CONTEXT, max_shar
         last = j
     if gone:
         shown = "\n".join(gone)
-        out.append("[No longer on the page:]\n" + (shown[:1500] + " …" if len(shown) > 1500 else shown))
+        out.append("[No longer on the page:]\n" + shown)     # whole: the result's one size and its own note apply (agent/loop.py)
     return "\n".join(out)
 
 
@@ -972,6 +991,32 @@ _NO_INPUT = ("could not put the files into {selector!r}: it is not a file input,
             "picker, and the page has no file input that takes them. Read the page again and pass the button that adds a photo or video.")
 
 
+@dataclass
+class PayPress:
+    """The press record of one approved checkout_review payment on a tab (card p-pay-direct-click, Revision 1): one approval = one order = one
+    charge. checkout_submit presses the recorded control once and at most ANSWERS the confirmation that press itself opened, once."""
+    rid: str                                  # the review id this record belongs to
+    site: str                                 # the registrable site of the approval's merchant origin
+    approval: PageControls                    # the controls at the approval
+    pressed: bool = False                     # checkout_submit pressed the recorded control
+    baseline: PageControls | None = None      # the controls read as that press began
+    answered: str = ""                        # "" = no confirmation answered yet; else how the first one was answered: carry | ref | dialog
+    answers: int = 0                          # the confirmations answered under this approval (the ledger's count is the stop)
+    awaiting: tuple[str, ...] = ()            # the labels of the controls the press left open (the confirmation); named on every later page result
+    before: frozenset = frozenset()           # (ref, words) of the page reading as the press began: a control not in it is one the press brought up
+    third: bool = False                       # a further confirmation was refused (the ledger's bound): the run and the owner are told it was not pressed
+    slot: tuple[str, str, str, str] | None = None   # (frame key, CSS path, its words, the question around it) as answered: confirm_step.unchanged / ConfirmControl.answered
+
+
+def tabs_block(rows: list[dict[str, Any]], *, facts: bool = False) -> str:
+    """TABS_NOTE for these tabs: each id, the active mark and the opener written by code outside the fence, each tab's title and address (what
+    its page chose) cleaned to one line and fenced as one block, one tab to a line, nothing cut."""
+    ids = "\n".join(f"{'*' if r['active'] else ' '} {r['id']}" + (f" (opened from {r['opener']})" if r["opener"] else "") for r in rows)
+    # one label per tab: each row is fenced with its own budget, so one long title or address never takes the others' rows (or the page's text)
+    return (TABS_FACTS if facts else TABS_NOTE).format(ids=ids, rows="\n".join(label(
+        f"{'*' if r['active'] else ' '} {r['id']}: {button_text(r['title']) or '(no title)'} | {button_text(r['url']) or '(blank)'}") for r in rows))
+
+
 class BrowserSession:
     """Lazy connection to the browser container; one page (tab) per device that uses it."""
 
@@ -1005,7 +1050,12 @@ class BrowserSession:
         self._purchase: dict[str, tuple[str, float, int]] = {}   # device -> (host, until, clicks left) after an allowed purchase
         # device -> (pressed, controls) of a payment checkout_review approved: whether checkout_submit has pressed its recorded control,
         # and the controls the page showed at the approval (checkout.CONTROLS_JS). Lives as long as the purchase window
-        self._pay_press: dict[str, tuple[bool, frozenset[str]]] = {}
+        self._pay_press: dict[str, PayPress] = {}   # tab -> the approved payment's press record
+        self.on_asked_again: Callable[[str], None] = lambda rid: None   # (review id) the site asked again after the confirmation was answered
+        # a native confirm pop-up of the approved payment's press: True only when the ledger recorded this answer (purchase.py, before the
+        # pop-up is accepted); without purchase tools (no press can be made) the pop-up is answered as it was before the ledger existed
+        self.press_dialog: Callable[[str, str], Awaitable[tuple[str, str]]] = _accept_pop_up   # (message, url) -> (answer, why); purchase.py judges it
+        self._submitting: set[str] = set()   # tabs whose checkout_submit is pressing right now (a native pop-up of its press is answered OK)
         # device -> the address where checkout_review could not pin down the pay control (payment_path_failed, path_refusal)
         self._path_failed: dict[str, str] = {}
         self._last_card: dict[str, float] = {}                   # device -> when its last browser card went out
@@ -1041,6 +1091,7 @@ class BrowserSession:
         # ---- S6: what the pages are, and what the browser is set up with (see the notes at each method)
         self._doc: dict[str, tuple[int, dict[str, str]]] = {}   # tab -> (status, headers) of its main document's last response
         self._notes: dict[str, list[str]] = {}                   # tab -> lines for its next page reading (e.g. what the user did by hand)
+        self._tabs_noted: set[str] = set()                       # tabs whose next reading already carries a tab list (set by code, read by the reading)
         self._site_locks: dict[str, asyncio.Lock] = {}           # site tab -> one request at a time (site_fetch)
         self._opened: dict[str, str] = {}   # tab -> the address last opened in it (kept apart from its target, see target_id)
         self._checks: dict[str, tuple[str, float]] = {}          # tab -> (bot check vendor, when it was announced)
@@ -1108,6 +1159,7 @@ class BrowserSession:
         self.active_listeners: list[Callable[[str], Any]] = []  # told when a key's active tab changes (live view, VNC)
         self._popup_setup: dict[str, asyncio.Future] = {}      # tab -> the setup of the window it just moved into (watch, language)
         self._unchanged: dict[str, bool] = {}                    # tab -> its last click changed nothing (NO_CHANGE_NOTE)
+        self._seen_readings: dict[str, dict[int, int]] = {}      # window -> hash of a page reading (address + text) -> how many times it was read (A2)
         self._last_text: dict[str, tuple[str, str]] = {}         # tab -> (page address, its text) of the last reading the agent got
         self._ref_words: dict[str, dict[str, str]] = {}          # tab -> {ref: 'role "name"'} of its last reading with refs (page_tree)
         self._last_clicked: dict[str, str] = {}                  # tab -> the name of the element its last click named (the item last opened)
@@ -1496,12 +1548,12 @@ class BrowserSession:
             return bool(args.get("submit")) and bool(info.get("in_form"))
         return bool(info.get("submits"))
 
-    async def judged_kind(self, info: dict[str, Any]) -> str:
+    async def judged_kind(self, info: dict[str, Any], *, scene: bool = False) -> str:
         """The commit kind the step judge gives a control ("" = nothing to ask for; "unknown" = the judge could not answer, or there is
         none wired: the owner is asked, never a pass)."""
         if self.step_judge is None:
             return "unknown"
-        verdict = await self.step_judge.web(info)
+        verdict = await (self.step_judge.web(info, scene=True) if scene else self.step_judge.web(info))
         return kind_of_verdict(verdict, info)
 
     async def click_kind(self, info: dict[str, Any] | None, words: str) -> str:
@@ -1589,6 +1641,8 @@ class BrowserSession:
         info = await self.read_target(selector)
         if info is None:
             return None
+        if (held := await self.confirm_refusal(info, selector)) is not None:
+            return held   # the approved payment's confirm step is checkout_submit's, never a plain click
         outside = self.refused_outside(info)
         if self.is_loose_enter(tool, info, args):
             # Enter outside a form that pays: the schedule's ordered purchase (or the approved payment's tab) goes to the payment path,
@@ -1665,6 +1719,8 @@ class BrowserSession:
             return None
         ordered = self.ordered_here()
         for info in await self._point_infos(tool, args):
+            if (held := await self.confirm_refusal(info)) is not None:
+                return held
             outside = self.refused_outside(info)
             if self.is_point_submit(info) or ((ordered or outside) and info is not None and click_route(info)):
                 verdict = await self.step_judge.web(info)
@@ -1865,9 +1921,11 @@ class BrowserSession:
     def current_host(self) -> str:
         return (urlsplit(self.current_url()).hostname or "").lower()
 
-    def allow_purchase(self, host: str, seconds: float = PURCHASE_WINDOW_SECONDS, actions: int = PURCHASE_WINDOW_ACTIONS) -> None:
+    def allow_purchase(self, host: str, seconds: float = PURCHASE_WINDOW_SECONDS, actions: int = PURCHASE_WINDOW_ACTIONS, *,
+                       keep_press: bool = False) -> None:
         self._purchase[browser_owner.get()] = (host.lower(), time.monotonic() + seconds, actions)
-        self._pay_press.pop(browser_owner.get(), None)   # a new approval's window: an older approval's press record ends with its own
+        if not keep_press:   # a new approval's window: an older approval's press record ends with its own (a code step's window keeps it)
+            self._pay_press.pop(browser_owner.get(), None)
 
     def purchase_active(self, host: str | None = None) -> bool:
         got = self._purchase.get(browser_owner.get())
@@ -1889,17 +1947,75 @@ class BrowserSession:
         self._purchase.pop(browser_owner.get(), None)
         self._pay_press.pop(browser_owner.get(), None)
 
-    def await_press(self, controls: PageControls) -> None:
+    def await_press(self, controls: PageControls, rid: str = "", site: str = "") -> None:
         """checkout_review approved a payment on this tab (its window was just opened): its recorded control is pressed by
-        checkout_submit only. The record belongs to that one approval: it ends with its window (end_purchase, the window's time or
-        clicks running out) and when another approval opens a window (allow_purchase)."""
-        self._pay_press[browser_owner.get()] = (False, controls)
+        checkout_submit only. The record belongs to that one approval: it ends at purchase_result, when another approval opens a window
+        (allow_purchase), at browser_open and when the owner takes the tab or hands it back (end_purchase); the window's time or clicks
+        running out do not end it."""
+        self._pay_press[browser_owner.get()] = PayPress(rid, (site or "").lower(), controls)
 
-    def mark_pressed(self) -> None:
-        """checkout_submit is pressing the approved payment's recorded control: what follows on the page may finish it."""
-        got = self._pay_press.get(browser_owner.get())
-        if got is not None:
-            self._pay_press[browser_owner.get()] = (True, got[1])
+    def mark_pressed(self, baseline: PageControls | None = None) -> None:
+        """checkout_submit is pressing the approved payment's recorded control: `baseline` is what the page showed as the press began. What
+        the page then shows that is new in both belongs to the confirmation the press opened (checkout.opened_by_press)."""
+        rec = self._pay_press.get(browser_owner.get())
+        if rec is not None:
+            rec.pressed, rec.baseline = True, baseline
+            rec.before = frozenset(self._ref_words.get(browser_owner.get(), {}).items())
+
+    def mark_answered(self, how: str, slot: tuple[str, str] | None = None) -> None:
+        """A confirmation of the approval was answered (carry | ref | dialog): the note about the open one ends with it (the next open one is
+        named again by set_awaiting); how many are answered is counted here and in the ledger (may_answer_further). `slot`: the control the
+        answer clicked (frame key, CSS path); a site that asks again at that same slot is the next confirmation (confirm_step.opened)."""
+        rec = self._pay_press.get(browser_owner.get())
+        if rec is not None:
+            rec.answered = rec.answered or how
+            rec.answers += 1
+            rec.awaiting = ()
+            rec.slot = slot
+
+    def set_baseline(self, controls: PageControls) -> None:
+        """The controls the page shows just before the next answer's click: a confirmation that is not among them (nor at the approval) is the
+        one that answer opened (checkout.opened_by_press), so the next answer can be made to it."""
+        rec = self._pay_press.get(browser_owner.get())
+        if rec is not None:
+            rec.baseline = controls
+            rec.before = frozenset(self._ref_words.get(browser_owner.get(), {}).items())
+
+    def set_awaiting(self, labels: tuple[str, ...]) -> None:
+        """checkout_submit pressed, and the confirmation its press opened is open and awaits its answer: `labels` (what the controls say) are
+        named on every later page result of this tab until the answer, the result or the end of the review (the press's own note can be
+        digested out of the context)."""
+        rec = self._pay_press.get(browser_owner.get())
+        if rec is not None:
+            rec.awaiting = tuple(labels)
+
+    def awaiting_note(self) -> str:
+        """The note for a pressed approval whose confirmation is still open, on its tab and site: each awaiting control with the ref it has in
+        THIS (the latest) reading, or that it is not in this reading. "" once the confirmation is answered, or elsewhere."""
+        rec = self._pay_press.get(browser_owner.get())
+        if rec is None or not rec.pressed or not rec.awaiting or not same_site(self.current_host(), rec.site):
+            return ""
+        refs = self._ref_words.get(browser_owner.get(), {})
+        new = [ref for ref, words in refs.items() if (ref, words) not in rec.before]   # what the press brought up, by its ref in this reading
+        lines = []
+        for label in rec.awaiting:
+            found = [ref for ref in new if button_text(ref_name(refs[ref])) == label]
+            if len(found) == 1:
+                lines.append(f"{data(label)}: checkout_submit(review_id='{rec.rid}', ref='{found[0]}')")
+            else:
+                lines.append(f"{data(label)}: not in your latest reading; read the page, then checkout_submit(review_id='{rec.rid}', "
+                             "ref='<its ref in that reading>')")
+        return (" [Nothing more of this approved payment was pressed. Its confirmation is still open. To press one of these controls, "
+                "use its line: " + " ".join(lines) + " A plain click on any of them is refused. If the page shows the order is done, "
+                "call purchase_result.]")
+
+    def press_record(self) -> "PayPress | None":
+        return self._pay_press.get(browser_owner.get())
+
+    def on_pressed_site(self) -> bool:
+        """The tab's page is on the approved payment's site (another site, a payment provider's page, goes the main path)."""
+        rec = self._pay_press.get(browser_owner.get())
+        return rec is not None and same_site(self.current_host(), rec.site)
 
     def not_in_window(self, info: dict[str, Any] | None) -> str | None:
         """Why a control that pays does not ride the purchase window of the approved payment on this tab, else None:
@@ -1907,16 +2023,44 @@ class BrowserSession:
         after it, checkout.after_press: ANOTHER_PURCHASE for a control the page already showed with the same words at the approval,
         CANNOT_TELL when that cannot be told (the owner is asked), None for what the press itself brought up (a confirmation goes on).
         None outside a checkout_review payment's window."""
-        got = self._pay_press.get(browser_owner.get())
-        if got is not None and not self.purchase_active():
-            self._pay_press.pop(browser_owner.get(), None)   # its window is over: so is the record
-            return None
-        if got is None:
-            return None
-        pressed, before = got
-        if not pressed:
+        rec = self._pay_press.get(browser_owner.get())
+        if rec is None:
+            return None   # (the record no longer ends with the window's time or clicks: confirm_refusal needs it after them)
+        if not rec.pressed:
             return PRESS_WITH_SUBMIT
-        return after_press(before, info)
+        return after_press(rec.approval, info)
+
+    def pressed_payment(self) -> str | None:
+        """The review id of the approved payment checkout_submit pressed on this tab, until its result is recorded (purchase_result), another
+        approval, browser_open or a hand-back ends the record; None when there is none."""
+        rec = self._pay_press.get(browser_owner.get())
+        return rec.rid if rec is not None and rec.pressed else None
+
+    def submitting(self, on: bool) -> None:
+        """checkout_submit is pressing (and carrying on through the confirm step) on this tab: only then is a native pop-up of the site OK'd."""
+        (self._submitting.add if on else self._submitting.discard)(browser_owner.get())
+
+    async def confirm_refusal(self, info: dict[str, Any] | None, selector: str = "") -> str | None:
+        """A plain step after checkout_submit pressed an approved payment (card p-pay-direct-click, Revision 1). On another site (a payment
+        provider's page) nothing is held here: the main path (a card for a paying control) runs as before. While the confirmation the
+        press opened is open, every control of it (its confirm and its cancel) is refused by structure, with no judge call: a judge that
+        misreads the confirm can no longer let a plain click pay; backing out is reporting. After the answer (the result), a control the
+        step judge says pays, or cannot read, is refused (ONE_PAYMENT); one it says does not pay (a receipt's close) is an ordinary click."""
+        rec = self._pay_press.get(browser_owner.get())
+        if rec is None or not rec.pressed or not info or click_route(info) == "":
+            return None
+        if not same_site(urlsplit(str(info.get("url") or "")).hostname or "", rec.site):
+            return None
+        if after_press(rec.approval, info) is not None:
+            return None   # a control that was there at the approval (ANOTHER_PURCHASE) or one that cannot be told (a card) is decided elsewhere
+        if opened_by_press(rec, info) and (rec.answered == "" or rec.awaiting):   # the confirmation is still open: nothing is clicked plainly
+            return CONTINUE_WITH_SUBMIT.format(rid=rec.rid, ref=selector if ref_of(selector) is not None else "<ref>")
+        # answered and nothing left awaiting: the page shows the result; a control the step judge says does not pay (a receipt's close) is an
+        # ordinary click, one that pays is refused (ONE_PAYMENT), as after any result (owner's decision Q3)
+        # fail closed: with no step judge nothing after the answer can be shown not to pay, so it is refused (as an unknown kind is)
+        if self.step_judge is None or await self.judged_kind(info, scene=True) in ("pay", "unknown"):
+            return ONE_PAYMENT.format(rid=rec.rid, answered=" and the confirmation it opened answered" if rec.answered else "")
+        return None   # the judge positively says it does not pay (a receipt's close): an ordinary click
 
     def refused_outside(self, info: dict[str, Any] | None) -> str | None:
         """not_in_window's answer when it refuses the step with a text (PRESS_WITH_SUBMIT, ANOTHER_PURCHASE); None otherwise. CANNOT_TELL
@@ -1969,8 +2113,8 @@ class BrowserSession:
             win = self._windows.setdefault(key, TaskWindow(key, profile=self._tab_profile.get(key, "")))
             win.activate(win.add(page).id)
             if key in self._lost:
-                lost_url = self._lost.pop(key)
-                self._notes.setdefault(key, []).insert(0, BROWSER_LOST_NOTE.format(url=lost_url[:300] or "the page"))
+                lost = button_text(self._lost.pop(key))   # (cleaned: the page's own address goes to the model only inside the fence, its own budget)
+                self._notes.setdefault(key, []).insert(0, BROWSER_LOST_NOTE.format(url=label(lost) if lost else "the page"))
                 self._lost_act.add(key)
                 self._told_lost(key)
             self._watch(page, key)
@@ -2168,16 +2312,16 @@ class BrowserSession:
     def try_bind_profile(self, key: str, profile: str) -> str:
         """browser_open(profile=...): only for a window that is not open yet. "" when bound; else the error to tell the model."""
         if key.startswith("buy:") or key in self._private:
-            return "error: this tab does not use profiles"
+            return ToolError("error: this tab does not use profiles")
         win = self._windows.get(key)
         if win is not None and getattr(win, "profile", "") != profile:
-            return "error: this task's window uses another profile; close it first (browser_close) or keep using it"
+            return ToolError("error: this task's window uses another profile; close it first (browser_close) or keep using it")
         if win is not None:
             return ""
         try:
             self.profile_check(profile)
         except Exception as e:  # noqa: BLE001 - a VaultError says why (locked, unknown id)
-            return f"error: {e}"
+            return ToolError(f"error: {e}")
         self._tab_profile[key] = profile
         return ""
 
@@ -2381,7 +2525,7 @@ class BrowserSession:
             nxt = win.active_tab()
             if nxt is not None:
                 self._pages[key] = nxt.page
-                self._notes.setdefault(key, []).append(TAB_CLOSED_NOTE.format(id=nxt.id, title=str(nxt.page.url or "")[:200]))
+                self._notes.setdefault(key, []).append(TAB_CLOSED_NOTE.format(id=nxt.id, title=label(button_text(nxt.page.url))))
             else:
                 self._pages.pop(key, None)
 
@@ -2447,11 +2591,60 @@ class BrowserSession:
         for row in win.listing():
             tab = win.get(row["id"])
             try:
-                title = str(await tab.page.title())[:200] if tab is not None and not tab.page.is_closed() else ""
+                title = str(await tab.page.title()) if tab is not None and not tab.page.is_closed() else ""
             except Exception:  # noqa: BLE001 - a tab that went away meanwhile
                 title = ""
             out.append({**row, "title": title})
         return out
+
+    async def note_tabs(self, key: str) -> None:
+        """Puts the open tabs into this window's notes: the next reading carries them before the page text (the page budget is shared in order)."""
+        if note := await self.tabs_note(key):
+            self._notes.setdefault(key, []).append(note)
+            self._tabs_noted.add(key)
+
+    async def tabs_facts(self, key: str) -> str:
+        """The open tabs as facts only (no way back, no advice) for a repeated reading; "" when the window has one tab."""
+        rows = await self.window_tabs(key)
+        return tabs_block(rows, facts=True) if len(rows) >= 2 else ""
+
+    async def open_layers(self) -> str:
+        """One line per window open over the page now (a dialog or a layer of the page or of one of its frames, page_notes.LAYERS_JS), its
+        label and the frame's host fenced; "" when there is none. Facts only, on every reading. The page and each frame are read at once,
+        each within FRAME_SECONDS, so the whole check takes about one FRAME_SECONDS however many frames do not answer."""
+        page = self._pages.get(browser_owner.get())
+        if page is None or page.is_closed():
+            return ""
+        try:
+            frames = list(page.frames)[1:FRAME_CAP + 1]
+        except Exception:  # noqa: BLE001 - a page that is changing: no frame layers are claimed
+            frames = []
+        got = await asyncio.gather(self._layer_labels(page), *(self._frame_layers(f) for f in frames))
+        found = [data(button_text(x)) for x in got[0]] + [x for part in got[1:] for x in part]
+        return "".join(f"[Open over this page now: {x}.]\n" for x in found if x)
+
+    @staticmethod
+    async def _frame_layers(frame: Any) -> list[str]:
+        """The layers one frame has open (its box checked the way shown_frames checks it), each labelled with the frame's host; [] when the
+        frame does not answer within FRAME_SECONDS (the whole frame, its box and its layers, is one wait)."""
+        async def read() -> list[str]:
+            box = await (await frame.frame_element()).bounding_box()
+            if not box or box["width"] < MIN_FRAME[0] or box["height"] < MIN_FRAME[1]:
+                return []
+            got = await frame.evaluate(LAYERS_JS)
+            host = urlsplit(str(frame.url or "")).hostname or ""
+            return [data(button_text(f"{x} (in a frame from {host})")) for x in got or [] if isinstance(x, str)]
+        try:
+            return await asyncio.wait_for(read(), FRAME_SECONDS)
+        except Exception:  # noqa: BLE001 - a frame that does not answer adds nothing
+            return []
+
+    async def tabs_note(self, key: str) -> str:
+        """The open tabs of this task's window and the way back, as a note; "" when the window has only one tab (nothing to go back to)."""
+        rows = await self.window_tabs(key)
+        if len(rows) < 2:
+            return ""
+        return tabs_block(rows)
 
     async def switch_tab(self, key: str, tab_id: str) -> Any:
         """Makes another tab of this task's window the one the task reads and acts in (browser_tabs switch)."""
@@ -2797,11 +2990,22 @@ class BrowserSession:
             token = browser_owner.set(key)
             try:
                 by_user = key in self._control   # the user is at the controls: a pop-up their tap caused is theirs to accept
-                in_purchase = self.purchase_active(host)
+                # a payment checkout_review approved on this tab: only checkout_submit's own press answers a native pop-up OK (a plain step
+                # inside the window does not); without such a payment (confirm_purchase, the older path) the window decides as before
+                in_purchase = self.purchase_active(host) and (key in self._submitting or key not in self._pay_press)
                 in_order = not by_user and not in_purchase and self.order_dialog is not None and self.order_dialog(key, host, message)
+                answer, _why = answer_for(kind, by_user=by_user, in_purchase=in_purchase, in_order=bool(in_order))
+                rec = self._pay_press.get(key)
+                if rec is not None and kind == "confirm" and answer == "ok" and key in self._submitting and rec.pressed:
+                    # the site's own confirm pop-up while checkout_submit presses: the order judge reads its message; only the order's own confirm is
+                    # accepted, as one answer of the approval recorded in the ledger first (purchase.answer_press_dialog)
+                    try:
+                        answer, _why = await self.press_dialog(message, url)
+                    except Exception:  # noqa: BLE001 - a pop-up the check could not decide is never accepted (and the page is not left waiting)
+                        log.exception("the approved payment's pop-up could not be checked: dismissed")
+                        answer, _why = "cancel", "not accepted: the pop-up could not be checked."
             finally:
                 browser_owner.reset(token)
-            answer, _why = answer_for(kind, by_user=by_user, in_purchase=in_purchase, in_order=bool(in_order))
             self._tab_dialogs(key).add(kind, message[:300], answer, _why, url, time.time())
             try:
                 await (dialog.accept() if answer == "ok" else dialog.dismiss())
@@ -2880,22 +3084,25 @@ class BrowserSession:
         return "\n".join(lines)
 
     async def snapshot(self, *, handing: bool = True, clear: bool = False, changes: bool = False, only_controls: bool = False,
-                       find: str = "", part: int = 0) -> str:
+                       find: str = "", part: int = 0, start: int = 0) -> str:
         """The page as text for the agent (see _snapshot); with a task window of more than one tab, its first line says which tab this is."""
-        text = await self._snapshot(handing=handing, clear=clear, changes=changes, only_controls=only_controls, find=find, part=part)
+        text = await self._snapshot(handing=handing, clear=clear, changes=changes, only_controls=only_controls, find=find, part=part,
+                                    start=start)
+        text = await self.open_layers() + text   # the pop-ups open over the page now, as facts (none: no line)
         win = self._windows.get(browser_owner.get())
-        if win is None or len(win.tabs) < 2 or win.active_tab() is None:
+        if win is None or win.active_tab() is None:
             return text
         active = win.active_tab()
         title = ""
         try:
-            title = str(await active.page.title())[:120]
+            title = str(await active.page.title())
         except Exception:  # noqa: BLE001 - the header still names the tab
             pass
-        return f"[tab {active.id} of {len(win.tabs)}: {title}]\n" + text
+        # every reading names its tab: the ids are the app's words, the title and address are the page's (fenced, cleaned, nothing cut)
+        return f"[tab {active.id} of {len(win.tabs)}: " + label(f"{button_text(title)} | {button_text(getattr(active.page, 'url', ''))}") + "]\n" + text
 
     async def _snapshot(self, *, handing: bool = True, clear: bool = False, changes: bool = False, only_controls: bool = False,
-                        find: str = "", part: int = 0) -> str:
+                        find: str = "", part: int = 0, start: int = 0) -> str:
         """The page as text for the agent. A human check on it: the agent may first try it itself (`check_tries` readings that still
         show it, `try_note`); then it is handed to the user (when the app set `handover` for this turn and `handing`): the step waits
         until it is solved, skipped or runs out, and the note says which.
@@ -2913,10 +3120,6 @@ class BrowserSession:
         except asyncio.TimeoutError:   # the page does not answer (a navigation that never completes): the step is stopped, not stuck
             raise ToolTimeout() from None
         text = (text or "").strip()
-        cut = ""
-        if len(text) > MAX_TEXT_CHARS:
-            cut = f"\n[page text truncated, {len(text) - MAX_TEXT_CHARS} more chars]"
-            text = text[:MAX_TEXT_CHARS]
         key = browser_owner.get()
         popups = self._dialogs[key].take() if key in self._dialogs else []
         # the page's own words (title, text, pop-ups) are marked as external data: the loop fences them, and keeps these lines of
@@ -2924,6 +3127,8 @@ class BrowserSession:
         said = "".join(dialog_note(d, site=_site_of(d.url), login=self.login_for(_site_of(d.url)) if d.answer == "cancel" else "",
                                    job=self._is_job()) + "\n" for d in popups)
         said += "".join(f"{n}\n" for n in self._notes.pop(key, []))
+        listed = key in self._tabs_noted   # a tab list is already among this reading's notes (code's own flag, not the text)
+        self._tabs_noted.discard(key)
         self._owner_moved.discard(key)
         self._lost_act.discard(key)
         said += "".join(f"{n}\n" for n in layers)
@@ -2999,9 +3204,39 @@ class BrowserSession:
                 tree = parts[shown - 1]
             body, frames, text = tree, [], tree
         else:
+            # the page's plain text: read on by `start` in whole pieces (text_window); a reading in pieces is not the changes base
             frames = await self._frames_text(page)
-            body = text + "".join(f"\n\n[A frame inside the page, from {h}:]\n{ft}{more}" for h, ft, more in frames)
+
+            def compose(piece: str, note: str, said: str) -> str:
+                return (f"URL: {page.url}\nTitle: {label(button_text(title))}\n{said}\n{data(piece)}{note}"
+                        + "".join(f"\n\n{data(f'[A frame inside the page, from {h}:]')}\n{data(ft)}{more}" for h, ft, more in frames))
+
+            def window(said: str) -> tuple[str, bool]:
+                return text_window(text, start, lambda piece, note: compose(piece, note, said),
+                                   how=lambda at: f"browser_read(start={at}) reads on.", label="The page text", source="page")
+            result, was_cut = window(said)
+            if start or was_cut:
+                windowed = True
+                return result
+            # the facts the run lacks when it goes round in circles: how often this very page text was read (observed, no threshold)
+            seen = self._seen_readings.setdefault(key, {})
+            h = hash((str(page.url or "").split("#", 1)[0], text, tuple(frames)))
+            seen[h] = seen.get(h, 0) + 1
+            if seen[h] >= 2:   # A2: no stop, no limit: the facts it lacks (before the page text), and it goes on
+                said += SAME_READING_NOTE.format(n=seen[h]) + "\n"
+                if (tabs := await self.tabs_facts(key)) and not listed:
+                    said += tabs + "\n"
+                result, _ = window(said)
+            return result
         url = str(page.url or "").split("#", 1)[0]
+        if not windowed:   # the facts the run lacks when it goes round in circles: how often this very page text was read (observed, no threshold)
+            seen = self._seen_readings.setdefault(key, {})
+            h = hash((url, body))
+            seen[h] = seen.get(h, 0) + 1
+            if seen[h] >= 2:   # A2: no stop, no limit: the facts it lacks (before the page text: the page budget is shared in order), and it goes on
+                said += SAME_READING_NOTE.format(n=seen[h]) + "\n"
+                if (tabs := await self.tabs_facts(key)) and not listed:
+                    said += tabs + "\n"
         before = self._last_text.get(key)
         if not windowed:
             self._last_text[key] = (url, body)
@@ -3009,10 +3244,10 @@ class BrowserSession:
             shown = changed_lines(before[1], body)
             if shown is not None:
                 if not shown:
-                    return f"URL: {page.url}\nTitle: {data(title)}\n{said}{NO_TEXT_CHANGE}"
-                return f"URL: {page.url}\nTitle: {data(title)}\n{said}{CHANGES_HEAD}\n{data(shown)}"
-        return (f"URL: {page.url}\nTitle: {data(title)}\n{said}\n{data(text)}{cut}"
-                + "".join(f"\n\n[A frame inside the page, from {h}:]\n{data(ft)}{more}" for h, ft, more in frames))
+                    return f"URL: {page.url}\nTitle: {label(button_text(title))}\n{said}{NO_TEXT_CHANGE}"
+                return f"URL: {page.url}\nTitle: {label(button_text(title))}\n{said}{CHANGES_HEAD}\n{data(shown)}"
+        return (f"URL: {page.url}\nTitle: {label(button_text(title))}\n{said}\n{data(text)}{cut}"
+                + "".join(f"\n\n{data(f'[A frame inside the page, from {h}:]')}\n{data(ft)}{more}" for h, ft, more in frames))
 
     @staticmethod
     def _window(tree: str, find: str, part: int) -> tuple[str, str]:
@@ -3820,10 +4055,10 @@ class BrowserSession:
         if same_address(str(getattr(page, "url", "") or ""), url):
             title = ""
             try:
-                title = str(await page.title())[:120]
+                title = str(await page.title())
             except Exception:  # noqa: BLE001 - the page has no title to give
                 pass
-            return SAME_PAGE_NOTE.format(url=str(page.url), title=title) + "\n" + await self.snapshot(clear=True)
+            return SAME_PAGE_NOTE.format(url=label(button_text(page.url)), title=label(button_text(title))) + "\n" + await self.snapshot(clear=True)
         host = urlsplit(url).hostname or ""
         if note := self._pace_note(host, "nav", browser_owner.get()):
             return note
@@ -4014,6 +4249,8 @@ class BrowserSession:
         closed = moved is None and self._gone(page)
         if closed:   # the click closed the window it was in: the step goes on in the tab that is active now (TAB_CLOSED_NOTE says which)
             page = await self.page()
+            if tabs := await self.tabs_note(key):
+                self._notes.setdefault(key, []).append(tabs)
         elif moved is not None:   # the click opened a window: the agent goes on in it
             page = moved
             try:
@@ -4028,7 +4265,10 @@ class BrowserSession:
         after = await self._layer_labels(page)
         same = str(getattr(page, "url", "") or "") == before
         if moved is not None:
-            self._notes.setdefault(key, []).insert(0, POPUP_NOTE.format(url=str(page.url or "")[:200]))
+            self._notes.setdefault(key, []).insert(0, POPUP_NOTE.format(url=label(button_text(page.url))))
+            if tabs := await self.tabs_note(key):
+                self._notes[key].insert(1, tabs)   # the tabs now open and the way back
+                self._tabs_noted.add(key)
         elif (cancelled := pops.only_cancelled(dialogs)) is not False and await self._fingerprint(page) == mark:
             # nothing changed, or the only pop-ups were questions answered Cancel: the same click again does the same (2026-11-19)
             self._unchanged[key] = True
@@ -4212,7 +4452,10 @@ class BrowserSession:
         after = await self._layer_labels(page)
         same = str(getattr(page, "url", "") or "") == before
         if moved is not None:
-            self._notes.setdefault(key, []).insert(0, POPUP_NOTE.format(url=str(page.url or "")[:200]))
+            self._notes.setdefault(key, []).insert(0, POPUP_NOTE.format(url=label(button_text(page.url))))
+            if tabs := await self.tabs_note(key):
+                self._notes[key].insert(1, tabs)   # the tabs now open and the way back
+                self._tabs_noted.add(key)
         elif (cancelled := pops.only_cancelled(dialogs)) is not False and await self._fingerprint(page) == mark:
             # nothing changed, or the only pop-ups were questions answered Cancel: the same click again does the same (2026-11-19)
             self._unchanged[key] = True
@@ -4829,7 +5072,7 @@ class BrowserSession:
             page = self._pages.pop(key, None)
             for d in (self._used, self._seen_at, self._status, self._last_card, self._purchase, self._dialogs, self._doc, self._notes,
                       self._checks, self._targets, self._opened, self._tries, self._shot_scale, self._check_clicked, self.sign_ins, self._login_at, self._login_url, self._probes,
-                      self._verified, self._last_text, self._ref_words, self._look_url, self._last_clicked):
+                      self._verified, self._last_text, self._ref_words, self._look_url, self._last_clicked, self._seen_readings):
                 d.pop(key, None)
             held = self._control.pop(key, None)
             if self.book is not None:
@@ -5462,6 +5705,8 @@ def step_decider(session: BrowserSession, tool: str, *, approve_actions: bool = 
             return True   # the user allowed this kind of step on this site for the task running now
         if kind == "pay" and session.not_in_window(session.judged_info(sel)) is not None:
             return False   # before checkout_submit's press, or a control that was already there: not the approved payment's finish
+        if kind == "pay" and session.pressed_payment() is not None and session.on_pressed_site():
+            return False   # a control that pays, after checkout_submit pressed an approved payment: its confirm step is checkout_submit's, never a window click
         if session.use_purchase_action():
             # finishes the purchase the user just allowed on this site (its window: a few clicks, a few minutes, on the pages that
             # follow from where it was allowed; browser_open ends it). Checked before the "paid" rule below: the final button
@@ -5486,7 +5731,7 @@ def browser_tools(session: BrowserSession, *, approve_actions: bool = False, gra
     for (tools/order.Orders), which covers the steps that only prepare it on its site."""
     async def shown(text: str, status: str) -> str:
         await session.card(status)
-        return text
+        return text + session.awaiting_note()   # a pressed payment's open confirmation is named again on every later result (the press's note can be digested)
 
     async def open_(args: dict[str, Any]) -> str:
         if profile := str(args.get("profile") or "").strip():   # only for a task window that is not open yet
@@ -5500,7 +5745,12 @@ def browser_tools(session: BrowserSession, *, approve_actions: bool = False, gra
         except (TypeError, ValueError):
             part = 0
         find = str(args.get("find") or "").strip()
-        return await shown(await session.snapshot(clear=True, only_controls=args.get("only") == "controls", find=find, part=part),
+        try:
+            start = max(0, int(args.get("start") or 0))
+        except (TypeError, ValueError):
+            start = 0
+        return await shown(await session.snapshot(clear=True, only_controls=args.get("only") == "controls", find=find, part=part,
+                                                  start=start),
                            t("Checking the page"))
 
     async def click(args: dict[str, Any]) -> str:
@@ -5586,7 +5836,8 @@ def browser_tools(session: BrowserSession, *, approve_actions: bool = False, gra
                                           "you only need to act)"},
                   "find": {"type": "string", "description": "only the places on the page with these words, with what is around them "
                                                             "(cheaper than the whole page)"},
-                  "part": {"type": "integer", "minimum": 1, "description": "a page too long for one reading, in parts: 1 is the top, 2 the next, ..."}}, []),
+                  "part": {"type": "integer", "minimum": 1, "description": "a page too long for one reading, in parts: 1 is the top, 2 the next, ..."},
+                  "start": {"type": "integer", "description": "read on from this character (the note gives it)"}}, []),
              read, untrusted=True, source="page", hold=session.hold_for_user, trail="web"),
         Tool("browser_click", "Click an element and return the page after (also inside frames of the page; a window the click "
              "opens becomes the page you are on). A click that commits something in "
@@ -5615,7 +5866,7 @@ def point_tools(session: BrowserSession, *, approve_actions: bool = False, grant
     browser_click, judged by the element at the (first) point; a point Kelo cannot read (a frame, nothing there) always asks."""
     async def shown(text: str, status: str) -> str:
         await session.card(status)
-        return text
+        return text + session.awaiting_note()   # a pressed payment's open confirmation is named again on every later result (the press's note can be digested)
 
     def ok(tool: str) -> Callable[[dict[str, Any]], str | None]:
         def check(args: dict[str, Any]) -> str | None:

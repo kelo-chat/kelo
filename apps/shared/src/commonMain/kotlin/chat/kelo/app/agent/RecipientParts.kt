@@ -47,7 +47,7 @@ fun trailKindWord(kind: String): String = string(
 
 /** The recipient as the user reads it; the public link has its own words. */
 @Composable
-fun trailRecipientWord(recipient: String): String = RecipientRules.shown(recipient)?.let { TokenText.fit(it, 40) } ?: string(Res.string.trail_recipient_link)
+fun trailRecipientWord(recipient: String): String = RecipientRules.shown(recipient) ?: string(Res.string.trail_recipient_link)
 
 /**
  * What the data-trail card says: which kind of data goes to which recipient, with the titles of the items (never their content).
@@ -62,10 +62,9 @@ fun RecipientOffers(offers: List<TrailOffer>) {
     ) {
         offers.forEach { o ->
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(string(Res.string.trail_goes_to, trailKindWord(o.kind), trailRecipientWord(o.recipient)), style = MaterialTheme.typography.bodyMedium, color = c.ink)
+                chat.kelo.app.chat.ApprovalValueText(string(Res.string.trail_goes_to, trailKindWord(o.kind), trailRecipientWord(o.recipient)), style = MaterialTheme.typography.bodyMedium, color = c.ink)
                 if (o.titles.isNotEmpty()) {
-                    Text(o.titles.joinToString(" · ") { TokenText.fit(it, 40) }, style = MaterialTheme.typography.bodySmall, color = c.muted,
-                        maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    chat.kelo.app.chat.ApprovalValueText(o.titles.joinToString(" · ") { it }, style = MaterialTheme.typography.bodySmall, color = c.muted)
                 }
             }
         }
@@ -98,8 +97,7 @@ fun RecipientAllowRow(r: RecipientAllow, onRemove: () -> Unit) {
         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(who, style = MaterialTheme.typography.bodyLarge, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium, color = c.ink,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            chat.kelo.app.chat.ApprovalValueText(who, style = MaterialTheme.typography.bodyLarge, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium, color = c.ink)
             Text(kind, style = MaterialTheme.typography.bodySmall, color = c.muted)
             if (r.createdAt > 0) Text(string(Res.string.recipient_allow_since, relText(r.createdAt)), style = MaterialTheme.typography.labelSmall, color = c.muted)
         }

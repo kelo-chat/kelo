@@ -62,10 +62,10 @@ async def choose_submit(screen: Screen, judge: Any = None) -> Item | None:
         return found[0] if found else None
     if judge is None:
         return None
-    nodes = [{"class": i.cls, "text": i.text[:60], "desc": i.desc[:60]} for i in screen.items[:60]]
+    nodes = [{"class": i.cls, "text": i.text, "desc": i.desc} for i in screen.items]
     for item in found:
-        verdict = await judge.phone(screen.package, screen.activity, {"class": item.cls, "text": item.text[:80], "desc": item.desc[:80],
-                                                                       "hint": item.hint[:60]}, nodes)
+        verdict = await judge.phone(screen.package, screen.activity, {"class": item.cls, "text": item.text, "desc": item.desc,
+                                                                       "hint": item.hint}, nodes)
         if verdict is not None and not verdict.kind:
             return item
     return None

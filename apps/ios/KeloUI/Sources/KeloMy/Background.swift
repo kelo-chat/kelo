@@ -53,26 +53,53 @@ import UIKit
 /// background refreshes, which iOS schedules as it sees fit (often every 15–60 minutes, less on low battery): the fallback path.
 @MainActor enum NotificationCheck {
     private static let cursorKey = "notify.last_posted"
+    /// false in unit tests: the test host has no app bundle, so UNUserNotificationCenter aborts there. The check still counts what it
+    /// would post (the return value), only the phone's own notification calls are skipped.
+    static var centerReachable = true
 
-    /// One check. `foreground`: the app is on screen (then nothing is posted, only the cursor moves).
+    /// The last check started, which the next one waits for (Android NotificationPoller's Mutex): checks run one at a time, and a check
+    /// that comes while another runs starts after it, reads the cursor then, and so never posts or moves it from a stale read.
+    private static var queue: Task<Int, Never>?
+
+    /// One check, after the checks started before it. `foreground`: the app is on screen (then nothing is posted, only the cursor moves).
     @discardableResult
     static func run(api: KeloApi, foreground: Bool, prefs: Prefs = .shared) async -> Int {
+        let before = queue   // read and set without an await in between: the main actor keeps the order of the calls
+        let mine = Task { @MainActor in
+            _ = await before?.value
+            return await check(api: api, foreground: foreground, prefs: prefs)
+        }
+        queue = mine
+        // a cancelled caller (the background task's expiry handler cancels its work) cancels this check too, as before the queue
+        return await withTaskCancellationHandler { await mine.value } onCancel: { mine.cancel() }
+    }
+
+    private static func check(api: KeloApi, foreground: Bool, prefs: Prefs) async -> Int {
         let last = Int64(prefs.int(cursorKey, default: 0))
-        guard let page = try? await api.notifications(after: last > 0 ? last : nil, limit: 50) else { return 0 }
-        let fresh = NotifyRules.fresh(page.items, lastPosted: last)
         var posted = 0
-        if last > 0 && !foreground {
-            // the buttons of a new approval come from the server's notify_actions on the waiting item (one list for all of them)
-            let offers = fresh.contains { $0.type == NoteTypes.approvalWaiting } ? await offeredActions(api: api) : [:]
-            for n in fresh {
-                let category = n.approvalId.flatMap { offers[$0] }.flatMap { NotifyActionRules.category(offered: $0) }
-                await post(n, category: category)
-                posted += 1
+        let cursor: Int64
+        if last == 0 {
+            guard let page = try? await api.notifications(after: nil, limit: NotePolling.pageSize) else { return 0 }
+            cursor = NotifyRules.nextCursor(0, items: page.items)
+        } else {
+            cursor = await NotePolling.fetchAll(api: api, lastPosted: last) { items in
+                let fresh = NotifyRules.fresh(items, lastPosted: last)
+                if !foreground && !fresh.isEmpty {
+                    // the buttons of a new approval come from the server's notify_actions on the waiting item (one list for all of them)
+                    let offers = fresh.contains { $0.type == NoteTypes.approvalWaiting } ? await offeredActions(api: api) : [:]
+                    for n in fresh {
+                        let category = n.approvalId.flatMap { offers[$0] }.flatMap { NotifyActionRules.category(offered: $0) }
+                        await post(n, category: category)
+                        posted += 1
+                    }
+                }
             }
         }
         await dropSettled(api: api)   // answered on another device, ran out, cancelled: the notification goes
         if posted > 0 || foreground { await takeDownBarePushes() }   // the detailed ones replace the push's generic banner
-        prefs.set(cursorKey, Int(NotifyRules.nextCursor(last, serverLast: page.lastId, items: page.items)))
+        // the cursor only moves forward, even if an older write landed last
+        let stored = Int64(prefs.int(cursorKey, default: 0))
+        prefs.set(cursorKey, Int(max(stored, cursor)))
         // the icon's number: only what waits for the owner, not unseen notifications (WorkBadge)
         if let s = try? await api.agentStatus() { AppIconBadge.set(WorkBadge.waiting(s)) }
         return posted
@@ -115,16 +142,20 @@ import UIKit
     /// A failed ask changes nothing.
     static func dropSettled(api: KeloApi) async {
         #if canImport(UserNotifications)
+        guard centerReachable else { return }
         let delivered = await UNUserNotificationCenter.current().deliveredNotifications().map { (id: $0.request.identifier, userInfo: $0.request.content.userInfo) }
         let shown = NotifyRules.itemsToAskAbout(delivered)
-        guard !shown.isEmpty, let gone = try? await api.settledItems(shown) else { return }
-        settle(gone)
+        for chunk in NotifyRules.settledChunks(shown) {
+            guard let gone = try? await api.settledItems(chunk) else { return }
+            settle(gone)
+        }
         #endif
     }
 
     /// Takes down the push banners that carry only ids ("Kelo has an update"): the details were fetched and posted, or the app is open.
     private static func takeDownBarePushes() async {
         #if canImport(UserNotifications)
+        guard centerReachable else { return }
         let center = UNUserNotificationCenter.current()
         let ids = await center.deliveredNotifications().filter { PushRules.isBarePush(userInfo: $0.request.content.userInfo) }.map(\.request.identifier)
         if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
@@ -133,12 +164,13 @@ import UIKit
 
     private static func post(_ n: ServerNotification, category: String? = nil) async {
         #if canImport(UserNotifications)
+        guard centerReachable else { return }
         let content = UNMutableNotificationContent()
         content.title = n.title.isEmpty ? "Kelo" : n.title
         if n.type == NoteTypes.approvalWaiting && n.urgent { content.title = L(R.string.notify_approval_urgent) }
         if let own = NotifyRules.unknownTitle(n, hint: L(R.string.notify_open_hint)) { content.title = own }   // a kind this app does not know yet: the server's own words
         if n.type == NoteTypes.briefing { content.title = L(R.string.notify_briefing) }
-        content.body = NotifyRules.firstLine(n.body.isEmpty ? n.title : n.body, max: 180)
+        content.body = NotifyRules.bodyText(title: n.title, body: n.body)
         content.sound = .default
         let channel = NotifyRules.channelOf(n.type, scheduleId: n.scheduleId, urgent: n.urgent)
         content.threadIdentifier = NotifyRules.thread
@@ -350,7 +382,10 @@ extension NotificationTaps: UNUserNotificationCenterDelegate {
         if ApprovalHooks.signer.available == false { ApprovalHooks.signer = ApprovalSigners.platform() }
         while !Task.isCancelled {
             // this phone's approval key goes to the server once per key (a local check when it already did)
-            if let api = app.api { await ApprovalKeyRegistrar.refresh(ApprovalHooks.signer, api: api) }
+            if let api = app.api, let pub = ApprovalHooks.signer.publicKey(), !ApprovalKeyStatus.shared.stopsAsking(api.baseUrl, key: pub),
+               let state = await ApprovalKeyRegistrar.refresh(ApprovalHooks.signer, api: api) {
+                ApprovalKeyStatus.shared.set(state, for: api.baseUrl, key: pub)   // a definite answer is not asked again every minute
+            }
             if let api = app.api { await NotificationCheck.run(api: api, foreground: true) }
             try? await Task.sleep(nanoseconds: 60_000_000_000)
         }
@@ -368,7 +403,13 @@ extension NotificationTaps: UNUserNotificationCenterDelegate {
     /// A push woke the app (content-available): fetch the details now and post them in place of the generic banner. Best effort:
     /// iOS may not wake the app at all (low power, force-quit); then the banner stays and a tap opens the right place.
     public func pushArrived(_ p: PushPayload?) async -> Bool {
-        if let p, p.type == PushRules.settledType { NotificationCheck.settle(p.ids); return false }   // silent: nothing to fetch or show
+        if let p, p.type == PushRules.settledType {
+            NotificationCheck.settle(p.ids)
+            if p.ids.count >= PushRules.maxSettledIds, let api = model?.api {
+                await NotificationCheck.dropSettled(api: api)
+            }
+            return false
+        }   // silent: nothing to fetch or show
         guard p != nil, let api = model?.api else { return false }
         let posted = await NotificationCheck.run(api: api, foreground: false)
         return posted > 0

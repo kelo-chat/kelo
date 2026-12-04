@@ -128,6 +128,7 @@ fun DevicesPage(onBack: () -> Unit, onSignedOut: () -> Unit) {
                     // given on the server machine (assistant phone owner): this phone can open the operator settings
                     if (d.owner) Tag(string(Res.string.devices_owner_badge))
                     MutedText(string(Res.string.devices_meta, fullDate(d.createdAt), agoText(d.lastSeen)), small = true)
+                    if (d.id == current) chat.kelo.app.approval.ApprovalKeyLine()   // this phone's payment approval key could not be registered
                     LinkButton(string(Res.string.my_disconnect_button), onClick = { removing = d }, danger = true)
                 }
             }

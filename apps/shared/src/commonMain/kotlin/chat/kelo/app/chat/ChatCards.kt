@@ -69,7 +69,7 @@ fun ApprovalCard(a: ChatItem.Approval, onAnswer: (String, Boolean, Boolean, Bool
         }
         var rememberSite by remember(a.id) { mutableStateOf(false) }
         Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(ChatAsks.question(a.ask) ?: string(Res.string.chat_approval_ask, ProviderConsentRules.askWord(a.shown, textLocale().language), ProviderConsentRules.objectParticle(a.shown)), color = c.ink, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            chat.kelo.app.chat.ApprovalValueText(ChatAsks.question(a.ask) ?: string(Res.string.chat_approval_ask, ProviderConsentRules.askWord(a.shown, textLocale().language), ProviderConsentRules.objectParticle(a.shown)), color = c.ink, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             Outcomes.of(a)?.let { OutcomeChip(it) }
         }
         // what it will do, in words: the readable pairs, else the server's sentence; the raw arguments are never shown
@@ -82,6 +82,7 @@ fun ApprovalCard(a: ChatItem.Approval, onAnswer: (String, Boolean, Boolean, Bool
         if (a.items.isNotEmpty()) ApprovalItems(a.items)
         if (a.forgetPlan.isNotEmpty()) chat.kelo.app.agent.ForgetPlanList(a.forgetPlan)
         if (a.open) {
+            if (a.signable) chat.kelo.app.approval.ApprovalKeyLine()   // a paying click or tap: this phone's key could not be registered
             if (a.canRemember && a.site.isNotBlank()) {
                 chat.kelo.app.agent.RememberSiteCheck(a.site, rememberSite, enabled = true) { rememberSite = it }
             }
@@ -106,13 +107,13 @@ fun ApprovalItems(items: List<String>) {
     Column(Modifier.fillMaxWidth().animateContentSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         LinkButton(string(if (open) Res.string.chat_approval_list_hide else Res.string.chat_approval_list_show, items.size), onClick = { open = !open })
         if (open) {
+            // every item, drawn in the card itself (no inner scroll box: the buttons come after all of them)
             Column(
-                Modifier.fillMaxWidth().heightIn(max = 280.dp).clip(RoundedCornerShape(10.dp)).background(c.bubble)
-                    .verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(c.bubble).padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 items.forEachIndexed { i, line ->
-                    Text("${i + 1}. $line", style = MaterialTheme.typography.bodySmall, color = c.ink)
+                    ApprovalValueText("${i + 1}. $line", style = MaterialTheme.typography.bodySmall, color = c.ink)
                 }
             }
         }
@@ -130,23 +131,19 @@ fun ApprovalFacts(lines: List<ApprovalLine>, detail: String?) {
         ) {
             lines.forEach { l ->
                 if (l.block) {
-                    // the whole thing, as it will be sent (e.g. a text message, a schedule's task): the label above, every word below;
-                    // past BLOCK_LINES lines it scrolls inside the card instead of growing or clipping
-                    val style = MaterialTheme.typography.bodyMedium
-                    val lineH = with(LocalDensity.current) { (if (style.lineHeight.isSpecified) style.lineHeight else 20.sp).toDp() }
+                    // the whole thing, as it will be sent (e.g. a text message, a schedule's task): the label above, every word below, drawn
+                    // in the card itself (no inner scroll box: the buttons come after ALL of it); blank-line runs and invisible characters as marks
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        if (l.label.isNotEmpty()) Text(l.label, style = MaterialTheme.typography.bodySmall, color = c.muted)
-                        Text(l.value, style = style, color = c.ink,
-                            modifier = Modifier.fillMaxWidth().heightIn(max = lineH * ApprovalLine.BLOCK_LINES).verticalScroll(rememberScrollState()))
+                        if (l.label.isNotEmpty()) ApprovalValueText(l.label, style = MaterialTheme.typography.bodySmall, color = c.muted)
+                        ApprovalValueText(l.value, style = MaterialTheme.typography.bodyMedium, color = c.ink, modifier = Modifier.fillMaxWidth())
                     }
                 } else Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (l.label.isNotEmpty()) Text(l.label, style = MaterialTheme.typography.bodySmall, color = c.muted, modifier = Modifier.widthIn(min = 56.dp, max = 110.dp))
-                    Text(chat.kelo.app.ui.components.TokenText.fit(l.value, 28), style = MaterialTheme.typography.bodySmall, color = c.ink,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    if (l.label.isNotEmpty()) ApprovalValueText(l.label, style = MaterialTheme.typography.bodySmall, color = c.muted, modifier = Modifier.widthIn(min = 56.dp, max = 110.dp))
+                    ApprovalValueText(l.value, style = MaterialTheme.typography.bodySmall, color = c.ink, modifier = Modifier.weight(1f))   // the whole value, wrapping at spaces
                 }
             }
         }
     } else if (!detail.isNullOrBlank()) {
-        Text(detail, style = MaterialTheme.typography.bodyMedium, color = c.ink)
+        ApprovalValueText(detail, style = MaterialTheme.typography.bodyMedium, color = c.ink)
     }
 }

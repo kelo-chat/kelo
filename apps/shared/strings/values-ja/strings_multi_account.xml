@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- ja text for strings_multi_account.xml (edit freely, keep the names) -->
+<!-- ja text for strings_multi_account.xml (generated from values/strings_multi_account.xml by tools/strings_sync.py; edit freely, keep the names) -->
 <resources>
     <string name="device_add_account">別の%1$sアカウントを追加</string>
     <string name="device_account_problem">このアカウントのサインインが切れました。もう一度サインインしてください。</string>

@@ -1,6 +1,8 @@
 package chat.kelo.app.notify
 
+import chat.kelo.app.agent.NotificationPage
 import chat.kelo.app.agent.ServerNotification
+import chat.kelo.app.core.KeloApi
 
 /** The notification channels, by what they are about. [id] is the system channel id (never shown). */
 /**
@@ -193,6 +195,9 @@ object NotifyRules {
         NoteTypes.SERVER_UPDATE -> OpenTarget.ServerUpdate             // My → 서버 업데이트
         NoteTypes.STORAGE -> OpenTarget.Storage                        // My → Kelo 서버 자원 (its 정리하기 action: the cleanup screen)
         NoteTypes.KEYGUARD_LOCKED -> OpenTarget.Unlock                 // Kelo is locked: unlock it with this phone
+        // a chat reply that ended while nobody followed it opens the chat it belongs to (an older server names no source: the Work page)
+        NoteTypes.TASK_DONE, NoteTypes.TASK_FAILED ->
+            if (n.taskSource == "chat") OpenTarget.Chat else n.taskId?.let(OpenTarget::Task) ?: OpenTarget.Chat
         else -> n.taskId?.let(OpenTarget::Task) ?: OpenTarget.Chat
     }
 
@@ -217,32 +222,30 @@ object NotifyRules {
         else -> own
     }
 
-    /** The cursor after a check: never backwards. */
-    fun nextCursor(lastPosted: Long, serverLast: Long, items: List<ServerNotification>): Long =
-        maxOf(lastPosted, serverLast, items.maxOfOrNull { it.id } ?: 0)
+    /** The cursor after a check: never backwards, and always the last id actually received (never the server's lastId). */
+    fun nextCursor(lastPosted: Long, items: List<ServerNotification>): Long =
+        maxOf(lastPosted, items.maxOfOrNull { it.id } ?: 0)
 
-    /**
-     * The first line of an answer, for a notification: Markdown marks taken off, at most [max] characters. Empty when the answer
-     * has no words.
-     */
-    fun firstLine(answer: String, max: Int = 120): String {
+    private fun cleanLine(raw: String): String = raw.trim()
+        .replace(Regex("^#{1,6}\\s+"), "")
+        .replace(Regex("^([-*+]|\\d+[.)])\\s+"), "")
+        .replace(Regex("^>\\s*"), "")
+        .replace(Regex("\\[([^\\]]*)]\\([^)]*\\)"), "$1")
+        .replace(Regex("[*_`~]+"), "")
+        .trim()
+
+    /** The whole answer, Markdown marks taken off, keeping every non-empty line outside code fences and dividers. */
+    fun bodyOf(answer: String): String {
         var inCode = false
-        var line = ""
+        val out = mutableListOf<String>()
         for (raw in answer.lineSequence()) {
             val t = raw.trim()
             if (t.startsWith("```")) { inCode = !inCode; continue }   // code is not a sentence to show
             if (inCode || t.isEmpty() || t.matches(Regex("^[-*_=|:\\s]+$"))) continue
-            line = t
-            break
+            val plain = cleanLine(t)
+            if (plain.isNotEmpty()) out += plain
         }
-        val plain = line
-            .replace(Regex("^#{1,6}\\s+"), "")
-            .replace(Regex("^([-*+]|\\d+[.)])\\s+"), "")
-            .replace(Regex("^>\\s*"), "")
-            .replace(Regex("\\[([^\\]]*)]\\([^)]*\\)"), "$1")
-            .replace(Regex("[*_`~]+"), "")
-            .trim()
-        return if (plain.length <= max) plain else plain.take(max - 1).trimEnd() + "…"
+        return out.joinToString("\n")
     }
 
     /** Every Kelo notification is in one bundle: the phone stacks them, and tapping the bundle shows them all (owner 2026-11-12). */
@@ -283,7 +286,7 @@ data class PushMessage(
 object PushData {
     private val ID_WORD = Regex("^[a-z_]{2,40}$")
     private val ITEM_ID = Regex("^[A-Za-z0-9_-]{1,64}$")
-    private const val MAX_IDS = 10
+    const val MAX_IDS = 10   // OPEN: no source yet
 
     /** Null when it is not a Kelo message (no type, or a type that does not look like an id word). Types this app does not know pass. */
     fun parse(data: Map<String, String>): PushMessage? {
@@ -320,9 +323,39 @@ object ItemIds {
     /** The id of the item a notification waits for, or null when it only tells something (a finished reply, a payment result...). */
     fun of(n: ServerNotification): String? = n.approvalId?.trim()?.takeIf { it.isNotEmpty() }
 
-    /** The path asking which of the shown items do not wait any more (null: nothing shown, nothing to ask). */
-    fun settledPath(shown: Collection<String>): String? {
-        val ids = shown.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(200)
-        return if (ids.isEmpty()) null else "/api/notifications/settled?ids=" + ids.joinToString(",")
+    /** The paths asking which of the shown items do not wait any more, paged 200 at a time (empty: nothing shown). */
+    fun settledPaths(shown: Collection<String>): List<String> =
+        shown.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            .chunked(200)   // OPEN: no source yet (page of 200 ids)
+            .map { "/api/notifications/settled?ids=" + it.joinToString(",") }
+
+    /** The first path asking which of the shown items do not wait any more (null: nothing shown, nothing to ask). */
+    fun settledPath(shown: Collection<String>): String? = settledPaths(shown).firstOrNull()
+}
+
+object NotePolling {
+    const val PAGE_SIZE = 50   // OPEN: no source yet (page size)
+
+    /**
+     * Pages GET /api/notifications?after=...&limit=50&order=asc (oldest first, so no note between two pages is skipped) until caught up
+     * (< PAGE_SIZE items); returns the last id received. [onCursor] gets the cursor after every page, so a failed page keeps the pages
+     * before it (a later check starts there, the same as the iPhone).
+     */
+    suspend fun fetchAll(
+        api: KeloApi,
+        lastPosted: Long,
+        onCursor: (Long) -> Unit = {},
+        onPage: suspend (List<ServerNotification>) -> Unit,
+    ): Long {
+        var cursor = lastPosted
+        while (true) {
+            val page = api.get<NotificationPage>("/api/notifications?after=$cursor&limit=$PAGE_SIZE&order=asc")
+            onPage(page.items)
+            val next = NotifyRules.nextCursor(cursor, page.items)
+            val more = page.items.size >= PAGE_SIZE && next > cursor
+            cursor = next
+            onCursor(cursor)
+            if (!more) return cursor
+        }
     }
 }

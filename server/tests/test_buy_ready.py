@@ -10,7 +10,7 @@ import pytest
 
 from assistant import server as server_mod
 from assistant.agent import Tool
-from assistant.buy_ready import FAST_STEPS, FAST_TOOLS, BuyReady
+from assistant.buy_ready import FAST_TOOLS, BuyReady
 from assistant.providers import Done, TextDelta
 from assistant.schedule_grants import ConditionalGrants
 from assistant.server import Settings, create_app
@@ -318,7 +318,7 @@ async def test_the_hit_of_an_armed_watcher_starts_the_fast_run_not_the_normal_ha
         wid, _ = await _hit(c, app, tmp_path)
         await until(lambda: any(x["source"] == "handoff" for x in calls))             # the report to the owner
         buy = next(x for x in calls if x["source"] == f"buy:{wid}")
-        assert buy["owner"] == f"buy:{wid}" and buy["cond"] == f"watcher:{wid}" and buy["max_steps"] == FAST_STEPS == 25
+        assert buy["owner"] == f"buy:{wid}" and buy["cond"] == f"watcher:{wid}" and not buy["max_steps"]   # no step budget (owner 2026-11-29: Q-C9): the loop check ends a run that goes in circles
         assert buy["unattended"] is True and buy["tools"] == list(FAST_TOOLS) and "web_search" not in buy["tools"]
         assert buy["messages"][0]["role"] == "system" and "sneaker" in buy["messages"][0]["content"]
         assert "shop.example.com" in buy["messages"][0]["content"] and "in stock" in buy["messages"][1]["content"]
@@ -366,3 +366,31 @@ async def test_a_fast_run_with_a_covered_payment_sends_no_failure_notification(t
         notes = (await c.get("/api/notifications")).json()["items"]
         assert not [n for n in notes if n["title"].startswith("Could not buy right away")]
     assert store is None or True
+
+
+async def test_a_buying_run_that_goes_in_circles_still_ends_through_the_loops_guard_and_the_owner_is_told(tmp_path, monkeypatch):
+    """Q-C9 (no step number on the watcher's buying run): a model that clicks the same thing forever makes no progress; the stretch check ends the
+    run after one window, nothing is paid, and the owner gets the urgent "Could not buy right away" notice and the report."""
+    from assistant.providers import ToolCall
+    stubs = [Tool(n, n, {"type": "object"}, _ok) for n in (*FAST_TOOLS, "browser_open", "web_search")]
+    seen: list = []
+
+    async def circling(provider, request, **kw):
+        seen.append(request)
+        if request.tools:
+            yield ToolCall(f"c{len(seen)}", "browser_click", '{"selector": "e1"}')
+            yield Done("tool_calls")
+        else:
+            yield TextDelta("계속 같은 곳을 눌러서 멈췄어요.")
+            yield Done("stop")
+    app = create_app(Settings(token=TOKEN, provider="p", model="m", cdp_host=None, db_path=str(tmp_path / "a.db"), scheduler=False),
+                     tools=stubs, stream_fn=circling)
+    async with Running(app) as srv, httpx.AsyncClient(base_url=srv.url, headers=AUTH) as c:
+        wid, grant = await _hit(c, app, tmp_path)
+        async def told():
+            items = (await c.get("/api/notifications")).json()["items"]
+            return any(n["type"] == "watch_fired" and "Could not buy" in n["title"] for n in items)
+        await until(told, tries=400)
+        calls = len([r for r in seen if r.tools])
+        assert 26 <= calls <= 130, calls                       # it ended after a window of steps, not never (a window is the existing stretch: 60 steps)
+        assert wid not in app.state.buy_ready.busy
