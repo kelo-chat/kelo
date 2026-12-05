@@ -61,6 +61,11 @@ jobs:
         working-directory: apps/desktop
     env:
       VERSION_INPUT: ${{ inputs.version || github.event.inputs.version || '' }}
+      # source: platform GitHub-hosted runners for public repositories: Windows 4 CPUs, 16 GB RAM (docs.github.com/en/actions/using-github-hosted-runners/about-github-hosted-runners).
+      # The Gradle JVM 4 GB and the Kotlin compile daemon 6 GB leave about 6 GB for the test JVMs and Windows. At the 3 GB of
+      # apps/desktop/gradle.properties, the v0.11.0 and v0.11.1 runs (47279577174) stopped with OutOfMemoryError compiling apps/shared.
+      KELO_GRADLE_XMX: "-Xmx4g"
+      KELO_KOTLIN_DAEMON_JVMARGS: "-Xmx6g"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -108,7 +113,8 @@ jobs:
         run: |
           . tools/verify/windows-lib.ps1
           $jar = New-KeloZipClock $env:JAVA_HOME
-          "KELO_GRADLE_JVMARGS=$(Get-KeloGradleJvmArgs 'apps/desktop' $jar)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $jvm = (Get-KeloGradleJvmArgs 'apps/desktop' $jar) -replace '-Xmx\S+', $env:KELO_GRADLE_XMX   # the runner's memory (job env), not the Mac's file
+          "KELO_GRADLE_JVMARGS=$jvm" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0; keeps the Gradle and Kotlin downloads between runs (what setup-java's cache: gradle did)
         with:
@@ -139,7 +145,7 @@ jobs:
           TESTS: ${{ github.event.inputs.tests }}
           KELO_REQUIRE_VECTORS: "1"   # the shared KE2E vectors test fails, not skips, when the file is missing
         run: |
-          $a = @('--no-daemon', 'test')
+          $a = @('--no-daemon', 'test', "-Dorg.gradle.jvmargs=$env:KELO_GRADLE_JVMARGS", "-Pkotlin.daemon.jvmargs=$env:KELO_KOTLIN_DAEMON_JVMARGS")
           foreach ($t in "$env:TESTS" -split '\s+') { if ($t) { $a += @('--tests', $t) } }
           & $env:GRADLE_CMD @a
 
@@ -161,7 +167,7 @@ jobs:
       - name: MSI and EXE
         # No -PkeloCommit: the version line in My links by release tag (windows-<package version>), so the commit is not put into the app and
         # a build of the public tag has the same bytes (a checkout is clean, so not modified)
-        run: '& $env:GRADLE_CMD --no-daemon packageMsi packageExe createDistributable "-PkeloVersion=${{ env.VERSION }}" "-PkeloDirty=false" "-Dorg.gradle.jvmargs=$env:KELO_GRADLE_JVMARGS"'
+        run: '& $env:GRADLE_CMD --no-daemon packageMsi packageExe createDistributable "-PkeloVersion=${{ env.VERSION }}" "-PkeloDirty=false" "-Dorg.gradle.jvmargs=$env:KELO_GRADLE_JVMARGS" "-Pkotlin.daemon.jvmargs=$env:KELO_KOTLIN_DAEMON_JVMARGS"'
 
       - name: MSIX
         shell: pwsh
