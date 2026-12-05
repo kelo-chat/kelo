@@ -131,22 +131,46 @@ class ChatResumeTest {
     /**
      * The app's client without OkHttp's own retry on a connection failure: a POST the mock server cut is not sent a second time by OkHttp
      * (the send is counted once, so a lost send is a lost send; the app's own retry carries the same client_message_id).
+     *
+     * No idle pool: a connection the mock server cut after a request is never offered to the next request. Windows keeps such a socket
+     * in the pool as if it were alive, so the app's repeat (or retry) of the send reused a dead socket there and failed; on every OS the
+     * next request now opens its own connection.
      */
     private val client: OkHttpClient by lazy { testClient() }
     private fun testClient(): OkHttpClient = OkHttpClient.Builder()
         .retryOnConnectionFailure(false)
+        .connectionPool(okhttp3.ConnectionPool(0, 1, java.util.concurrent.TimeUnit.MILLISECONDS))
         .build()
 
     private fun sessions(): Sessions =
         Sessions(SecureStore(MapStore(), AesGcmCipher { key }), client, ScreenCache(dir, AesGcmCipher { key }, Executor { it.run() }), requireE2e = false)
             .apply { signIn(Session(server.url("/").newBuilder().host("127.0.0.1").build().toString().trimEnd('/'), "tok-0123456789abcdef")) }
 
-    private fun vm(s: Sessions = sessions()): ChatViewModel = vms.make { ChatViewModel(s, platform = platform) }
+    private fun vm(s: Sessions = sessions()): ChatViewModel = vms.make { ChatViewModel(s, platform = platform) }.also { watched = it }
 
-    private fun until(what: String, cond: () -> Boolean) {
+    /** The chat the test drives (the last one [vm] made): what it showed is recorded on every tick of a wait. */
+    @Volatile private var watched: ChatViewModel? = null
+
+    /** One line of what the chat showed: busy, reconnecting, loaded and the error kinds on screen. */
+    private fun shownNow(): String {
+        val vm = watched ?: return ""
+        val st = vm.state.value
+        return "busy=${st.busy} reconnecting=${st.reconnecting} loaded=${st.loaded} errors=${errors(vm).map { it.error::class.simpleName }}"
+    }
+
+    /**
+     * Waits for [cond], polling every 10 ms. Every tick records what the chat showed ([shownNow]); the record is returned, so a test can
+     * assert that a short-lived state was on screen even when a later tick has replaced it. A timeout reports the record's last lines.
+     * A wait that calls back() on each tick is recorded the same way: the return's effects are on the record, not only the end state.
+     */
+    private fun until(what: String, cond: () -> Boolean): List<String> {
         val end = System.currentTimeMillis() + 8000
-        while (!cond()) {
-            if (System.currentTimeMillis() > end) fail("timed out waiting for $what; requests: " + synchronized(requests) { requests.map { it.method + " " + it.path } })
+        val seen = mutableListOf<String>()
+        while (true) {
+            val now = shownNow()
+            if (seen.lastOrNull() != now) seen += now
+            if (cond()) return seen
+            if (System.currentTimeMillis() > end) fail("timed out waiting for $what; shown: ${seen.takeLast(12)}; requests: " + synchronized(requests) { requests.map { it.method + " " + it.path } })
             Thread.sleep(10)
         }
     }
@@ -512,7 +536,8 @@ class ChatResumeTest {
         vm.send(given = "ok")
         until("the first reply ends") { back(vm); !vm.state.value.busy && posts() == 1 }
         vm.send(given = "ok")
-        until("the second is not sent") { back(vm); !vm.state.value.busy && errors(vm).any { it.error is ChatError.NotSent } }
+        back(vm)   // the owner comes back once: the second send's failed POST is checked; the wait records what it showed
+        until("the second is not sent") { !vm.state.value.busy && errors(vm).any { it.error is ChatError.NotSent } }
         // the history has the first "ok" (its client id), not the second: the second row must stay
         page = """[{"id":8,"role":"user","content":"ok","client_message_id":"${clientIdOf(postBodies[0])}"}]"""
         vm.reload()
@@ -528,7 +553,8 @@ class ChatResumeTest {
         vm.send(given = "ok")
         until("the first reply ends") { back(vm); !vm.state.value.busy && posts() == 1 }
         vm.send(given = "ok")
-        until("the second is not sent") { back(vm); !vm.state.value.busy && errors(vm).any { it.error is ChatError.NotSent } }
+        back(vm)   // the owner comes back once: the second send's failed POST is checked; the wait records what it showed
+        until("the second is not sent") { !vm.state.value.busy && errors(vm).any { it.error is ChatError.NotSent } }
         page = """[{"id":8,"role":"user","content":"ok","client_message_id":"${clientIdOf(postBodies[1])}"}]"""
         vm.reload()
         until("the row goes") { errors(vm).none { it.error is ChatError.NotSent } }
@@ -685,8 +711,10 @@ class ChatResumeTest {
         poll = { done() }
         val vm = vm()
         sendHello(vm)
-        until("the row says the send may have arrived") { back(vm); errors(vm).any { it.error is ChatError.MaybeSent } }
-        back(vm)
+        // MaybeSent is shown by the failed repeat's check, with no return needed: the wait records what it showed
+        val seen = until("the row says the send may have arrived") { errors(vm).any { it.error is ChatError.MaybeSent } }
+        assertTrue("MaybeSent was shown: $seen", seen.any { it.contains("MaybeSent") })
+        back(vm)   // the owner comes back: the check of the row finds the stored message with no turn
         until("the row says the answer could not start") { errors(vm).any { it.error is ChatError.StoredNoReply } }
         assertEquals("one row for the send: " + errors(vm), 1, errors(vm).size)
         vm.retry(errors(vm).single().key)
